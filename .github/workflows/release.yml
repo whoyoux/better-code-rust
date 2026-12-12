@@ -2,6 +2,12 @@ name: Release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_signing:
+        description: macOS signing on main (tags always require notarization)
+        type: choice
+        options: [adhoc, developer-id, notarized]
+        default: adhoc
   push:
     branches: [main]
     tags: ["v*"]
@@ -23,13 +29,14 @@ jobs:
   build:
     name: Package on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15, ubuntu-24.04]
     env:
       RUSTUP_TOOLCHAIN: stable
+      MAC_MODE: ${{ github.ref_type == 'tag' && 'notarized' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.macos_signing) || 'adhoc' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,12 +54,28 @@ jobs:
       - name: Test release packaging
         run: python scripts/test_release.py -v
       - name: Build native archive
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
         run: python scripts/release.py
       - name: Build versioned application archive
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && runner.os != 'macOS'
         shell: bash
         run: python scripts/release.py --tag "$GITHUB_REF_NAME"
+      - name: Stage macOS app without signing credentials
+        if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
+        shell: bash
+        run: |
+          args=(--stage-macos "$RUNNER_TEMP/unsigned")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          python scripts/release.py "${args[@]}"
+      - name: Sign macOS app and verify the final ZIP
+        if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_KEY_P8 || '' }}
+          APPLE_API_KEY_ID: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_ISSUER || '' }}
+        run: python scripts/macos_release.py "$RUNNER_TEMP/unsigned" --mode "$MAC_MODE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: better-code-${{ matrix.os }}-${{ github.sha }}
@@ -63,7 +86,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -81,7 +104,9 @@ jobs:
         run: |
           ls -l dist
           cat > notes.md <<'NOTES'
-          Wczesna wersja testowa: buildy nie są podpisane, aplikacja zapisuje dane lokalnie.
+          Wersja testowa zapisuje dane lokalnie. Aplikacja dla macOS ma podpis
+          Developer ID Application i potwierdzoną notaryzację Apple.
+          Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
 
           Każda paczka zawiera `README.txt` z instrukcją: Node.js 22+ i Python 3,
           `install_agents.py` instaluje adaptery ACP (Claude Code, Codex, Kilo Code),

@@ -9,6 +9,54 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import macos_release
+
+
+class SigningTest(unittest.TestCase):
+    def test_notary_rejection_prevents_packaging_and_stapling(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(macos_release, "run") as run:
+            root = Path(work)
+            stage, dist = root / "stage", root / "dist"
+            stage.mkdir()
+            run.return_value = '{"status":"Invalid","id":"example"}'
+            with self.assertRaisesRegex(SystemExit, "Invalid"):
+                macos_release.package(stage, dist, "notarized", profile="example")
+            commands = [call.args[:2] for call in run.call_args_list]
+            self.assertIn(("xcrun", "notarytool"), commands)
+            self.assertNotIn(("xcrun", "stapler"), commands)
+            self.assertFalse(list(dist.iterdir()))
+
+    def test_signing_is_required_before_notarization(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(macos_release, "run") as run:
+            root = Path(work)
+            with self.assertRaisesRegex(SystemExit, "credentials"):
+                macos_release.package(root, root / "dist", "notarized")
+            run.assert_not_called()
+            run.side_effect = SystemExit("codesign failed")
+            with self.assertRaisesRegex(SystemExit, "codesign failed"):
+                macos_release.package(root, root / "dist", "notarized", profile="test")
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("--timestamp", run.call_args.args)
+            self.assertIn("runtime", run.call_args.args)
+
+    def test_ci_requires_both_credentials_before_import(self):
+        with patch.dict(os.environ, {"CSC_LINK": "fake", "CSC_KEY_PASSWORD": "fake"}, clear=True):
+            with self.assertRaisesRegex(SystemExit, "APPLE_API_KEY_P8"):
+                with macos_release.ci_credentials("notarized"):
+                    self.fail("missing notary credentials")
+
+    def test_ci_restores_keychain_even_on_signing_failure(self):
+        env = {"CSC_LINK": "YQ==", "CSC_KEY_PASSWORD": "mock"}
+        with patch.dict(os.environ, env, clear=True), patch.object(macos_release, "run") as run:
+            run.return_value = '"/user/login keychain"'
+            with self.assertRaisesRegex(SystemExit, "failed"):
+                with macos_release.ci_credentials("developer-id"):
+                    self.assertNotIn("CSC_LINK", os.environ)
+                    raise SystemExit("failed")
+            self.assertEqual(run.call_args_list[-2].args[-1], "/user/login keychain")
+            self.assertEqual(run.call_args.args[:2], ("security", "delete-keychain"))
 
 
 class ReleaseTest(unittest.TestCase):
@@ -21,6 +69,7 @@ class ReleaseTest(unittest.TestCase):
         (self.root / "scripts").mkdir()
         self.script = self.root / "scripts" / "release.py"
         shutil.copyfile(Path(__file__).with_name("release.py"), self.script)
+        shutil.copyfile(Path(__file__).with_name("macos_release.py"), self.script.with_name("macos_release.py"))
 
     def project(self, name, source, code):
         (self.root / "Cargo.toml").write_text(
@@ -46,7 +95,10 @@ class ReleaseTest(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(checksum.read_text(), f"{digest}  {archive.name}\n")
         dest = self.root / "unpacked"
-        shutil.unpack_archive(archive, dest)
+        if sys.platform == "darwin" and archive.suffix == ".zip":
+            subprocess.run(["ditto", "-x", "-k", archive, dest], check=True)
+        else:
+            shutil.unpack_archive(archive, dest)
         (folder,) = dest.iterdir()
         return folder
 
@@ -75,7 +127,13 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("does not match", refused.stderr)
         self.assertFalse(self.dist.exists())
-        result = self.release("--tag", "v1.2.3-beta.1")
+        if sys.platform == "darwin":
+            blocked = self.release("--tag", "v1.2.3-beta.1")
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("--notary-profile", blocked.stderr)
+            result = self.release()
+        else:
+            result = self.release("--tag", "v1.2.3-beta.1")
         self.assertEqual(result.returncode, 0, result.stderr)
         folder = self.unpack("better-code")
         if sys.platform == "darwin":
@@ -84,6 +142,8 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.3")
             icon = contents / "Resources" / info["CFBundleIconFile"]
             self.assertEqual(icon.read_bytes(), b"test icon")
+            subprocess.run(["codesign", "--verify", "--strict", contents.parent], check=True)
+            self.assertIn("ad hoc", (folder / "MACOS.txt").read_text(encoding="utf-8"))
             executable = contents / "MacOS" / info["CFBundleExecutable"]
         else:
             executable = folder / ("better-code.exe" if os.name == "nt" else "better-code")
