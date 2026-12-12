@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, StateStore, StoredPermission, StoredRun, ThreadInfo,
+    Change, Picks, Setting, StateStore, StoredPermission, StoredRun, ThreadInfo,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 4;
+const SCHEMA: i32 = 5;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -60,6 +60,9 @@ ALTER TABLE threads ADD COLUMN mode TEXT;
 "#,
     r#"
 ALTER TABLE threads ADD COLUMN model TEXT;
+"#,
+    r#"
+ALTER TABLE threads ADD COLUMN effort TEXT;
 "#,
 ];
 
@@ -245,20 +248,25 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(run.0), status_name(status), at],
             )?;
         }
-        Change::BindSession {
-            thread,
-            session,
-            model,
-        } => {
+        Change::BindSession { thread, session } => {
             tx.execute(
-                "UPDATE threads SET agent_session = ?2, model = COALESCE(?3, model) WHERE id = ?1",
-                params![id_text(thread.0), session, model],
+                "UPDATE threads SET agent_session = ?2 WHERE id = ?1",
+                params![id_text(thread.0), session],
             )?;
         }
-        Change::SetMode { thread, mode } => {
+        Change::Remember {
+            thread,
+            setting,
+            value,
+        } => {
+            let column = match setting {
+                Setting::Mode => "mode",
+                Setting::Model => "model",
+                Setting::Effort => "effort",
+            };
             tx.execute(
-                "UPDATE threads SET mode = ?2 WHERE id = ?1",
-                params![id_text(thread.0), mode],
+                &format!("UPDATE threads SET {column} = ?2 WHERE id = ?1"),
+                params![id_text(thread.0), value],
             )?;
         }
         Change::ArchiveThread(thread) => {
@@ -286,7 +294,7 @@ impl StateStore for SqliteStore {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
-                "SELECT id, profile, title, updated_at, project, agent_session, mode, model FROM threads
+                "SELECT id, profile, title, updated_at, project, agent_session, mode, model, effort FROM threads
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -297,8 +305,11 @@ impl StateStore for SqliteStore {
                     updated_at: row.get(3)?,
                     project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                     agent_session: row.get(5)?,
-                    mode: row.get(6)?,
-                    model: row.get(7)?,
+                    picks: Picks {
+                        mode: row.get(6)?,
+                        model: row.get(7)?,
+                        effort: row.get(8)?,
+                    },
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

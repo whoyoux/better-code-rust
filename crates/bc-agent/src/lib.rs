@@ -28,8 +28,8 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
-    AgentDriver, Command, Event, Launcher, ModeChoice, Modes, PermissionKind, PermissionOption,
-    PermissionRequest, Profile, Ready, SessionPlan,
+    AgentDriver, Command, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest,
+    Picks, Profile, Ready, SessionOptions, SessionPlan, Setting,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -70,8 +70,8 @@ pub const PROFILES: [Profile; 3] = [
 ];
 
 mod keepalive;
-mod modes;
-use modes::ModeControl;
+mod options;
+use options::Controls;
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
 
@@ -187,10 +187,10 @@ impl AgentDriver for AcpDriver {
                 )))
             });
             let chunks = (active.clone(), events.clone());
-            // The open session and how its mode is set, for mode notifications
-            // that arrive outside a turn.
+            // The open session and how its settings are set, for setting
+            // notifications that arrive outside a turn.
             let opened: Opened = Arc::default();
-            let mode_watch = opened.clone();
+            let settings_watch = opened.clone();
             let permissions = Permissions {
                 active: active.clone(),
                 events: events.clone(),
@@ -202,14 +202,17 @@ impl AgentDriver for AcpDriver {
                 .v1()
                 .on_receive_notification(
                     async move |note: SessionNotification, _cx| {
-                        let switched = mode_watch
+                        let switched = settings_watch
                             .lock()
                             .unwrap()
                             .as_ref()
                             .filter(|(session, _)| *session == note.session_id)
-                            .and_then(|(_, control)| control.switched(&note.update));
-                        if let Some(mode) = switched {
-                            let _ = chunks.1.send(Event::ModeChanged(mode)).await;
+                            .map(|(_, controls)| controls.switched(&note.update))
+                            .unwrap_or_default();
+                        if !switched.is_empty() {
+                            for (setting, value) in switched {
+                                let _ = chunks.1.send(Event::Changed(setting, value)).await;
+                            }
                             return Ok(());
                         }
                         let Some(id) = current(&chunks.0, &note.session_id) else {
@@ -334,58 +337,58 @@ fn redact(text: &str) -> String {
     out.join(" ")
 }
 
-async fn select_model(
+/// Applies the thread's model, effort and mode before the first prompt, in
+/// that order (effort levels can depend on the model). A choice the agent no
+/// longer offers is skipped, and the UI shows what is in effect; a refused
+/// change ends the session before any prompt reaches the agent.
+async fn apply_picks(
     cx: &ConnectionTo<Agent>,
     session: &SessionId,
-    configs: &[SessionConfigOption],
-    requested: Option<&str>,
-) -> Result<Option<String>> {
-    let Some(config) = configs.iter().find(|c| c.id.0.as_ref() == "model") else {
-        ensure!(requested.is_none(), "Agent nie udostępnia wyboru modelu.");
-        return Ok(None);
-    };
-    let SessionConfigKind::Select(select) = &config.kind else {
-        bail!("Nieobsługiwany format listy modeli.");
-    };
-    let current = select.current_value.0.as_ref();
-    // Kilo can restore its image generator as the default in a new text session.
-    let requested = requested
-        .or_else(|| (current == "kilo/google/gemini-3-pro-image").then_some("kilo/kilo-auto/free"));
-    let Some(target) = requested.filter(|target| *target != current) else {
-        return Ok(Some(current.to_owned()));
-    };
-    let selected = select_values(select)
-        .into_iter()
-        .find(|o| o.value.0.as_ref() == target)
-        .context("Wybrany model nie jest dostępny w tej sesji ACP.")?;
-    let request = SetSessionConfigOptionRequest::new(
-        session.clone(),
-        config.id.clone(),
-        SessionConfigOptionValue::ValueId {
-            value: selected.value.clone(),
-        },
-    );
-    let confirmed = timeout(
-        Duration::from_secs(10),
-        cx.send_request(request).block_task(),
-    )
-    .await
-    .context("Nie udało się wybrać modelu.")?
-    .map_err(explain)?;
-    ensure!(confirmed.config_options.iter().any(|option| option.id == config.id &&
-        matches!(&option.kind, SessionConfigKind::Select(select) if select.current_value.0.as_ref() == target)),
-        "Agent nie potwierdził zmiany modelu.");
-    Ok(Some(target.to_owned()))
-}
-
-fn select_values(select: &SessionConfigSelect) -> Vec<&SessionConfigSelectOption> {
-    match &select.options {
-        SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
-        SessionConfigSelectOptions::Grouped(groups) => {
-            groups.iter().flat_map(|g| g.options.iter()).collect()
+    controls: &mut Controls,
+    options: &mut SessionOptions,
+    mut picks: Picks,
+    profile: Profile,
+) -> Result<()> {
+    if picks.model.is_none() {
+        // A model set for this agent in the environment must exist.
+        if let Ok(model) = std::env::var(profile.model_env) {
+            ensure!(
+                options
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| m.get(&model).is_some()),
+                "Wybrany model nie jest dostępny w tej sesji ACP."
+            );
+            picks.model = Some(model);
+        } else if options
+            .model
+            .as_ref()
+            .is_some_and(|m| m.current == "kilo/google/gemini-3-pro-image")
+        {
+            // Kilo can restore its image generator as the default in a new text session.
+            picks.model = Some("kilo/kilo-auto/free".into());
         }
-        _ => vec![],
     }
+    for setting in Setting::ALL {
+        let Some(wanted) = picks.get(setting) else {
+            continue;
+        };
+        let Some(choices) = options.get(setting) else {
+            continue;
+        };
+        if choices.current == wanted || choices.get(wanted).is_none() {
+            continue;
+        }
+        controls
+            .set(cx, session, options, setting, wanted)
+            .await
+            .with_context(|| match setting {
+                Setting::Mode => "Nie udało się włączyć wybranego trybu agenta.",
+                Setting::Model => "Nie udało się wybrać modelu.",
+                Setting::Effort => "Nie udało się ustawić poziomu rozumowania.",
+            })?;
+    }
+    Ok(())
 }
 
 /// What `session/new` or `session/load` reported about the session.
@@ -395,7 +398,7 @@ struct Opening {
     modes: Option<SessionModeState>,
 }
 
-type Opened = Arc<std::sync::Mutex<Option<(SessionId, ModeControl)>>>;
+type Opened = Arc<std::sync::Mutex<Option<(SessionId, Controls)>>>;
 
 /// State shared with the connection's handlers.
 struct Links {
@@ -474,43 +477,37 @@ async fn conversation(
         }
     };
     let session = opening.session.clone();
-    let requested = std::env::var(profile.model_env).ok();
-    let model = select_model(&cx, &session, &opening.configs, requested.as_deref()).await?;
-    let mut modes = modes::read(&opening.configs, opening.modes.as_ref());
-    if let Some((control, known)) = &mut modes {
-        // The mode the user chose for this thread. One the agent no longer
-        // offers is skipped and the chip shows the agent's actual mode.
-        if let Some(wanted) = plan
-            .mode
-            .filter(|m| *m != known.current && known.get(m).is_some())
-        {
-            known.current = control
-                .set(&cx, &session, &wanted)
-                .await
-                .context("Nie udało się włączyć wybranego trybu agenta.")?;
-        }
-        *opened.lock().unwrap() = Some((session.clone(), control.clone()));
-    }
-    let (control, modes) = modes.unzip();
+    let (mut controls, mut options) = options::read(&opening.configs, opening.modes.as_ref());
+    apply_picks(
+        &cx,
+        &session,
+        &mut controls,
+        &mut options,
+        plan.picks,
+        profile,
+    )
+    .await?;
+    *opened.lock().unwrap() = Some((session.clone(), controls.clone()));
     events
         .send(Event::Ready(Ready {
-            model,
             session: session.0.to_string(),
             resumed,
-            modes,
+            options: options.clone(),
         }))
         .await?;
     while let Some(command) = commands.recv().await {
         let prompt = match command {
             Command::Prompt(prompt) => prompt,
-            Command::SetMode(wanted) => {
-                let event = match &control {
-                    Some(control) => match control.set(&cx, &session, &wanted).await {
-                        Ok(mode) => Event::ModeChanged(mode),
-                        Err(error) => Event::ModeFailed(format!("{error:#}")),
-                    },
-                    None => Event::ModeFailed("Agent nie udostępnia trybów.".into()),
+            Command::Set(setting, wanted) => {
+                let event = match controls
+                    .set(&cx, &session, &mut options, setting, &wanted)
+                    .await
+                {
+                    Ok(()) => Event::Options(options.clone()),
+                    Err(error) => Event::ChangeFailed(setting, format!("{error:#}")),
                 };
+                // Updates from the agent are read with the options it now has.
+                *opened.lock().unwrap() = Some((session.clone(), controls.clone()));
                 events.send(event).await?;
                 continue;
             }

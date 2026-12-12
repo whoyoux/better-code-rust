@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Textarea,
+    input::{Input, Textarea},
     message_scroller::MessageScroller,
     popover::Popover,
     text::TextView,
@@ -314,7 +314,7 @@ impl Workspace {
                     .w(px(20.))
                     .flex_shrink_0()
                     .justify_center()
-                    .child(model_mark(chat.profile.name, chat.model.as_deref(), 14., p)),
+                    .child(model_mark(chat.profile.name, chat.model(), 14., p)),
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
             .child(
@@ -422,7 +422,7 @@ impl Workspace {
                     .child(chat.title()),
             )
             .child(div().flex_1())
-            .when_some(chat.model.clone(), |s, model| {
+            .when_some(chat.model().map(str::to_owned), |s, model| {
                 s.child(
                     h_flex()
                         .flex_shrink_0()
@@ -435,7 +435,11 @@ impl Workspace {
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(model_mark(chat.profile.name, Some(&model), 12., p))
-                        .child(div().truncate().child(model)),
+                        .child(div().truncate().child(
+                            self.choices(Setting::Model).map_or(model.clone(), |list| {
+                                short_name(list, list.name_of(&model)).to_owned()
+                            }),
+                        )),
                 )
             })
             .when(chat.session.is_some(), |s| {
@@ -509,7 +513,10 @@ impl Workspace {
                     .truncate()
                     .child(chat.folder_name().unwrap_or_else(|| "Bez projektu".into())),
             );
-        let mode = self.mode_picker(cx);
+        let settings: Vec<AnyElement> = [Setting::Model, Setting::Effort, Setting::Mode]
+            .into_iter()
+            .filter_map(|setting| self.setting_picker(setting, cx))
+            .collect();
         let send = h_flex()
             .id("submit")
             .justify_center()
@@ -567,114 +574,215 @@ impl Workspace {
                         .child(agents)
                         .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
                         .child(folder)
-                        .child(mode)
+                        .children(settings)
                         .child(div().flex_1())
                         .child(send),
                 ),
         )
     }
 
-    /// The agent's own modes, named as the agent names them. Before the first
-    /// connection the agent's last list is offered; the pick is applied when
-    /// the session opens.
-    fn mode_picker(&self, cx: &Context<Self>) -> AnyElement {
+    /// One of the agent's own settings, named as the agent names its choices.
+    /// Before the first connection the agent's last list is offered; the pick
+    /// is applied when the session opens.
+    fn setting_picker(&self, setting: Setting, cx: &Context<Self>) -> Option<AnyElement> {
         let p = palette(cx).clone();
         let chat = &self.chats[self.active];
-        let list = self.mode_list().cloned();
-        let current = chat.current_mode().map(str::to_owned);
+        let list = self.choices(setting).cloned();
+        // A single effort level is no choice; hide it.
+        if setting == Setting::Effort && list.as_ref().is_none_or(|l| l.choices.len() < 2) {
+            return None;
+        }
+        let current = chat.current(setting).map(str::to_owned);
         let label = match (&current, &list) {
-            (Some(id), Some(list)) => list.get(id).map_or(id.clone(), |c| c.name.clone()),
+            (Some(id), Some(list)) => short_name(list, list.name_of(id)).to_owned(),
             (Some(id), None) => id.clone(),
-            (None, _) => "Tryb agenta".into(),
+            (None, _) => match setting {
+                Setting::Mode => "Tryb agenta".into(),
+                Setting::Model => "Model domyślny".into(),
+                Setting::Effort => "Wysiłek".into(),
+            },
         };
         let switching = chat.session.as_ref().is_some_and(Session::switching);
-        let editable = chat.mode_editable() && list.is_some();
-        let trigger = Button::new(("mode", chat.key))
+        let editable = chat.settings_editable() && list.is_some();
+        let agent = chat.profile.name;
+        let icon = match setting {
+            Setting::Mode => Icon::new(Glyph::ShieldCheck).xsmall().into_any_element(),
+            Setting::Model => model_mark(agent, current.as_deref(), 12., &p),
+            Setting::Effort => Icon::new(Glyph::Brain).xsmall().into_any_element(),
+        };
+        let trigger = Button::new(("setting", setting as usize))
             .ghost()
             .small()
             .h(px(28.))
             .px_2p5()
             .text_xs()
-            .icon(Icon::new(Glyph::ShieldCheck).xsmall())
-            .label(if switching {
-                "Zmiana trybu…".into()
-            } else {
-                label
-            })
             .text_color(p.text_muted)
+            .child(h_flex().gap_1p5().child(icon).child(
+                div().max_w(px(200.)).truncate().child(if switching {
+                    "Zmiana…".into()
+                } else {
+                    label
+                }),
+            ))
             .disabled(!editable)
-            .tooltip(match (&list, editable) {
-                (None, _) => "Tryby agenta pojawią się po pierwszym połączeniu.",
-                (Some(_), false) => "Tryb można zmienić między turami.",
-                (Some(_), true) => "Tryb pracy agenta",
+            .tooltip(match (setting, &list, editable) {
+                (_, None, _) => "Lista pojawi się po pierwszym połączeniu z agentem.",
+                (_, Some(_), false) => "Ustawienie można zmienić między turami.",
+                (Setting::Mode, ..) => "Tryb pracy agenta",
+                (Setting::Model, ..) => "Model",
+                (Setting::Effort, ..) => "Wysiłek rozumowania",
             });
         let Some(list) = list.filter(|_| editable) else {
-            return trigger.into_any_element();
+            return Some(trigger.into_any_element());
         };
         let view = cx.weak_entity();
-        Popover::new(("mode-menu", chat.key))
-            .anchor(Anchor::BottomLeft)
-            .default_open(self.open_mode_menu)
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let rows = list.choices.iter().enumerate().map(|(i, choice)| {
-                    let selected = current.as_deref() == Some(choice.id.as_str());
-                    let id = choice.id.clone();
-                    let view = view.clone();
+        let search = (setting == Setting::Model && list.choices.len() > 8)
+            .then(|| self.model_search.clone());
+        let mono = cx.theme().mono_font_family.clone();
+        Some(
+            Popover::new(("setting-menu", setting as usize))
+                .anchor(Anchor::BottomLeft)
+                .default_open(self.open_menu == Some(setting))
+                .trigger(trigger)
+                .content(move |_, _, cx| {
+                    let query = search
+                        .as_ref()
+                        .map(|s| s.read(cx).value().trim().to_lowercase())
+                        .unwrap_or_default();
+                    let shown: Vec<_> = list
+                        .choices
+                        .iter()
+                        .filter(|c| {
+                            query.is_empty()
+                                || c.name.to_lowercase().contains(&query)
+                                || c.id.to_lowercase().contains(&query)
+                        })
+                        .collect();
+                    let mut rows = Vec::new();
+                    let mut group = None;
+                    for (i, choice) in shown.iter().enumerate() {
+                        if choice.group.is_some() && choice.group != group {
+                            group = choice.group.clone();
+                            rows.push(
+                                div()
+                                    .px_2()
+                                    .pt_2()
+                                    .pb_0p5()
+                                    .text_xs()
+                                    .text_color(p.secondary_label)
+                                    .child(group.clone().unwrap_or_default())
+                                    .into_any_element(),
+                            );
+                        }
+                        let selected = current.as_deref() == Some(choice.id.as_str());
+                        let id = choice.id.clone();
+                        let view = view.clone();
+                        rows.push(
+                            v_flex()
+                                .id(("setting-choice", i))
+                                .w_full()
+                                .px_2()
+                                .py_1p5()
+                                .gap_0p5()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .when(selected, |s| s.bg(p.row_selected))
+                                .hover(|s| s.bg(p.row_hover))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .when(setting == Setting::Model, |s| {
+                                            s.child(model_mark(agent, Some(&choice.id), 14., &p))
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(short_name(&list, &choice.name).to_owned()),
+                                        )
+                                        .when(setting != Setting::Model, |s| {
+                                            s.child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_family(mono.clone())
+                                                    .text_color(p.secondary_label)
+                                                    .child(choice.id.clone()),
+                                            )
+                                        })
+                                        .when(selected, |s| {
+                                            s.child(
+                                                Icon::new(Glyph::Check)
+                                                    .xsmall()
+                                                    .text_color(p.accent),
+                                            )
+                                        }),
+                                )
+                                .when_some(choice.description.clone(), |s, text| {
+                                    s.child(div().text_xs().text_color(p.text_muted).child(text))
+                                })
+                                .on_click(cx.listener(move |state, _, window, cx| {
+                                    let id = id.clone();
+                                    let _ =
+                                        view.update(cx, |this, cx| this.choose(setting, id, cx));
+                                    state.dismiss(window, cx);
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    let empty = rows.is_empty();
                     v_flex()
-                        .id(("mode-choice", i))
-                        .w_full()
-                        .px_2()
-                        .py_1p5()
+                        .w(px(if setting == Setting::Model {
+                            340.
+                        } else {
+                            320.
+                        }))
                         .gap_0p5()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .when(selected, |s| s.bg(p.row_selected))
-                        .hover(|s| s.bg(p.row_hover))
+                        .when(setting == Setting::Mode, |s| {
+                            s.child(
+                                div()
+                                    .px_2()
+                                    .pb_1()
+                                    .text_xs()
+                                    .text_color(p.secondary_label)
+                                    .child(
+                                        "Tryby tego agenta. Zgody na narzędzia nadal pyta agent.",
+                                    ),
+                            )
+                        })
+                        .when_some(search.as_ref(), |s, search| {
+                            s.child(
+                                div().pb_1().child(
+                                    Input::new(search)
+                                        .small()
+                                        .cleanable(true)
+                                        .prefix(Icon::new(Glyph::Search).xsmall()),
+                                ),
+                            )
+                        })
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(choice.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_color(p.secondary_label)
-                                        .child(choice.id.clone()),
-                                )
-                                .when(selected, |s| {
-                                    s.child(Icon::new(Glyph::Check).xsmall().text_color(p.accent))
+                            v_flex()
+                                .id("setting-choices")
+                                .max_h(px(360.))
+                                .overflow_y_scroll()
+                                .gap_0p5()
+                                .children(rows)
+                                .when(empty, |s| {
+                                    s.child(
+                                        div()
+                                            .px_2()
+                                            .py_2()
+                                            .text_sm()
+                                            .text_color(p.text_muted)
+                                            .child("Brak pasujących modeli."),
+                                    )
                                 }),
                         )
-                        .when_some(choice.description.clone(), |s, text| {
-                            s.child(div().text_xs().text_color(p.text_muted).child(text))
-                        })
-                        .on_click(cx.listener(move |state, _, window, cx| {
-                            let id = id.clone();
-                            let _ = view.update(cx, |this, cx| this.choose_mode(id, cx));
-                            state.dismiss(window, cx);
-                        }))
-                });
-                v_flex()
-                    .w(px(320.))
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(p.secondary_label)
-                            .child("Tryby tego agenta. Zgody na narzędzia nadal pyta agent."),
-                    )
-                    .children(rows)
-            })
-            .into_any_element()
+                })
+                .into_any_element(),
+        )
     }
 
     fn transcript(&self, cx: &Context<Self>) -> AnyElement {
@@ -813,7 +921,7 @@ impl Render for Workspace {
             .error
             .clone()
             .map(|error| format!("{error} Następna wiadomość uruchomi nową sesję agenta."))
-            .or_else(|| chat.mode_error.clone());
+            .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {
             Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
             None => "Wybierz agenta i folder projektu albo po prostu zacznij pisać.".to_owned(),
@@ -897,5 +1005,23 @@ impl Render for Workspace {
                             .child(div().h(px(16.)).flex_shrink_0()),
                     ),
             )
+    }
+}
+
+/// A choice name without the provider prefix every choice shares, such as
+/// Kilo's "Kilo Gateway/" in front of each model.
+fn short_name<'a>(list: &Choices, name: &'a str) -> &'a str {
+    let Some((prefix, _)) = name.split_once('/') else {
+        return name;
+    };
+    let shared = list.choices.len() > 1
+        && list
+            .choices
+            .iter()
+            .all(|c| c.name.split_once('/').is_some_and(|(p, _)| p == prefix));
+    if shared {
+        &name[prefix.len() + 1..]
+    } else {
+        name
     }
 }

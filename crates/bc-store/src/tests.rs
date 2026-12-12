@@ -9,8 +9,15 @@ fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
         updated_at: at,
         project: None,
         agent_session: None,
-        mode: None,
-        model: None,
+        picks: Picks::default(),
+    }
+}
+
+fn remember(setting: Setting, value: &str) -> Change {
+    Change::Remember {
+        thread: ThreadId(1),
+        setting,
+        value: value.into(),
     }
 }
 
@@ -225,7 +232,7 @@ fn a_newer_schema_is_refused_without_changes() {
 }
 
 #[test]
-fn project_agent_session_and_mode_are_kept() {
+fn project_agent_session_and_settings_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();
     let mut info = thread(1, "in a project", 1);
@@ -235,7 +242,6 @@ fn project_agent_session_and_mode_are_kept() {
         Change::BindSession {
             thread: ThreadId(1),
             session: "early".into(),
-            model: None,
         },
         Change::StartRun {
             thread: info.clone(),
@@ -245,22 +251,22 @@ fn project_agent_session_and_mode_are_kept() {
         Change::BindSession {
             thread: ThreadId(1),
             session: "sess-1".into(),
-            model: Some("kilo/deepseek/deepseek-v4".into()),
         },
-        Change::SetMode {
-            thread: ThreadId(1),
-            mode: "default".into(),
-        },
+        remember(Setting::Mode, "default"),
+        remember(Setting::Model, "kilo/deepseek/deepseek-v4"),
     ]))
     .unwrap();
-    block(store.commit(vec![Change::SetMode {
-        thread: ThreadId(1),
-        mode: "acceptEdits".into(),
-    }]))
+    block(store.commit(vec![
+        remember(Setting::Mode, "acceptEdits"),
+        remember(Setting::Effort, "high"),
+    ]))
     .unwrap();
     info.agent_session = Some("sess-1".into());
-    info.mode = Some("acceptEdits".into());
-    info.model = Some("kilo/deepseek/deepseek-v4".into());
+    info.picks = Picks {
+        mode: Some("acceptEdits".into()),
+        model: Some("kilo/deepseek/deepseek-v4".into()),
+        effort: Some("high".into()),
+    };
     assert_eq!(block(store.threads()).unwrap(), vec![info]);
 }
 
@@ -285,7 +291,7 @@ fn version_1_is_backed_up_and_migrated() {
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].title, "old");
     assert_eq!(threads[0].project, None);
-    assert_eq!(threads[0].mode, None);
+    assert_eq!(threads[0].picks, Picks::default());
     let backups: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())

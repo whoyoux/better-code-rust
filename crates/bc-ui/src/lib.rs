@@ -7,12 +7,12 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    EngineHandle, Event, Modes, PermissionOption, PermissionRequest, Profile, Session, SessionPlan,
-    StoredRun, ThreadInfo, Workdir,
+    Choices, EngineHandle, Event, PermissionOption, PermissionRequest, Picks, Profile, Session,
+    SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
-    input::{InputEvent, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
     text::TextViewState,
 };
@@ -188,13 +188,12 @@ struct Chat {
     saved_title: Option<String>,
     history: History,
     profile: Profile,
-    model: Option<String>,
-    /// Agent mode for this thread: the one in effect, or the one to switch to
-    /// when the next session opens.
-    mode: Option<String>,
-    /// Modes the connected agent offers.
-    modes: Option<Modes>,
-    mode_error: Option<String>,
+    /// Mode, model and effort of this thread: the ones in effect, or the ones
+    /// to switch to when the next session opens.
+    picks: Picks,
+    /// What the connected agent offers.
+    options: SessionOptions,
+    setting_error: Option<String>,
     session: Option<Session>,
     turns: Vec<Turn>,
     draft: String,
@@ -214,10 +213,9 @@ impl Chat {
             saved_title: None,
             history: History::Ready,
             profile,
-            model: None,
-            mode: None,
-            modes: None,
-            mode_error: None,
+            picks: Picks::default(),
+            options: SessionOptions::default(),
+            setting_error: None,
             session: None,
             turns: Vec::new(),
             draft: String::new(),
@@ -232,8 +230,7 @@ impl Chat {
             thread: info.id,
             project: info.project,
             agent_session: info.agent_session,
-            mode: info.mode,
-            model: info.model,
+            picks: info.picks,
             updated_at: Some(info.updated_at),
             saved_title: Some(info.title),
             history: History::NotLoaded,
@@ -276,9 +273,9 @@ impl Chat {
         self.session.as_ref().is_some_and(Session::busy)
     }
 
-    /// Whether the mode can change now: before the session opens (applied when
+    /// Whether settings can change now: before the session opens (applied when
     /// it does) or between turns of an open one.
-    fn mode_editable(&self) -> bool {
+    fn settings_editable(&self) -> bool {
         match &self.session {
             None => true,
             Some(session) if session.closed() => true,
@@ -286,14 +283,21 @@ impl Chat {
         }
     }
 
-    /// The mode shown in the composer.
-    fn current_mode(&self) -> Option<&str> {
-        match &self.modes {
-            Some(modes) if self.session.as_ref().is_some_and(|s| !s.closed()) => {
-                Some(&modes.current)
-            }
-            _ => self.mode.as_deref(),
+    fn connected(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| !s.closed())
+    }
+
+    /// The value shown in the composer: the one in effect, else the one to apply.
+    fn current(&self, setting: Setting) -> Option<&str> {
+        match self.options.get(setting) {
+            Some(choices) if self.connected() => Some(&choices.current),
+            _ => self.picks.get(setting),
         }
+    }
+
+    /// The model shown in the header and sidebar.
+    fn model(&self) -> Option<&str> {
+        self.current(Setting::Model)
     }
 
     fn status(&self) -> &'static str {
@@ -371,35 +375,46 @@ impl Chat {
             return;
         }
         match &event {
-            Event::ModeChanged(id) => {
-                if let Some(modes) = &mut self.modes {
-                    modes.current = id.clone();
+            Event::Changed(setting, id) => {
+                if let Some(choices) = self.options.get_mut(*setting) {
+                    choices.current = id.clone();
                 }
-                self.mode = Some(id.clone());
-                self.mode_error = None;
+                self.picks.set(*setting, Some(id.clone()));
+                self.setting_error = None;
                 return;
             }
-            Event::ModeFailed(reason) => {
-                self.mode_error = Some(reason.clone());
+            Event::ChangeFailed(_, reason) => {
+                self.setting_error = Some(reason.clone());
+                return;
+            }
+            Event::Options(options) => {
+                take_options(&mut self.picks, &mut self.options, options.clone());
+                self.setting_error = None;
                 return;
             }
             Event::Ready(info) => {
-                self.modes = info.modes.clone();
-                if let Some(modes) = &info.modes {
-                    if self
-                        .mode
-                        .as_ref()
-                        .is_some_and(|wanted| *wanted != modes.current)
-                    {
-                        self.mode_error = Some(format!(
-                            "Agent nie oferuje już wybranego trybu. Działa w trybie {}.",
-                            modes
-                                .get(&modes.current)
-                                .map_or(&modes.current, |c| &c.name)
-                        ));
-                    }
-                    self.mode = Some(modes.current.clone());
+                // The agent applies the thread's settings it still offers.
+                let lost: Vec<String> = Setting::ALL
+                    .into_iter()
+                    .filter_map(|setting| {
+                        let choices = info.options.get(setting)?;
+                        let wanted = self.picks.get(setting)?;
+                        (wanted != choices.current).then(|| {
+                            format!(
+                                "{} {}",
+                                setting_label(setting),
+                                choices.name_of(&choices.current)
+                            )
+                        })
+                    })
+                    .collect();
+                if !lost.is_empty() {
+                    self.setting_error = Some(format!(
+                        "Agent nie oferuje już wcześniejszego wyboru. Teraz: {}.",
+                        lost.join(", ")
+                    ));
                 }
+                take_options(&mut self.picks, &mut self.options, info.options.clone());
             }
             _ => {}
         }
@@ -441,12 +456,14 @@ impl Chat {
                 turn.notice = outcome_notice(RunStatus::Finished(outcome), turn.plain.is_empty());
             }
             Event::Ready(info) => {
-                self.model = info.model;
                 self.agent_session = Some(info.session);
                 // The pending turn is the first one this agent session sees.
                 turn.fresh_session = !info.resumed && count > 1;
             }
-            Event::Started(_) | Event::ModeChanged(_) | Event::ModeFailed(_) => {}
+            Event::Started(_)
+            | Event::Options(_)
+            | Event::Changed(..)
+            | Event::ChangeFailed(..) => {}
         }
         self.scroll.update(cx, |s, cx| {
             s.remeasure_items(count - 1..count, cx);
@@ -461,18 +478,20 @@ struct Workspace {
     chats: Vec<Chat>,
     active: usize,
     next_key: usize,
-    /// Last mode list each agent reported, to choose a mode before connecting.
-    modes_seen: HashMap<&'static str, Modes>,
-    /// Mode the user last chose for each agent; new chats start in it.
-    preferred: HashMap<&'static str, String>,
+    /// What each agent last offered, to choose settings before connecting.
+    options_seen: HashMap<&'static str, SessionOptions>,
+    /// Settings the user last kept for each agent; new chats start with them.
+    preferred: HashMap<&'static str, Picks>,
     /// Sidebar groups (by project folder, `None` for chats without one) shown folded.
     collapsed: HashSet<Option<PathBuf>>,
     /// Icon file found in each project folder, if any.
     project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
-    /// Render test only: show the mode menu open.
-    open_mode_menu: bool,
+    /// Render test only: show this setting's menu open.
+    open_menu: Option<Setting>,
+    /// Filter typed in the model menu.
+    model_search: Entity<InputState>,
     input: Entity<TextareaState>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Workspace {
@@ -499,17 +518,17 @@ impl Workspace {
             });
         // The sidebar lists the last chat first: oldest saved thread, ..., newest,
         // then a fresh chat on top.
-        // The newest thread of each agent says which mode the user last kept.
+        // The newest thread of each agent says which settings the user last kept.
         let mut preferred = HashMap::new();
         for info in &startup.threads {
-            if let (Some(profile), Some(mode)) =
-                (profiles.iter().find(|p| p.name == info.profile), &info.mode)
-            {
+            if let Some(profile) = profiles.iter().find(|p| p.name == info.profile) {
                 preferred
                     .entry(profile.name)
-                    .or_insert_with(|| mode.clone());
+                    .or_insert_with(|| info.picks.clone());
             }
         }
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Szukaj modelu…"));
+        let search_subscription = cx.observe(&model_search, |_, _, cx| cx.notify());
         let mut chats: Vec<Chat> = startup
             .threads
             .into_iter()
@@ -526,7 +545,7 @@ impl Workspace {
             .collect();
         let key = chats.len();
         let mut fresh = Chat::new(key, profiles[0], cx);
-        fresh.mode = preferred.get(profiles[0].name).cloned();
+        fresh.picks = preferred.get(profiles[0].name).cloned().unwrap_or_default();
         chats.push(fresh);
         Self {
             engine,
@@ -535,13 +554,14 @@ impl Workspace {
             active: chats.len() - 1,
             next_key: key + 1,
             chats,
-            modes_seen: HashMap::new(),
+            options_seen: HashMap::new(),
             preferred,
             collapsed: HashSet::new(),
             project_icons: RefCell::default(),
-            open_mode_menu: false,
+            open_menu: None,
+            model_search,
             input,
-            _subscription: subscription,
+            _subscriptions: [subscription, search_subscription],
         }
     }
 
@@ -609,7 +629,11 @@ impl Workspace {
 
     fn push_chat(&mut self, profile: Profile, cx: &mut Context<Self>) {
         let mut chat = Chat::new(self.next_key, profile, cx);
-        chat.mode = self.preferred.get(profile.name).cloned();
+        chat.picks = self
+            .preferred
+            .get(profile.name)
+            .cloned()
+            .unwrap_or_default();
         self.chats.push(chat);
         self.next_key += 1;
     }
@@ -619,36 +643,61 @@ impl Workspace {
         let profile = self.profiles[index];
         let chat = &mut self.chats[self.active];
         chat.profile = profile;
-        chat.mode = self.preferred.get(profile.name).cloned();
-        chat.mode_error = None;
+        chat.picks = self
+            .preferred
+            .get(profile.name)
+            .cloned()
+            .unwrap_or_default();
+        chat.setting_error = None;
     }
 
-    /// Switches the agent mode now, or remembers it for the next session.
-    fn choose_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+    /// Switches a setting now, or remembers it for the next session.
+    fn choose(&mut self, setting: Setting, value: String, cx: &mut Context<Self>) {
         let chat = &mut self.chats[self.active];
-        if !chat.mode_editable() {
+        if !chat.settings_editable() {
             return;
         }
-        self.preferred.insert(chat.profile.name, mode.clone());
-        chat.mode_error = None;
+        let preferred = self.preferred.entry(chat.profile.name).or_default();
+        preferred.set(setting, Some(value.clone()));
+        if setting == Setting::Model {
+            // Effort levels belong to a model; let the agent pick for the new one.
+            preferred.effort = None;
+        }
+        chat.setting_error = None;
         match chat.session.as_mut().filter(|s| !s.closed()) {
             Some(session) => {
-                if let Err(error) = session.set_mode(mode) {
-                    chat.mode_error = Some(format!("{error:#}"));
+                if let Err(error) = session.set(setting, value) {
+                    chat.setting_error = Some(format!("{error:#}"));
                 }
             }
-            None => chat.mode = Some(mode),
+            None => {
+                chat.picks.set(setting, Some(value));
+                if setting == Setting::Model {
+                    chat.picks.effort = None;
+                }
+            }
         }
         cx.notify();
     }
 
-    /// Modes to offer for the active chat: live ones, else the agent's last list.
-    fn mode_list(&self) -> Option<&Modes> {
+    /// Choices to offer for the active chat: live ones, else the agent's last list.
+    fn choices(&self, setting: Setting) -> Option<&Choices> {
         let chat = &self.chats[self.active];
-        chat.modes
-            .as_ref()
-            .filter(|_| chat.session.as_ref().is_some_and(|s| !s.closed()))
-            .or_else(|| self.modes_seen.get(chat.profile.name))
+        if chat.connected() {
+            return chat.options.get(setting);
+        }
+        let seen = self.options_seen.get(chat.profile.name)?;
+        if setting == Setting::Effort
+            && chat
+                .picks
+                .model
+                .as_deref()
+                .is_some_and(|model| seen.model() != Some(model))
+        {
+            // Effort levels seen for another model may not apply.
+            return None;
+        }
+        seen.get(setting)
     }
 
     /// Asks for a folder and starts a chat whose agent works in it.
@@ -731,7 +780,7 @@ impl Workspace {
                     .clone()
                     .map_or(Workdir::Scratch(chat.thread), Workdir::Project),
                 resume: chat.agent_session.clone(),
-                mode: chat.mode.clone(),
+                picks: chat.picks.clone(),
             };
             let (session, mut events) = self.engine.connect(chat.thread, chat.profile, plan);
             chat.session = Some(session);
@@ -746,8 +795,9 @@ impl Workspace {
                                 while let Ok(event) = events.try_recv() {
                                     chat.receive(event, cx);
                                 }
-                                if let Some(modes) = &chat.modes {
-                                    this.modes_seen.insert(chat.profile.name, modes.clone());
+                                if chat.options != SessionOptions::default() {
+                                    this.options_seen
+                                        .insert(chat.profile.name, chat.options.clone());
                                 }
                                 cx.notify();
                             }
@@ -801,4 +851,22 @@ fn ago(at: bc_engine::Millis) -> String {
         43200..525600 => format!("{} mies.", minutes / 43200),
         _ => format!("{} l.", minutes / 525600),
     }
+}
+
+fn setting_label(setting: Setting) -> &'static str {
+    match setting {
+        Setting::Mode => "tryb",
+        Setting::Model => "model",
+        Setting::Effort => "wysiłek",
+    }
+}
+
+/// Takes what the agent now offers and keeps the values in effect.
+fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: SessionOptions) {
+    for setting in Setting::ALL {
+        if let Some(choices) = offered.get(setting) {
+            picks.set(setting, Some(choices.current.clone()));
+        }
+    }
+    *options = offered;
 }

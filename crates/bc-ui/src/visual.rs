@@ -33,25 +33,61 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                 let (request, _) = PermissionRequest::new(2, "cargo test --workspace --locked".into(), options());
                 turn.permissions.push(Asked { id: 2, title: request.title.clone(), options: request.options.clone(), live: Some(request), choice: None, done: false });
                 chat.turns.push(turn);
-                chat.mode = Some("default".into());
+                chat.picks = bc_engine::Picks {
+                    mode: Some("default".into()),
+                    model: Some("default".into()),
+                    effort: Some("high".into()),
+                };
                 chat.scroll.update(cx, |s,cx| s.reset(1,cx));
-                let choice = |id: &str, name: &str, description: &str| bc_engine::ModeChoice {
+                let choice = |id: &str, name: &str, description: Option<&str>, group: Option<&str>| bc_engine::Choice {
                     id: id.into(),
                     name: name.into(),
-                    description: Some(description.into()),
+                    description: description.map(Into::into),
+                    group: group.map(Into::into),
                 };
-                workspace.modes_seen.insert(
+                let models = [
+                    ("default", "Default (recommended)", None),
+                    ("opus", "Opus", Some("Opus 5.5 · Most capable for complex work")),
+                    ("sonnet", "Sonnet", Some("Sonnet 5.5 · Best for everyday tasks")),
+                    ("haiku", "Haiku", Some("Haiku 5.5 · Fastest for quick answers")),
+                ];
+                workspace.options_seen.insert(
                     chat.profile.name,
-                    Modes {
-                        current: "auto".into(),
-                        choices: vec![
-                            choice("default", "Manual", "Always ask before making changes"),
-                            choice("acceptEdits", "Accept edits", "Automatically accept all file edits"),
-                            choice("auto", "Auto", "Claude handles permission decisions"),
-                        ],
+                    bc_engine::SessionOptions {
+                        mode: Some(Choices {
+                            current: "auto".into(),
+                            choices: vec![
+                                choice("default", "Manual", Some("Always ask before making changes"), None),
+                                choice("acceptEdits", "Accept edits", Some("Automatically accept all file edits"), None),
+                                choice("auto", "Auto", Some("Claude handles permission decisions"), None),
+                            ],
+                        }),
+                        model: Some(Choices {
+                            current: "default".into(),
+                            choices: if std::env::var_os("BC_UI_MANY").is_some() {
+                                // A gateway list like Kilo's, with the search box.
+                                ["anthropic/claude-sonnet-4.5", "deepseek/deepseek-v3.2", "google/gemini-3-pro", "mistralai/devstral-2", "moonshotai/kimi-k2", "openai/gpt-6-sol", "qwen/qwen3-coder", "x-ai/grok-code-fast", "z-ai/glm-4.6", "kilo-auto/free"]
+                                    .map(|id| choice(&format!("kilo/{id}"), &format!("Kilo Gateway/{id}"), None, None))
+                                    .to_vec()
+                            } else {
+                                models.iter().map(|(id, name, d)| choice(id, name, *d, None)).collect()
+                            },
+                        }),
+                        effort: Some(Choices {
+                            current: "default".into(),
+                            choices: ["default", "low", "medium", "high", "max"]
+                                .map(|id| choice(id, &id[..1].to_uppercase().chars().chain(id[1..].chars()).collect::<String>(), None, None))
+                                .to_vec(),
+                        }),
                     },
                 );
-                workspace.open_mode_menu = std::env::var_os("BC_UI_MODES").is_some();
+                // BC_UI_MENU=mode|model|effort shows that menu open (BC_UI_MODES: mode).
+                workspace.open_menu = match std::env::var("BC_UI_MENU").ok().as_deref() {
+                    Some("model") => Some(Setting::Model),
+                    Some("effort") => Some(Setting::Effort),
+                    Some(_) => Some(Setting::Mode),
+                    None => std::env::var_os("BC_UI_MODES").map(|_| Setting::Mode),
+                };
                 cx.notify();
             });
         }

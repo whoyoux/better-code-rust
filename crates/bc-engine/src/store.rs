@@ -24,10 +24,8 @@ pub struct ThreadInfo {
     pub project: Option<std::path::PathBuf>,
     /// Last agent session id, set by [`Change::BindSession`].
     pub agent_session: Option<String>,
-    /// Agent mode last in effect, set by [`Change::SetMode`].
-    pub mode: Option<String>,
-    /// Model of the last session, set by [`Change::BindSession`].
-    pub model: Option<String>,
+    /// Mode, model and effort last in effect, set by [`Change::Remember`].
+    pub picks: crate::Picks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,13 +80,13 @@ pub enum Change {
     BindSession {
         thread: ThreadId,
         session: String,
-        /// The model the session runs, if the agent reported it.
-        model: Option<String>,
     },
-    /// Remembers the agent mode to restore. No-op until the thread exists.
-    SetMode {
+    /// Remembers a setting to restore in the next session. No-op until the
+    /// thread exists.
+    Remember {
         thread: ThreadId,
-        mode: String,
+        setting: crate::Setting,
+        value: String,
     },
 }
 
@@ -185,25 +183,22 @@ impl StateStore for MemoryStore {
                     Change::FinishRun { run, status, .. } => {
                         Self::run_mut(&mut memory, run)?.status = status
                     }
-                    Change::BindSession {
-                        thread,
-                        session,
-                        model,
-                    } => {
+                    Change::BindSession { thread, session } => {
                         if let Some((known, _)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == thread)
                         {
                             known.agent_session = Some(session);
-                            if model.is_some() {
-                                known.model = model;
-                            }
                         }
                     }
-                    Change::SetMode { thread, mode } => {
+                    Change::Remember {
+                        thread,
+                        setting,
+                        value,
+                    } => {
                         if let Some((known, _)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == thread)
                         {
-                            known.mode = Some(mode);
+                            known.picks.set(setting, Some(value));
                         }
                     }
                     Change::ArchiveThread(id) => {

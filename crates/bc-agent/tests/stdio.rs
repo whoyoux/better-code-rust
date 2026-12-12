@@ -8,8 +8,8 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Process, Profile, Ready,
-    Session, SessionPlan, StateStore, StoredRun, Workdir,
+    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Process, Profile, Ready,
+    Session, SessionPlan, Setting, StateStore, StoredRun, Workdir,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -47,10 +47,10 @@ impl TestChat {
     }
 
     fn resuming(resume: Option<&str>) -> Self {
-        Self::planned(resume, None)
+        Self::planned(resume, Picks::default())
     }
 
-    fn planned(resume: Option<&str>, mode: Option<&str>) -> Self {
+    fn planned(resume: Option<&str>, picks: Picks) -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
         let store = MemoryStore::default();
@@ -69,7 +69,7 @@ impl TestChat {
             SessionPlan {
                 workdir: Workdir::Scratch(thread),
                 resume: resume.map(str::to_owned),
-                mode: mode.map(str::to_owned),
+                picks,
             },
         );
         Self {
@@ -133,11 +133,7 @@ impl TestChat {
         self.start_session(json!([])).await;
         assert!(matches!(
             self.event().await,
-            Event::Ready(Ready {
-                model: None,
-                resumed: false,
-                ..
-            })
+            Event::Ready(ready) if ready.model().is_none() && !ready.resumed
         ));
     }
 }
@@ -162,7 +158,7 @@ async fn waits_for_model_confirmation_before_forwarding_first_prompt() {
     chat.send(json!({"jsonrpc":"2.0","id":select["id"],"result":{"configOptions":models}}))
         .await;
     assert!(
-        matches!(chat.event().await, Event::Ready(Ready { model: Some(model), .. }) if model == "kilo/kilo-auto/free")
+        matches!(chat.event().await, Event::Ready(ready) if ready.model() == Some("kilo/kilo-auto/free"))
     );
     assert_eq!(chat.read().await["method"], "session/prompt");
 }
@@ -523,6 +519,13 @@ async fn a_failed_load_falls_back_to_a_new_session() {
     assert!(!ready(&mut chat).await.resumed);
 }
 
+fn mode(id: &str) -> Picks {
+    Picks {
+        mode: Some(id.into()),
+        ..Picks::default()
+    }
+}
+
 fn mode_config(current: &str) -> Value {
     json!([{
         "id":"mode", "category":"mode", "name":"Mode", "type":"select",
@@ -537,7 +540,7 @@ fn mode_config(current: &str) -> Value {
 
 #[tokio::test]
 async fn the_threads_mode_is_applied_before_the_first_prompt() {
-    let mut chat = TestChat::planned(None, Some("default"));
+    let mut chat = TestChat::planned(None, mode("default"));
     chat.session.send("hello".into()).unwrap();
     chat.start_session(mode_config("auto")).await;
     let set = chat.read().await;
@@ -549,7 +552,7 @@ async fn the_threads_mode_is_applied_before_the_first_prompt() {
     )
     .await;
     let ready = ready(&mut chat).await;
-    let modes = ready.modes.expect("modes");
+    let modes = ready.options.mode.expect("modes");
     assert_eq!(modes.current, "default");
     assert_eq!(modes.choices.len(), 3);
     assert_eq!(
@@ -558,21 +561,21 @@ async fn the_threads_mode_is_applied_before_the_first_prompt() {
     );
     assert_eq!(chat.read().await["method"], "session/prompt");
     let threads = chat.store.threads().await.unwrap();
-    assert_eq!(threads[0].mode.as_deref(), Some("default"));
+    assert_eq!(threads[0].picks.mode.as_deref(), Some("default"));
 }
 
 #[tokio::test]
 async fn a_mode_the_agent_no_longer_offers_is_not_requested() {
-    let mut chat = TestChat::planned(None, Some("gone"));
+    let mut chat = TestChat::planned(None, mode("gone"));
     chat.session.send("hello".into()).unwrap();
     chat.start_session(mode_config("auto")).await;
-    assert_eq!(ready(&mut chat).await.modes.unwrap().current, "auto");
+    assert_eq!(ready(&mut chat).await.options.mode.unwrap().current, "auto");
     assert_eq!(chat.read().await["method"], "session/prompt");
 }
 
 #[tokio::test]
 async fn a_refused_initial_mode_closes_the_session_before_the_prompt() {
-    let mut chat = TestChat::planned(None, Some("default"));
+    let mut chat = TestChat::planned(None, mode("default"));
     chat.session.send("hello".into()).unwrap();
     chat.start_session(mode_config("auto")).await;
     let set = chat.read().await;
@@ -587,12 +590,12 @@ async fn a_refused_initial_mode_closes_the_session_before_the_prompt() {
 async fn modes_switch_between_turns_and_are_remembered() {
     let mut chat = TestChat::new();
     chat.start_session(mode_config("auto")).await;
-    assert!(ready(&mut chat).await.modes.is_some());
+    assert!(ready(&mut chat).await.options.mode.is_some());
     chat.session.send("first".into()).unwrap();
     let prompt = chat.read().await;
     assert!(matches!(chat.event().await, Event::Started(_)));
     assert!(
-        chat.session.set_mode("default".into()).is_err(),
+        chat.session.set(Setting::Mode, "default".into()).is_err(),
         "not during a turn"
     );
     finish_turn(
@@ -603,23 +606,30 @@ async fn modes_switch_between_turns_and_are_remembered() {
     )
     .await;
 
-    chat.session.set_mode("acceptEdits".into()).unwrap();
+    chat.session
+        .set(Setting::Mode, "acceptEdits".into())
+        .unwrap();
     assert!(chat.session.send("too early".into()).is_err());
     let set = chat.read().await;
     assert_eq!(set["method"], "session/set_config_option");
     assert_eq!(set["params"]["value"], "acceptEdits");
     chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":mode_config("acceptEdits")}}))
         .await;
-    assert!(matches!(chat.event().await, Event::ModeChanged(mode) if mode == "acceptEdits"));
+    assert!(
+        matches!(chat.event().await, Event::Options(o) if o.mode.as_ref().unwrap().current == "acceptEdits")
+    );
     assert!(!chat.session.switching());
     let threads = chat.store.threads().await.unwrap();
-    assert_eq!(threads[0].mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(threads[0].picks.mode.as_deref(), Some("acceptEdits"));
 
-    chat.session.set_mode("default".into()).unwrap();
+    chat.session.set(Setting::Mode, "default".into()).unwrap();
     let set = chat.read().await;
     chat.send(json!({"jsonrpc":"2.0","id":set["id"],"error":{"code":-32603,"message":"nope"}}))
         .await;
-    assert!(matches!(chat.event().await, Event::ModeFailed(_)));
+    assert!(matches!(
+        chat.event().await,
+        Event::ChangeFailed(Setting::Mode, _)
+    ));
     assert!(chat.session.send("still works".into()).is_ok());
     assert_eq!(chat.read().await["method"], "session/prompt");
 }
@@ -636,14 +646,19 @@ async fn legacy_modes_are_used_without_a_mode_option() {
         "availableModes":[{"id":"read-only","name":"Read-only"},{"id":"agent","name":"Auto review"}]
     }}}))
     .await;
-    assert_eq!(ready(&mut chat).await.modes.unwrap().current, "agent");
-    chat.session.set_mode("read-only".into()).unwrap();
+    assert_eq!(
+        ready(&mut chat).await.options.mode.unwrap().current,
+        "agent"
+    );
+    chat.session.set(Setting::Mode, "read-only".into()).unwrap();
     let set = chat.read().await;
     assert_eq!(set["method"], "session/set_mode");
     assert_eq!(set["params"]["modeId"], "read-only");
     chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{}}))
         .await;
-    assert!(matches!(chat.event().await, Event::ModeChanged(mode) if mode == "read-only"));
+    assert!(
+        matches!(chat.event().await, Event::Options(o) if o.mode.as_ref().unwrap().current == "read-only")
+    );
 }
 
 #[tokio::test]
@@ -659,5 +674,163 @@ async fn the_agent_switching_modes_itself_is_reported() {
         )
         .await;
     }
-    assert!(matches!(chat.event().await, Event::ModeChanged(mode) if mode == "chat"));
+    assert!(matches!(chat.event().await, Event::Changed(Setting::Mode, mode) if mode == "chat"));
+}
+
+/// A model list and the effort levels the current model offers.
+fn model_config(model: &str, effort: &str) -> Value {
+    let models = json!({"id":"model", "category":"model", "name":"Model", "type":"select",
+        "currentValue":model,
+        "options":[{"group":"anthropic","name":"Anthropic","options":[
+            {"value":"fast","name":"Fast"},{"value":"deep","name":"Deep"},
+            {"value":"plain","name":"Plain"}]}]});
+    let levels: &[&str] = match model {
+        // Like Kilo: a model without effort levels has no effort option.
+        "plain" => return json!([models]),
+        "fast" => &["low", "high"],
+        _ => &["low", "medium", "high", "max"],
+    };
+    json!([
+        models,
+        {"id":"effort", "category":"thought_level", "name":"Effort", "type":"select",
+         "currentValue":effort,
+         "options":levels.iter().map(|l| json!({"value":l,"name":l})).collect::<Vec<_>>()}
+    ])
+}
+
+#[tokio::test]
+async fn effort_disappears_and_returns_with_the_model() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("plain", "")).await;
+    assert!(ready(&mut chat).await.options.effort.is_none());
+    chat.session.set(Setting::Model, "fast".into()).unwrap();
+    let set = chat.read().await;
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("fast", "low")}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Options(o) if o.effort.is_some()));
+    chat.session.set(Setting::Effort, "high".into()).unwrap();
+    let set = chat.read().await;
+    assert_eq!(set["params"]["configId"], "effort");
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("fast", "high")}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Options(_)));
+    chat.session.set(Setting::Model, "plain".into()).unwrap();
+    let set = chat.read().await;
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("plain", "")}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Options(o) if o.effort.is_none()));
+    chat.session.set(Setting::Effort, "high".into()).unwrap();
+    assert!(matches!(
+        chat.event().await,
+        Event::ChangeFailed(Setting::Effort, _)
+    ));
+}
+
+#[tokio::test]
+async fn a_new_model_brings_its_effort_levels_and_both_are_remembered() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "low")).await;
+    let ready = ready(&mut chat).await;
+    assert_eq!(ready.model(), Some("fast"));
+    let models = ready.options.model.unwrap();
+    assert_eq!(
+        models.get("deep").unwrap().group.as_deref(),
+        Some("Anthropic")
+    );
+    assert_eq!(ready.options.effort.unwrap().choices.len(), 2);
+
+    chat.session.set(Setting::Model, "deep".into()).unwrap();
+    let set = chat.read().await;
+    assert_eq!(set["params"]["configId"], "model");
+    assert_eq!(set["params"]["value"], "deep");
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "medium")}}))
+        .await;
+    let Event::Options(options) = chat.event().await else {
+        panic!("expected the new options");
+    };
+    assert_eq!(options.model(), Some("deep"));
+    let effort = options.effort.unwrap();
+    assert_eq!(
+        (effort.current.as_str(), effort.choices.len()),
+        ("medium", 4)
+    );
+
+    chat.session.set(Setting::Effort, "max".into()).unwrap();
+    let set = chat.read().await;
+    assert_eq!(set["params"]["configId"], "effort");
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "max")}}))
+        .await;
+    assert!(
+        matches!(chat.event().await, Event::Options(o) if o.effort.as_ref().unwrap().current == "max")
+    );
+    // The thread is saved with its first message, with the settings in effect.
+    chat.session.send("hello".into()).unwrap();
+    assert_eq!(chat.read().await["method"], "session/prompt");
+    let threads = chat.store.threads().await.unwrap();
+    assert_eq!(threads[0].picks.model.as_deref(), Some("deep"));
+    assert_eq!(threads[0].picks.effort.as_deref(), Some("max"));
+}
+
+#[tokio::test]
+async fn a_threads_model_is_applied_before_its_effort() {
+    let picks = Picks {
+        model: Some("deep".into()),
+        effort: Some("max".into()),
+        mode: None,
+    };
+    let mut chat = TestChat::planned(None, picks);
+    chat.session.send("hello".into()).unwrap();
+    chat.start_session(model_config("fast", "low")).await;
+    let set = chat.read().await;
+    assert_eq!(set["params"]["configId"], "model");
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "medium")}}))
+        .await;
+    // "max" exists only for the new model.
+    let set = chat.read().await;
+    assert_eq!(set["params"]["configId"], "effort");
+    assert_eq!(set["params"]["value"], "max");
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "max")}}))
+        .await;
+    let ready = ready(&mut chat).await;
+    assert_eq!(
+        ready.options.current(),
+        Picks {
+            model: Some("deep".into()),
+            effort: Some("max".into()),
+            mode: None,
+        }
+    );
+    assert_eq!(chat.read().await["method"], "session/prompt");
+}
+
+#[tokio::test]
+async fn an_effort_the_model_does_not_offer_is_skipped() {
+    let picks = Picks {
+        effort: Some("max".into()),
+        ..Picks::default()
+    };
+    let mut chat = TestChat::planned(None, picks);
+    chat.session.send("hello".into()).unwrap();
+    chat.start_session(model_config("fast", "low")).await;
+    assert_eq!(
+        ready(&mut chat).await.options.effort.unwrap().current,
+        "low"
+    );
+    assert_eq!(chat.read().await["method"], "session/prompt");
+}
+
+#[tokio::test]
+async fn settings_cannot_change_before_the_session_is_ready() {
+    let mut chat = TestChat::new();
+    assert!(chat.session.set(Setting::Model, "deep".into()).is_err());
+    chat.start_session(model_config("fast", "low")).await;
+    ready(&mut chat).await;
+    assert!(chat.session.set(Setting::Model, "nope".into()).is_ok());
+    // An unknown value is refused without asking the agent.
+    assert!(matches!(
+        chat.event().await,
+        Event::ChangeFailed(Setting::Model, _)
+    ));
+    assert!(chat.session.send("hello".into()).is_ok());
+    assert_eq!(chat.read().await["method"], "session/prompt");
 }

@@ -3,12 +3,14 @@
 //! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
 //! `--permission`: read a file outside the session directory, approving the first "allow" option.
 //! `--resume`: one turn, reconnect with `session/load`, check the agent remembers it.
-//! `--modes`: list the agent's modes, switch and switch back, then open a session in
-//! another mode. No prompt.
+//! `--settings` (or `--modes`): list the agent's modes, models and effort levels,
+//! switch each and back, then open a session with other ones. No prompt.
 //! Agents work in a temporary project folder, never in the user's data directory.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
-use bc_engine::{EngineHandle, Event, Profile, Ready, Session, SessionPlan, Workdir};
+use bc_engine::{
+    EngineHandle, Event, Picks, Profile, Ready, Session, SessionPlan, Setting, Workdir,
+};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -30,9 +32,11 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             mode.as_deref(),
-            None | Some("--live" | "--cancel" | "--permission" | "--resume" | "--modes")
+            None | Some(
+                "--live" | "--cancel" | "--permission" | "--resume" | "--modes" | "--settings"
+            )
         ),
-        "Expected --live, --cancel, --permission, --resume or --modes"
+        "Expected --live, --cancel, --permission, --resume or --settings"
     );
     let profiles = bc_agent::PROFILES
         .into_iter()
@@ -52,8 +56,8 @@ fn main() -> Result<()> {
                     let workdir = Workdir::Project(folder.path().canonicalize()?);
                     if mode.as_deref() == Some("--resume") {
                         resume(&engine, profile, workdir).await
-                    } else if mode.as_deref() == Some("--modes") {
-                        modes(&engine, profile, workdir).await
+                    } else if matches!(mode.as_deref(), Some("--modes" | "--settings")) {
+                        settings(&engine, profile, workdir).await
                     } else {
                         check(&engine, profile, workdir, mode.as_deref()).await
                     }
@@ -114,7 +118,7 @@ async fn resume(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Re
     let plan = |resume| SessionPlan {
         workdir: workdir.clone(),
         resume,
-        mode: None,
+        picks: Picks::default(),
     };
     let (mut first, mut events) = engine.connect(thread, profile, plan(None));
     let (ready, _) = turn(
@@ -157,66 +161,96 @@ async fn next(session: &mut Session, events: &mut mpsc::Receiver<Event>) -> Resu
     bail!("Lost event stream")
 }
 
-async fn modes(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Result<()> {
-    let plan = |mode| SessionPlan {
+async fn settings(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Result<()> {
+    let plan = |picks| SessionPlan {
         workdir: workdir.clone(),
         resume: None,
-        mode,
+        picks,
     };
-    let (mut session, mut events) =
-        engine.connect(EngineHandle::new_thread_id(), profile, plan(None));
-    let Event::Ready(ready) = next(&mut session, &mut events).await? else {
-        bail!("Expected ready");
-    };
-    let Some(modes) = ready.modes else {
-        println!("  WARN: agent reports no modes");
-        return Ok(());
-    };
-    for choice in &modes.choices {
-        let mark = if choice.id == modes.current { "*" } else { " " };
-        println!(
-            "  {mark} {} ({}): {}",
-            choice.name,
-            choice.id,
-            choice.description.as_deref().unwrap_or("")
-        );
-    }
-    let other = modes
-        .choices
-        .iter()
-        .find(|c| c.id != modes.current)
-        .map(|c| c.id.clone())
-        .ok_or_else(|| anyhow::anyhow!("Only one mode"))?;
-    for wanted in [other.clone(), modes.current.clone()] {
-        session.set_mode(wanted.clone())?;
-        loop {
-            match next(&mut session, &mut events).await? {
-                Event::ModeChanged(mode) if mode == wanted => break,
-                Event::ModeChanged(_) => {}
-                Event::ModeFailed(reason) => bail!("set {wanted}: {reason}"),
-                other => bail!("Unexpected {other:?}"),
-            }
-        }
-        println!("  switched to {wanted} OK");
-    }
-    drop(session);
     let (mut session, mut events) = engine.connect(
         EngineHandle::new_thread_id(),
         profile,
-        plan(Some(other.clone())),
+        plan(Picks::default()),
     );
+    let Event::Ready(ready) = next(&mut session, &mut events).await? else {
+        bail!("Expected ready");
+    };
+    let mut options = ready.options;
+    let mut others = Picks::default();
+    for setting in Setting::ALL {
+        let Some(list) = options.get(setting).cloned() else {
+            println!("  WARN: agent offers no {setting:?}");
+            continue;
+        };
+        println!("  {setting:?}: {} choices", list.choices.len());
+        for choice in list.choices.iter().take(8) {
+            let mark = if choice.id == list.current { "*" } else { " " };
+            println!(
+                "  {mark} {} ({}){}{}",
+                choice.name,
+                choice.id,
+                choice
+                    .group
+                    .as_deref()
+                    .map(|g| format!(" [{g}]"))
+                    .unwrap_or_default(),
+                choice
+                    .description
+                    .as_deref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default(),
+            );
+        }
+        let Some(other) = list
+            .choices
+            .iter()
+            .find(|c| c.id != list.current)
+            .map(|c| c.id.clone())
+        else {
+            println!("  only one {setting:?}");
+            continue;
+        };
+        for wanted in [other.clone(), list.current.clone()] {
+            session.set(setting, wanted.clone())?;
+            loop {
+                match next(&mut session, &mut events).await? {
+                    Event::Options(new) => {
+                        let current = new.get(setting).map(|c| c.current.clone());
+                        ensure!(
+                            current.as_deref() == Some(wanted.as_str()),
+                            "{setting:?} is {current:?}"
+                        );
+                        options = new;
+                        break;
+                    }
+                    Event::Changed(..) => {}
+                    Event::ChangeFailed(_, reason) => bail!("set {wanted}: {reason}"),
+                    other => bail!("Unexpected {other:?}"),
+                }
+            }
+            println!("  {setting:?} switched to {wanted} OK");
+        }
+        // Effort levels depend on the model; keep the default model's one.
+        others.set(setting, Some(other));
+    }
+    drop(session);
+    let (mut session, mut events) =
+        engine.connect(EngineHandle::new_thread_id(), profile, plan(others.clone()));
     loop {
         match next(&mut session, &mut events).await? {
             Event::Ready(ready) => {
-                let current = ready.modes.map(|m| m.current);
-                ensure!(
-                    current.as_deref() == Some(other.as_str()),
-                    "New session opened in {current:?}"
-                );
-                println!("  new session opened in {other} OK");
+                let current = ready.options.current();
+                for setting in [Setting::Model, Setting::Mode] {
+                    ensure!(
+                        current.get(setting) == others.get(setting),
+                        "New session opened with {setting:?} {:?}",
+                        current.get(setting)
+                    );
+                }
+                println!("  new session opened with {others:?}: {current:?} OK");
                 return Ok(());
             }
-            Event::ModeChanged(_) => {}
+            Event::Changed(..) => {}
             other => bail!("Unexpected {other:?}"),
         }
     }
@@ -231,7 +265,7 @@ async fn check(
     let plan = SessionPlan {
         workdir,
         resume: None,
-        mode: None,
+        picks: Picks::default(),
     };
     let (mut session, mut events) = engine.connect(EngineHandle::new_thread_id(), profile, plan);
     let mut received_text = false;
@@ -243,8 +277,8 @@ async fn check(
             continue;
         }
         match event {
-            Event::Ready(Ready { model, .. }) => {
-                if let Some(model) = model {
+            Event::Ready(ready) => {
+                if let Some(model) = ready.model() {
                     println!("  Model: {model}");
                 }
                 println!("  ACP v1 initialize + session/new OK");

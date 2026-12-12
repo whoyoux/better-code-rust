@@ -20,6 +20,46 @@ use tokio::{
 
 pub use store::{Change, MemoryStore, Millis, StateStore, StoredPermission, StoredRun, ThreadInfo};
 
+/// A session setting the agent offers as a list of choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Setting {
+    /// Permission or work mode (ACP config option category `mode`).
+    Mode,
+    Model,
+    /// Reasoning effort (category `thought_level`).
+    Effort,
+}
+
+impl Setting {
+    pub const ALL: [Setting; 3] = [Setting::Model, Setting::Effort, Setting::Mode];
+}
+
+/// A value chosen per thread for each setting, by the agent's id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picks {
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Picks {
+    pub fn get(&self, setting: Setting) -> Option<&str> {
+        match setting {
+            Setting::Mode => self.mode.as_deref(),
+            Setting::Model => self.model.as_deref(),
+            Setting::Effort => self.effort.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, setting: Setting, value: Option<String>) {
+        *match setting {
+            Setting::Mode => &mut self.mode,
+            Setting::Model => &mut self.model,
+            Setting::Effort => &mut self.effort,
+        } = value;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
     pub name: &'static str,
@@ -46,30 +86,76 @@ pub struct SessionPlan {
     pub workdir: Workdir,
     /// Agent session id saved for this thread, to `session/load` when supported.
     pub resume: Option<String>,
-    /// Mode id to switch to once the session is open, if the agent offers it.
-    pub mode: Option<String>,
+    /// Settings to switch to once the session is open, if the agent offers them.
+    pub picks: Picks,
 }
 
-/// One of the agent's own session modes, shown as the agent names it.
+/// One choice of a setting, as the agent names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModeChoice {
+pub struct Choice {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    /// The agent's own group heading, if it groups the list.
+    pub group: Option<String>,
 }
 
-/// The agent's modes (ACP config option of category `mode`, or the older
-/// `modes` field) and the one in effect. A mode is never emulated: the agent
-/// applies it and still asks for permission where its mode says so.
+/// The agent's choices for one setting and the one in effect. Nothing is
+/// emulated: the agent applies a mode and still asks for permission where
+/// its mode says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Modes {
+pub struct Choices {
     pub current: String,
-    pub choices: Vec<ModeChoice>,
+    pub choices: Vec<Choice>,
 }
 
-impl Modes {
-    pub fn get(&self, id: &str) -> Option<&ModeChoice> {
+impl Choices {
+    pub fn get(&self, id: &str) -> Option<&Choice> {
         self.choices.iter().find(|choice| choice.id == id)
+    }
+    /// The display name of a choice, or its id when the agent does not list it.
+    pub fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.get(id).map_or(id, |choice| &choice.name)
+    }
+}
+
+/// What the open session offers for each setting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionOptions {
+    pub mode: Option<Choices>,
+    pub model: Option<Choices>,
+    pub effort: Option<Choices>,
+}
+
+impl SessionOptions {
+    pub fn get(&self, setting: Setting) -> Option<&Choices> {
+        match setting {
+            Setting::Mode => self.mode.as_ref(),
+            Setting::Model => self.model.as_ref(),
+            Setting::Effort => self.effort.as_ref(),
+        }
+    }
+
+    pub fn get_mut(&mut self, setting: Setting) -> &mut Option<Choices> {
+        match setting {
+            Setting::Mode => &mut self.mode,
+            Setting::Model => &mut self.model,
+            Setting::Effort => &mut self.effort,
+        }
+    }
+
+    /// The model in effect, if the agent reports one.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_ref().map(|m| m.current.as_str())
+    }
+
+    /// The value in effect for each setting.
+    pub fn current(&self) -> Picks {
+        let mut picks = Picks::default();
+        for setting in Setting::ALL {
+            picks.set(setting, self.get(setting).map(|c| c.current.clone()));
+        }
+        picks
     }
 }
 
@@ -95,7 +181,7 @@ pub struct Prompt {
 /// What a session asks of its agent, one at a time, between turns.
 pub enum Command {
     Prompt(Prompt),
-    SetMode(String),
+    Set(Setting, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,12 +254,18 @@ impl fmt::Debug for PermissionRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ready {
-    pub model: Option<String>,
     /// The agent's session id, stored to resume the thread later.
     pub session: String,
     /// True when the agent loaded the saved session with its earlier turns.
     pub resumed: bool,
-    pub modes: Option<Modes>,
+    pub options: SessionOptions,
+}
+
+impl Ready {
+    /// The model in effect, if the agent reports one.
+    pub fn model(&self) -> Option<&str> {
+        self.options.model()
+    }
 }
 
 #[derive(Debug)]
@@ -186,10 +278,13 @@ pub enum Event {
     /// `None` when it was cancelled.
     PermissionResolved(RunId, u64, Option<String>),
     Finished(RunId, AgentOutcome),
-    /// The mode now in effect, after our request or the agent's own switch.
-    ModeChanged(String),
-    /// A requested mode change did not happen; the reason is for the user.
-    ModeFailed(String),
+    /// Everything the session offers after a change we asked for (a new
+    /// model can bring other effort levels).
+    Options(SessionOptions),
+    /// The value now in effect after the agent switched it itself.
+    Changed(Setting, String),
+    /// A requested change did not happen; the reason is for the user.
+    ChangeFailed(Setting, String),
     Disconnected(String),
 }
 
@@ -343,13 +438,13 @@ impl Session {
         self.switching
     }
 
-    /// Asks the agent to switch modes. Only between turns of an open session.
-    pub fn set_mode(&mut self, mode: String) -> Result<()> {
+    /// Asks the agent to change a setting. Only between turns of an open session.
+    pub fn set(&mut self, setting: Setting, value: String) -> Result<()> {
         if self.closed || !self.ready || self.busy() || self.switching {
-            bail!("Tryb można zmienić tylko między turami połączonej sesji.");
+            bail!("Ustawienia sesji można zmienić tylko między turami połączonej sesji.");
         }
         self.sender
-            .try_send(Command::SetMode(mode))
+            .try_send(Command::Set(setting, value))
             .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
         self.switching = true;
         Ok(())
@@ -412,7 +507,9 @@ impl Session {
                 self.run = Some(next);
                 self.cancel = None;
             }
-            Event::ModeChanged(_) | Event::ModeFailed(_) => self.switching = false,
+            Event::Options(_) | Event::Changed(..) | Event::ChangeFailed(..) => {
+                self.switching = false
+            }
             Event::Disconnected(_) => {
                 self.closed = true;
                 self.ready = false;

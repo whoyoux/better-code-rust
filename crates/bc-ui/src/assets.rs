@@ -17,7 +17,9 @@ gpui_kit::assets::icon_assets!(
         Circle,
         ShieldCheck,
         ChevronDown,
-        ChevronRight
+        ChevronRight,
+        Brain,
+        Search
     ]
 );
 

@@ -2,7 +2,7 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches.
 use crate::{
-    Command, Event, PermissionRequest, Prompt,
+    Command, Event, PermissionRequest, Picks, Prompt, Setting,
     store::{Change, StateStore, ThreadInfo, now},
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
@@ -81,11 +81,11 @@ impl Pump {
         let mut active: Option<RunId> = None;
         let mut text = String::new();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
-        // Thread settings to remember (agent session, mode); repeated with the
-        // next stored prompt because a new thread only exists from then on.
+        // Thread settings to remember (agent session, mode, model, effort);
+        // repeated with the next stored prompt because a new thread only
+        // exists from then on.
         let mut bind: Option<Change> = None;
-        let mut mode: Option<String> = None;
-        let mut remember_mode: Option<Change> = None;
+        let mut known = Picks::default();
         let mut flush = tokio::time::interval(FLUSH);
         flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -94,12 +94,15 @@ impl Pump {
                     let prompt = match command {
                         None => return Ok(()),
                         Some(Command::Prompt(prompt)) => prompt,
-                        Some(Command::SetMode(id)) => {
+                        Some(Command::Set(setting, value)) => {
                             if ready {
-                                self.send(Command::SetMode(id)).await?;
+                                self.send(Command::Set(setting, value)).await?;
                             } else if self
                                 .ui
-                                .send(Event::ModeFailed("Agent jeszcze się nie połączył.".into()))
+                                .send(Event::ChangeFailed(
+                                    setting,
+                                    "Agent jeszcze się nie połączył.".into(),
+                                ))
                                 .await
                                 .is_err()
                             {
@@ -116,14 +119,13 @@ impl Pump {
                             updated_at: now(),
                             project: self.project.clone(),
                             agent_session: None,
-                            mode: None,
-                            model: None,
+                            picks: Picks::default(),
                         },
                         run: prompt.id,
                         prompt: prompt.text.clone(),
                     }];
                     changes.extend(bind.take());
-                    changes.extend(remember_mode.take());
+                    changes.extend(self.remember(&known));
                     self.commit(changes).await?;
                     active = Some(prompt.id);
                     if ready {
@@ -159,35 +161,44 @@ impl Pump {
                             let change = Change::BindSession {
                                 thread: self.thread,
                                 session: info.session.clone(),
-                                model: info.model.clone(),
                             };
                             let mut changes = vec![change.clone()];
                             bind = Some(change);
-                            if let Some(modes) = &info.modes {
-                                mode = Some(modes.current.clone());
-                                let change = Change::SetMode {
-                                    thread: self.thread,
-                                    mode: modes.current.clone(),
-                                };
-                                changes.push(change.clone());
-                                remember_mode = Some(change);
-                            }
+                            known = info.options.current();
+                            changes.extend(self.remember(&known));
                             self.commit(changes).await?;
                             ready = true;
                             if let Some(prompt) = held.take() {
                                 self.forward(prompt).await?;
                             }
                         }
-                        Event::Started(_) | Event::ModeFailed(_) => {}
-                        Event::ModeChanged(id) => {
-                            if mode.as_ref() != Some(id) {
-                                mode = Some(id.clone());
-                                let change = Change::SetMode {
+                        Event::Started(_) | Event::ChangeFailed(..) => {}
+                        Event::Options(options) => {
+                            let current = options.current();
+                            let changes: Vec<Change> = self
+                                .remember(&current)
+                                .into_iter()
+                                .filter(|change| match change {
+                                    Change::Remember { setting, value, .. } => {
+                                        known.get(*setting) != Some(value.as_str())
+                                    }
+                                    _ => false,
+                                })
+                                .collect();
+                            known = current;
+                            if !changes.is_empty() {
+                                self.commit(changes).await?;
+                            }
+                        }
+                        Event::Changed(setting, value) => {
+                            if known.get(*setting) != Some(value.as_str()) {
+                                known.set(*setting, Some(value.clone()));
+                                self.commit(vec![Change::Remember {
                                     thread: self.thread,
-                                    mode: id.clone(),
-                                };
-                                self.commit(vec![change.clone()]).await?;
-                                remember_mode = Some(change);
+                                    setting: *setting,
+                                    value: value.clone(),
+                                }])
+                                .await?;
                             }
                         }
                         Event::Text(run, chunk) if current(run) => text.push_str(chunk),
@@ -245,6 +256,19 @@ impl Pump {
                 }
             }
         }
+    }
+
+    fn remember(&self, picks: &Picks) -> Vec<Change> {
+        Setting::ALL
+            .into_iter()
+            .filter_map(|setting| {
+                Some(Change::Remember {
+                    thread: self.thread,
+                    setting,
+                    value: picks.get(setting)?.to_owned(),
+                })
+            })
+            .collect()
     }
 
     async fn forward(&self, prompt: Prompt) -> Result<(), String> {
