@@ -27,6 +27,12 @@ Każdy wiersz można przekazać osobnemu agentowi na osobnej gałęzi z tej same
 
 Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/src/{lib,view}.rs` oraz uzgadnia zmiany w `Cargo.lock`. Panel plików może połączyć statusy Git i dokumenty po ustaleniu wspólnego sposobu identyfikowania ścieżek względem projektu. Prace nad DSK-03 można zacząć od lokalnych próbek manifestu i testowych kluczy zgodnie z §6.14.
 
+## macOS ARM64 · 12 grudnia 2026
+
+W rewizji `a07672f` [testy na macOS w GitHub Actions](https://github.com/whoyoux/better-code-rust/actions/runs/49034568925/job/150826249453) objęły formatowanie, Clippy i 48 testów Rust. [Budowanie paczki](https://github.com/whoyoux/better-code-rust/actions/runs/49034568907/job/150826249062) zakończyło się powodzeniem po trzech testach pakowania i powtórzeniu testów Rust w trybie release.
+
+Po pobraniu archiwum potwierdzono sumę SHA-256, wykonywalny plik Mach-O arm64, ikonę B3 osadzoną w programie i zgodność zasobu ICNS wskazanego przez `Info.plist` z produkcyjnym PNG dla macOS. Na fizycznym MacBooku pozostaje sprawdzić uruchomienie okna, pasek tytułu, ikonę w Docku i menu modeli. Próba powinna użyć oddzielnego profilu danych, aby zachować istniejącą bazę rozmów.
+
 ## Ostatnia kontrola wyboru modelu
 
 Na Windows 11 x86_64 przeszło 48 testów Rust, formatowanie, Clippy ze wszystkimi funkcjami i kompilacja `bc-app`. Wcześniejsza sonda `cargo run -p bc-app --example acp_probe --locked -- all --settings` potwierdziła przełączenie modelu i otwarcie kolejnej sesji z wybranymi opcjami dla wszystkich trzech agentów.
