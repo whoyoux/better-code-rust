@@ -64,6 +64,10 @@ class ReleaseTest(unittest.TestCase):
 
     def test_app_version_and_executable(self):
         self.project("bc-app", "main.rs", 'fn main() { println!("ok"); }')
+        (self.root / "scripts" / "agents").mkdir()
+        (self.root / "scripts" / "install_agents.py").write_text("# installer\n", encoding="utf-8")
+        for name in ("package.json", "package-lock.json"):
+            (self.root / "scripts" / "agents" / name).write_text("{}\n", encoding="utf-8")
         refused = self.release("--tag", "v1.2.3")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("does not match", refused.stderr)
@@ -79,6 +83,9 @@ class ReleaseTest(unittest.TestCase):
         else:
             executable = folder / ("better-code.exe" if os.name == "nt" else "better-code")
         self.assertEqual(subprocess.check_output([executable], text=True).strip(), "ok")
+        self.assertTrue((folder / "install_agents.py").is_file())
+        self.assertTrue((folder / "agents" / "package-lock.json").is_file())
+        self.assertIn("1.2.3-beta.1", (folder / "README.txt").read_text(encoding="utf-8"))
 
     def test_failed_tests_block_packaging(self):
         self.project("bc-app", "main.rs", 'fn main() {} #[test] fn fail() { panic!("failed"); }')

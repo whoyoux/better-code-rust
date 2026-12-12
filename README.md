@@ -41,6 +41,11 @@ natywnym macOS i Linuksie.
 
 ### Uruchomienie
 
+Gotowe paczki dla Windows, macOS i Linuksa są w
+[Releases](https://github.com/whoyoux/better-code-rust/releases) (wersje testowe, niepodpisane).
+Każda zawiera `README.txt`, instalator agentów `install_agents.py` i sumę kontrolną `.sha256`.
+Z kodu źródłowego:
+
 Wymaga Node.js 22+ z npm. Adaptery ACP instaluje się raz, w przypiętych wersjach,
 do katalogu danych użytkownika:
 

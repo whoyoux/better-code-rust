@@ -78,6 +78,42 @@ def stage(folder, artifact, version, is_app):
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     else:
         shutil.copy2(artifact, folder / ("better-code.exe" if os.name == "nt" else "better-code"))
+    if is_app:
+        add_agent_installer(folder, version)
+
+
+INSTRUCTIONS = """Better Code {version}
+
+1. Zainstaluj Node.js 22+ (z npm) i Python 3.
+2. Zainstaluj adaptery ACP agentów (jednorazowo, w przypiętych wersjach):
+       python3 install_agents.py        (Windows: py -3 install_agents.py)
+3. Zaloguj się w agentach ich własnymi narzędziami: Claude Code, Codex (konto
+   ChatGPT), Kilo Code (kilo auth login).
+4. Uruchom {app}.
+
+Buildy nie są podpisane. Windows: SmartScreen > Więcej informacji > Uruchom mimo to.
+macOS: kliknij aplikację prawym przyciskiem > Otwórz, albo
+       xattr -dr com.apple.quarantine "Better Code.app"
+"""
+
+
+def add_agent_installer(folder, version):
+    """Ship the pinned agent installer, so a downloaded release can set agents up."""
+    scripts = ROOT / "scripts"
+    installer = scripts / "install_agents.py"
+    if not installer.is_file():
+        return
+    shutil.copy2(installer, folder / installer.name)
+    (folder / "agents").mkdir()
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy2(scripts / "agents" / name, folder / "agents" / name)
+    app = {
+        "darwin": "Better Code.app",
+        "win32": "better-code.exe",
+    }.get(sys.platform, "./better-code")
+    (folder / "README.txt").write_text(
+        INSTRUCTIONS.format(version=version, app=app), encoding="utf-8", newline="\n"
+    )
 
 
 def main():

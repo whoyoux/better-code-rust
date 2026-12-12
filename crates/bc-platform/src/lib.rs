@@ -62,7 +62,7 @@ impl Launcher for LocalLauncher {
             .join(profile.entry);
         ensure!(
             script.is_file(),
-            "Brak adaptera {}. Uruchom python scripts/install_agents.py.",
+            "Brak adaptera {}. Uruchom install_agents.py z paczki wydania (w repozytorium: scripts/install_agents.py).",
             profile.name
         );
         let node = which::which("node").context("Nie znaleziono Node.js w PATH.")?;
