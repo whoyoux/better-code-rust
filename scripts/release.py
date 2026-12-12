@@ -1,0 +1,114 @@
+"""Build, test and package the native Cargo workspace using only Python's stdlib."""
+
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def output(*args):
+    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8")
+
+
+def select_package(tag):
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--no-deps", "--format-version=1"))
+    members = {pkg["name"]: pkg for pkg in metadata["packages"]}
+    if "bc-app" not in members:
+        if tag is not None:
+            raise SystemExit("Cannot release an application yet: workspace has no bc-app package.")
+        if "bc-core" not in members:
+            raise SystemExit("Expected bc-app or bc-core in the workspace.")
+        print("No bc-app yet. Building a development archive of bc-core only.", flush=True)
+        return members["bc-core"], None
+
+    app = members["bc-app"]
+    expected = "v" + app["version"]
+    if tag is not None and tag != expected:
+        raise SystemExit(f"Tag {tag!r} does not match the bc-app version ({expected}).")
+    binaries = [t["name"] for t in app["targets"] if "bin" in t["kind"]]
+    binary = app.get("default_run") or (binaries[0] if len(binaries) == 1 else None)
+    if binary not in binaries:
+        raise SystemExit("bc-app must define one binary or set package.default-run.")
+    return app, binary
+
+
+def build(package, binary, host):
+    flags = ["--workspace", "--locked", "--release", "--target", host]
+    subprocess.run(["cargo", "test", *flags], cwd=ROOT, check=True)
+    # Use Cargo's actual output paths, including a custom CARGO_TARGET_DIR.
+    messages = output("cargo", "build", *flags, "--message-format=json-render-diagnostics")
+    for line in messages.splitlines():
+        event = json.loads(line)
+        if event["reason"] != "compiler-artifact" or event["package_id"] != package["id"]:
+            continue
+        if binary is not None:
+            if event["target"]["name"] == binary and event["executable"]:
+                return Path(event["executable"])
+        elif "lib" in event["target"]["kind"]:
+            for filename in event["filenames"]:
+                if filename.endswith(".rlib"):
+                    return Path(filename)
+    raise SystemExit(f"Cargo did not produce the expected artifact for {package['name']}.")
+
+
+def stage(folder, artifact, version, is_app):
+    if not is_app:
+        shutil.copy2(artifact, folder / artifact.name)
+        (folder / "rustc.txt").write_text(output("rustc", "-vV"), encoding="utf-8")
+    elif sys.platform == "darwin":
+        contents = folder / "Better Code.app" / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        shutil.copy2(artifact, contents / "MacOS" / "better-code")
+        info = {
+            "CFBundlePackageType": "APPL",
+            "CFBundleName": "Better Code",
+            "CFBundleExecutable": "better-code",
+            "CFBundleIdentifier": "io.github.whoyoux.better-code",
+            "CFBundleShortVersionString": version.split("-")[0].split("+")[0],
+        }
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    else:
+        shutil.copy2(artifact, folder / ("better-code.exe" if os.name == "nt" else "better-code"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", help="Require bc-app and an exact v<package version> tag")
+    args = parser.parse_args()
+    package, binary = select_package(args.tag)
+    host = next(line[6:] for line in output("rustc", "-vV").splitlines() if line.startswith("host: "))
+    artifact = build(package, binary, host)
+
+    version = package["version"]
+    name = "better-code" if binary else "bc-core"
+    stem = f"{name}-{version}-{host}"
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dist) as temp:
+        folder = Path(temp) / stem
+        folder.mkdir()
+        stage(folder, artifact, version, binary is not None)
+        fmt = "zip" if os.name == "nt" else "gztar"
+        archive = Path(shutil.make_archive(str(folder), fmt, root_dir=temp, base_dir=stem))
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        checksum = Path(f"{archive}.sha256")
+        checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8", newline="\n")
+        for path in (archive, checksum):
+            print(path.replace(dist / path.name))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
