@@ -18,7 +18,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub use store::{Change, MemoryStore, Millis, StateStore, StoredPermission, StoredRun, ThreadInfo};
+pub use store::{
+    Change, MemoryStore, Millis, ModelPreference, StateStore, StoredPermission, StoredRun,
+    ThreadInfo,
+};
 
 /// A session setting the agent offers as a list of choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -334,6 +337,10 @@ impl EngineHandle {
 
     pub fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
         self.on_runtime(self.store.history(thread))
+    }
+
+    pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::DefaultModel(model)]))
     }
 
     /// Hides the thread from the list. Its turns stay stored.

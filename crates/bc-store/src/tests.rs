@@ -34,6 +34,29 @@ fn block<T>(future: BoxFuture<'static, Result<T>>) -> Result<T> {
 }
 
 #[test]
+fn last_model_survives_restart_without_a_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.default_model()).unwrap(), None);
+    let model = ModelPreference {
+        profile: "Claude Code".into(),
+        id: "opus".into(),
+        label: "Opus 5.5".into(),
+    };
+    for id in ["sonnet", "opus"] {
+        block(store.commit(vec![Change::DefaultModel(ModelPreference {
+            id: id.into(),
+            ..model.clone()
+        })]))
+        .unwrap();
+    }
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.default_model()).unwrap(), Some(model));
+    assert!(block(reopened.threads()).unwrap().is_empty());
+}
+
+#[test]
 fn a_turn_round_trips_with_text_and_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();

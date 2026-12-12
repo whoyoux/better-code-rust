@@ -7,8 +7,8 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    Choices, EngineHandle, Event, PermissionOption, PermissionRequest, Picks, Profile, Session,
-    SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
+    Choices, EngineHandle, Event, ModelPreference, PermissionOption, PermissionRequest, Picks,
+    Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -27,6 +27,7 @@ actions!(better_code, [NewChat, OpenFolder]);
 
 /// What the application found on disk before opening the window.
 pub struct Startup {
+    pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
     pub warning: Option<String>,
@@ -204,6 +205,7 @@ struct Chat {
     picks: Picks,
     /// What the connected agent offers.
     options: SessionOptions,
+    pending_model: Option<ModelPreference>,
     setting_error: Option<String>,
     session: Option<Session>,
     turns: Vec<Turn>,
@@ -227,6 +229,7 @@ impl Chat {
             profile,
             picks: Picks::default(),
             options: SessionOptions::default(),
+            pending_model: None,
             setting_error: None,
             session: None,
             turns: Vec::new(),
@@ -309,6 +312,7 @@ impl Chat {
         self.listener = None;
         self.session = None;
         self.options = SessionOptions::default();
+        self.pending_model = None;
         self.setting_error = None;
         self.error = None;
         self.fresh_on_send = false;
@@ -521,7 +525,9 @@ struct Workspace {
     collapsed: HashSet<Option<PathBuf>>,
     /// Icon file found in each project folder, if any.
     project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
-    /// Shared by the agent logos and the settings buttons in the composer.
+    default_model: Option<ModelPreference>,
+    /// Browsing a different provider must not replace the active session or draft.
+    preview: Option<Chat>,
     open_menu: Option<Setting>,
     /// Filter typed in the model menu.
     model_search: Entity<InputState>,
@@ -579,8 +585,17 @@ impl Workspace {
             })
             .collect();
         let key = chats.len();
-        let mut fresh = Chat::new(key, profiles[0], cx);
-        fresh.picks = preferred.get(profiles[0].name).cloned().unwrap_or_default();
+        let default_model = startup
+            .default_model
+            .filter(|m| profiles.iter().any(|p| p.name == m.profile));
+        let profile = default_model
+            .as_ref()
+            .and_then(|m| profiles.iter().find(|p| p.name == m.profile))
+            .copied()
+            .or_else(|| chats.last().map(|c| c.profile))
+            .unwrap_or(profiles[0]);
+        let mut fresh = Chat::new(key, profile, cx);
+        fresh.picks = initial_picks(preferred.get(profile.name), default_model.as_ref());
         chats.push(fresh);
         Self {
             engine,
@@ -593,6 +608,8 @@ impl Workspace {
             preferred,
             collapsed: HashSet::new(),
             project_icons: RefCell::default(),
+            default_model,
+            preview: None,
             open_menu: None,
             model_search,
             input,
@@ -639,6 +656,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = None;
         self.open_menu = None;
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
         self.active = index;
@@ -653,44 +671,74 @@ impl Workspace {
         cx.notify();
     }
 
+    fn default_profile(&self) -> Profile {
+        self.default_model
+            .as_ref()
+            .and_then(|m| self.profiles.iter().find(|p| p.name == m.profile))
+            .copied()
+            .unwrap_or(self.chats[self.active].profile)
+    }
+
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.chats[self.active].started() && self.input.read(cx).value().trim().is_empty() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
-        let profile = self.chats[self.active].profile;
-        self.push_chat(profile, cx);
+        self.push_chat(self.default_profile(), cx);
         self.show(self.chats.len() - 1, window, cx);
+    }
+
+    fn picks_for(&self, profile: Profile) -> Picks {
+        initial_picks(
+            self.preferred.get(profile.name),
+            self.default_model
+                .as_ref()
+                .filter(|m| m.profile == profile.name),
+        )
     }
 
     fn push_chat(&mut self, profile: Profile, cx: &mut Context<Self>) {
         let mut chat = Chat::new(self.next_key, profile, cx);
-        chat.picks = self
-            .preferred
-            .get(profile.name)
-            .cloned()
-            .unwrap_or_default();
+        chat.picks = self.picks_for(profile);
         self.chats.push(chat);
         self.next_key += 1;
     }
 
-    fn open_models(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = self.profiles[index];
-        let chat = &mut self.chats[self.active];
-        if chat.profile.name != profile.name {
-            if chat.started() {
-                return;
-            }
-            chat.reset_connection();
-            chat.agent_session = None;
-            chat.profile = profile;
-            chat.picks = self
-                .preferred
-                .get(profile.name)
-                .cloned()
-                .unwrap_or_default();
+    fn model_chat(&self) -> &Chat {
+        self.preview.as_ref().unwrap_or(&self.chats[self.active])
+    }
+
+    fn open_models(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        let active = &self.chats[self.active];
+        if active.busy() || active.session.as_ref().is_some_and(Session::switching) {
+            return;
         }
-        self.toggle_menu(Setting::Model, true, window, cx);
+        let same = active.profile.name == profile.name;
+        if same && (active.started() || active.connected()) {
+            self.preview = None;
+        } else if self
+            .preview
+            .as_ref()
+            .is_none_or(|c| c.profile.name != profile.name)
+        {
+            let mut preview = Chat::new(self.next_key, profile, cx);
+            self.next_key += 1;
+            preview.project = active.project.clone();
+            if !active.started() && !active.connected() {
+                preview.thread = active.thread;
+            }
+            preview.picks = if same {
+                active.picks.clone()
+            } else {
+                self.picks_for(profile)
+            };
+            self.preview = Some(preview);
+        }
+        self.model_search
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.open_menu = Some(Setting::Model);
+        self.connect(cx);
+        cx.notify();
     }
 
     fn toggle_menu(
@@ -700,44 +748,85 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if open {
-            let chat = &self.chats[self.active];
-            if chat.busy() || chat.session.as_ref().is_some_and(Session::switching) {
-                return;
-            }
-            if setting == Setting::Model {
-                self.model_search
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                self.connect(cx);
-            }
-            self.open_menu = Some(setting);
-        } else if self.open_menu == Some(setting) {
-            self.open_menu = None;
+        if open && setting == Setting::Model {
+            self.open_models(self.chats[self.active].profile, window, cx);
+            return;
         }
-        cx.notify();
+        if open || self.open_menu == Some(setting) {
+            self.preview = None;
+            self.open_menu = open.then_some(setting);
+            cx.notify();
+        }
     }
 
-    /// Switches a setting now, or remembers it for the next session.
+    fn remember_model(&mut self, model: ModelPreference, cx: &mut Context<Self>) {
+        let save = self.engine.remember_model(model.clone());
+        self.default_model = Some(model);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = save.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.warning = Some(format!("Nie udało się zapisać modelu: {error:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The selected agent owns the new session. Keep an existing conversation intact.
     fn choose(&mut self, setting: Setting, value: String, cx: &mut Context<Self>) {
+        if self.open_menu != Some(setting) {
+            return;
+        }
         self.open_menu = None;
+        let mut preference = None;
+        if setting == Setting::Model {
+            let candidate = self.model_chat();
+            if !candidate.connected() || !candidate.settings_editable() {
+                self.preview = None;
+                return;
+            }
+            let Some(list) = candidate.options.model.as_ref() else {
+                return;
+            };
+            let Some(choice) = list.get(&value) else {
+                return;
+            };
+            preference = Some(ModelPreference {
+                profile: candidate.profile.name.to_owned(),
+                id: value.clone(),
+                label: view::short_name(list, &choice.name).to_owned(),
+            });
+            if let Some(preview) = self.preview.take() {
+                self.options_seen
+                    .insert(preview.profile.name, preview.options.clone());
+                if self.chats[self.active].started() {
+                    self.chats[self.active].draft.clear();
+                    self.active = self.chats.len();
+                    self.chats.push(preview);
+                } else {
+                    self.chats[self.active] = preview;
+                }
+            }
+        }
         let chat = &mut self.chats[self.active];
         if !chat.settings_editable() {
             return;
         }
         chat.setting_error = None;
-        match chat.session.as_mut().filter(|s| !s.closed()) {
-            Some(session) => {
-                if let Err(error) = session.set(setting, value) {
-                    chat.setting_error = Some(format!("{error:#}"));
-                }
+        if chat.current(setting) == Some(&value) {
+            self.preferred.insert(chat.profile.name, chat.picks.clone());
+            if let Some(model) = preference {
+                self.remember_model(model, cx);
             }
-            None => {
-                chat.picks.set(setting, Some(value));
-                if setting == Setting::Model {
-                    chat.picks.effort = None;
-                }
-                self.preferred.insert(chat.profile.name, chat.picks.clone());
+        } else if let Some(session) = chat.session.as_mut().filter(|s| !s.closed()) {
+            match session.set(setting, value) {
+                Ok(()) => chat.pending_model = preference,
+                Err(error) => chat.setting_error = Some(format!("{error:#}")),
             }
+        } else {
+            chat.picks.set(setting, Some(value));
+            self.preferred.insert(chat.profile.name, chat.picks.clone());
         }
         cx.notify();
     }
@@ -785,9 +874,9 @@ impl Workspace {
     }
 
     fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = None;
         if self.chats[self.active].started() {
-            let profile = self.chats[self.active].profile;
-            self.push_chat(profile, cx);
+            self.push_chat(self.default_profile(), cx);
             self.show(self.chats.len() - 1, window, cx);
         }
         self.collapsed.remove(&Some(project.clone()));
@@ -815,8 +904,7 @@ impl Workspace {
             .detach();
         }
         if self.chats.len() == 1 {
-            let profile = self.chats[index].profile;
-            self.push_chat(profile, cx);
+            self.push_chat(self.default_profile(), cx);
         }
         if self.active == index {
             let next = if index > 0 { index - 1 } else { 1 };
@@ -830,12 +918,19 @@ impl Workspace {
     }
 
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
+        if let Some(chat) = self.preview.as_mut().filter(|chat| chat.key == key) {
+            chat.receive(event, cx);
+            return;
+        }
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
             return;
         };
         let changed = matches!(event, Event::Options(_) | Event::Changed(..));
         let confirmed = changed && chat.session.as_ref().is_some_and(Session::switching);
         let refresh = changed || matches!(event, Event::Ready(_));
+        if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
+            chat.pending_model = None;
+        }
         chat.receive(event, cx);
         if refresh {
             self.options_seen
@@ -844,12 +939,22 @@ impl Workspace {
         if confirmed {
             self.preferred
                 .insert(chat.profile.name, chat.options.current());
+            if let Some(model) = chat
+                .pending_model
+                .take()
+                .filter(|m| chat.model() == Some(&m.id))
+            {
+                self.remember_model(model, cx);
+            }
         }
     }
 
     /// Opening a picker and sending the first prompt use the same ACP session.
     fn connect(&mut self, cx: &mut Context<Self>) {
-        let chat = &mut self.chats[self.active];
+        let chat = self
+            .preview
+            .as_mut()
+            .unwrap_or(&mut self.chats[self.active]);
         if chat.session.as_ref().is_some_and(Session::closed) {
             chat.reset_connection();
         }
@@ -883,13 +988,12 @@ impl Workspace {
                     }
                 }
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) {
-                        chat.receive(
-                            Event::Disconnected("Utracono połączenie z agentem.".into()),
-                            cx,
-                        );
-                        cx.notify();
-                    }
+                    this.receive(
+                        key,
+                        Event::Disconnected("Utracono połączenie z agentem.".into()),
+                        cx,
+                    );
+                    cx.notify();
                 });
             }));
         }
@@ -898,7 +1002,8 @@ impl Workspace {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
         let chat = &self.chats[self.active];
-        if text.is_empty()
+        if self.preview.is_some()
+            || text.is_empty()
             || chat.busy()
             || !matches!(chat.history, History::Ready)
             || chat.connecting()
@@ -953,6 +1058,19 @@ fn setting_label(setting: Setting) -> &'static str {
     }
 }
 
+/// A mode change in an older conversation must not silently change the model
+/// for new chats. Effort levels can differ between models of the same provider.
+fn initial_picks(previous: Option<&Picks>, model: Option<&ModelPreference>) -> Picks {
+    let mut picks = previous.cloned().unwrap_or_default();
+    if let Some(model) = model
+        && picks.model.as_ref() != Some(&model.id)
+    {
+        picks.model = Some(model.id.clone());
+        picks.effort = None;
+    }
+    picks
+}
+
 /// Takes what the agent now offers and keeps the values in effect.
 fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: SessionOptions) {
     for setting in Setting::ALL {
@@ -961,4 +1079,51 @@ fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: Sessio
         }
     }
     *options = offered;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Choices, ModelPreference, Picks, initial_picks, view};
+
+    #[test]
+    fn new_chat_uses_explicit_model_without_inheriting_unrelated_effort() {
+        let previous = Picks {
+            model: Some("sonnet".into()),
+            mode: Some("manual".into()),
+            effort: Some("high".into()),
+        };
+        let model = ModelPreference {
+            profile: "Claude Code".into(),
+            id: "opus".into(),
+            label: "Opus 5.5".into(),
+        };
+        let fresh = initial_picks(Some(&previous), Some(&model));
+        assert_eq!(fresh.model.as_deref(), Some("opus"));
+        assert_eq!(fresh.mode, previous.mode);
+        assert!(fresh.effort.is_none());
+        assert_eq!(initial_picks(Some(&previous), None), previous);
+    }
+
+    #[test]
+    fn model_labels_keep_distinct_vendors_and_remove_duplicates() {
+        let list = Choices {
+            current: "v3".into(),
+            choices: ["DeepSeek: DeepSeek V3", "Amazon: Nova"]
+                .map(|name| bc_engine::Choice {
+                    name: format!("Kilo Gateway/{name}"),
+                    id: name.into(),
+                    description: None,
+                    group: None,
+                })
+                .into(),
+        };
+        assert_eq!(
+            view::short_name(&list, &list.choices[0].name),
+            "DeepSeek V3"
+        );
+        assert_eq!(
+            view::short_name(&list, &list.choices[1].name),
+            "Amazon: Nova"
+        );
+    }
 }

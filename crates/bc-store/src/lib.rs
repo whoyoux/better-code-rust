@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, Picks, Setting, StateStore, StoredPermission, StoredRun, ThreadInfo,
+    Change, ModelPreference, Picks, Setting, StateStore, StoredPermission, StoredRun, ThreadInfo,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 5;
+const SCHEMA: i32 = 6;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -63,6 +63,14 @@ ALTER TABLE threads ADD COLUMN model TEXT;
 "#,
     r#"
 ALTER TABLE threads ADD COLUMN effort TEXT;
+"#,
+    r#"
+CREATE TABLE default_model (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    profile TEXT NOT NULL,
+    model TEXT NOT NULL,
+    label TEXT NOT NULL
+);
 "#,
 ];
 
@@ -269,6 +277,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(thread.0), value],
             )?;
         }
+        Change::DefaultModel(model) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO default_model VALUES (1, ?1, ?2, ?3)",
+                params![model.profile, model.id, model.label],
+            )?;
+        }
         Change::ArchiveThread(thread) => {
             tx.execute(
                 "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
@@ -280,6 +294,24 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
 }
 
 impl StateStore for SqliteStore {
+    fn default_model(&self) -> BoxFuture<'static, Result<Option<ModelPreference>>> {
+        self.call(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT profile, model, label FROM default_model WHERE singleton = 1",
+                    [],
+                    |row| {
+                        Ok(ModelPreference {
+                            profile: row.get(0)?,
+                            id: row.get(1)?,
+                            label: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+
     fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>> {
         self.call(move |connection| {
             let tx = connection.transaction()?;

@@ -9,9 +9,27 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             view.update(cx, |workspace, cx| {
-                let index = workspace.profiles.iter().position(|p| p.name == agent).expect("agent name");
+                let profile = *workspace.profiles.iter().find(|p| p.name == agent).expect("agent name");
                 workspace.input.update(cx, |s, cx| s.set_value("Szkic", window, cx));
-                workspace.open_models(index, window, cx);
+                let active = &mut workspace.chats[workspace.active];
+                let original = active.thread;
+                let picks = active.picks.clone();
+                if std::env::var_os("BC_UI_EXISTING").is_some() {
+                    assert_ne!(profile.name, active.profile.name);
+                    active.turns.push(Turn::new("Poprzednia wiadomość".into(), cx));
+                    active.scroll.update(cx, |s,cx| s.reset(1,cx));
+                    workspace.open_models(profile, window, cx);
+                } else {
+                    workspace.toggle_menu(Setting::Model, true, window, cx);
+                    if workspace.model_chat().profile.name != agent {
+                        workspace.open_models(profile, window, cx);
+                    }
+                }
+                if let Ok(query) = std::env::var("BC_UI_FILTER") {
+                    workspace.model_search.update(cx, |s,cx| s.set_value(query,window,cx));
+                }
+                assert_eq!(workspace.chats[workspace.active].thread, original);
+                assert_eq!(workspace.chats[workspace.active].picks, picks);
             });
         }
         if std::env::var_os("BC_UI_CHAT").is_some() {
@@ -132,7 +150,7 @@ fn save_when_loaded(
 ) {
     window.on_next_frame(move |window, cx| {
         let workspace = view.read(cx);
-        let chat = &workspace.chats[workspace.active];
+        let chat = workspace.model_chat();
         let ready = matches!(chat.history, History::Ready) && chat.settings_editable();
         if !ready {
             assert!(std::time::Instant::now() < deadline, "render timed out");
@@ -140,7 +158,8 @@ fn save_when_loaded(
             window.refresh();
             return;
         }
-        if std::env::var_os("BC_UI_AGENT").is_some() {
+        if let Ok(agent) = std::env::var("BC_UI_AGENT") {
+            assert_eq!(chat.profile.name, agent);
             assert!(!chat.started());
             assert_eq!(workspace.input.read(cx).value().as_ref(), "Szkic");
             let models = chat
@@ -149,6 +168,16 @@ fn save_when_loaded(
                 .as_ref()
                 .unwrap_or_else(|| panic!("ACP model catalog: {:?}", chat.error));
             assert!(!models.choices.is_empty());
+            if let Ok(filter) = std::env::var("BC_UI_FILTER") {
+                let matches: Vec<_> = models
+                    .choices
+                    .iter()
+                    .filter(|c| c.id.to_lowercase().contains(&filter))
+                    .map(|c| &c.id)
+                    .take(4)
+                    .collect();
+                println!("Matching IDs: {matches:?}");
+            }
             if let Ok(target) = std::env::var("BC_UI_PICK") {
                 if workspace.open_menu == Some(Setting::Model) {
                     assert!(models.get(&target).is_some());
@@ -159,8 +188,16 @@ fn save_when_loaded(
                     window.refresh();
                     return;
                 }
+                assert!(workspace.preview.is_none());
+                assert_eq!(workspace.default_model.as_ref().unwrap().id, target);
                 assert_eq!(chat.model(), Some(target.as_str()));
                 assert_eq!(workspace.preferred[chat.profile.name].model, Some(target));
+                if std::env::var_os("BC_UI_EXISTING").is_some() {
+                    let old = &workspace.chats[workspace.active - 1];
+                    assert_ne!(old.profile.name, agent);
+                    assert_eq!(old.turns.len(), 1);
+                    assert_eq!(chat.project, old.project);
+                }
             } else {
                 assert_eq!(workspace.open_menu, Some(Setting::Model));
             }
@@ -169,6 +206,28 @@ fn save_when_loaded(
                 chat.profile.name,
                 models.choices.len()
             );
+            if std::env::var_os("BC_UI_DISMISS").is_some() {
+                let active = &workspace.chats[workspace.active];
+                let original = (
+                    active.thread,
+                    active.picks.clone(),
+                    workspace.default_model.clone(),
+                );
+                view.update(cx, |ws, cx| {
+                    ws.toggle_menu(Setting::Model, false, window, cx);
+                    assert!(ws.preview.is_none() && ws.open_menu.is_none());
+                    let active = &ws.chats[ws.active];
+                    assert_eq!(
+                        (
+                            active.thread,
+                            active.picks.clone(),
+                            ws.default_model.clone()
+                        ),
+                        original
+                    );
+                    assert_eq!(ws.input.read(cx).value().as_ref(), "Szkic");
+                });
+            }
         }
         // One more frame so the loaded turns are laid out.
         window.on_next_frame(move |window, cx| {

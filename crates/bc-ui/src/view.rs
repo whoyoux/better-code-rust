@@ -443,11 +443,7 @@ impl Workspace {
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(model_mark(chat.profile.name, Some(&model), 12., p))
-                        .child(div().truncate().child(
-                            self.choices(Setting::Model).map_or(model.clone(), |list| {
-                                short_name(list, list.name_of(&model)).to_owned()
-                            }),
-                        )),
+                        .child(div().truncate().child(self.model_label(&model))),
                 )
             })
             .when(chat.session.is_some(), |s| {
@@ -469,48 +465,15 @@ impl Workspace {
         let busy = chat.busy();
         let has_text = !self.input.read(cx).value().trim().is_empty();
         let enabled = busy || (has_text && chat.settings_editable());
-        let chip = |id: SharedString, selected: bool| {
-            h_flex()
-                .id(id)
-                .h(px(28.))
-                .px_2p5()
-                .gap_1p5()
-                .rounded(px(8.))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if selected { p.text } else { p.text_muted })
-                .when(selected, |s| s.bg(p.control_hover))
-        };
-        let agents = h_flex()
-            .gap_1()
-            .when(!chat.started(), |row| {
-                row.children(self.profiles.iter().enumerate().map(|(index, profile)| {
-                    let selected = profile.name == chat.profile.name;
-                    chip(format!("agent-{index}").into(), selected)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.row_hover).text_color(p.text))
-                        .child(agent_mark(profile.name, 14., &p))
-                        .child(profile.name)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_models(index, w, cx);
-                        }))
-                }))
-            })
-            .when(chat.started(), |row| {
-                row.child(
-                    chip("agent".into(), true)
-                        .when(chat.settings_editable(), |s| {
-                            s.cursor_pointer()
-                                .hover(|s| s.bg(p.row_hover))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.toggle_menu(Setting::Model, true, w, cx);
-                                }))
-                        })
-                        .child(agent_mark(chat.profile.name, 14., &p))
-                        .child(chat.profile.name),
-                )
-            });
-        let folder = chip("folder".into(), false)
+        let folder = h_flex()
+            .id("folder")
+            .h(px(28.))
+            .px_2p5()
+            .gap_1p5()
+            .rounded(px(8.))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_muted)
             .when(!chat.started(), |s| {
                 s.cursor_pointer()
                     .hover(|s| s.bg(p.row_hover).text_color(p.text))
@@ -582,16 +545,6 @@ impl Workspace {
                     h_flex()
                         .w_full()
                         .px_2()
-                        .gap_1()
-                        .flex_wrap()
-                        .child(agents)
-                        .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
-                        .child(folder),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .px_2()
                         .pb_2()
                         .gap_1()
                         .child(
@@ -600,11 +553,25 @@ impl Workspace {
                                 .min_w_0()
                                 .flex_wrap()
                                 .gap_1()
-                                .children(settings),
+                                .children(settings)
+                                .child(folder),
                         )
                         .child(send),
                 ),
         )
+    }
+
+    fn model_label(&self, id: &str) -> String {
+        let chat = &self.chats[self.active];
+        if let Some(list) = self.choices(Setting::Model)
+            && let Some(choice) = list.get(id)
+        {
+            return short_name(list, &choice.name).to_owned();
+        }
+        self.default_model
+            .as_ref()
+            .filter(|m| m.profile == chat.profile.name && m.id == id)
+            .map_or_else(|| id.to_owned(), |m| m.label.clone())
     }
 
     /// One of the agent's own settings, named as the agent names its choices.
@@ -612,27 +579,39 @@ impl Workspace {
     fn setting_picker(&self, setting: Setting, cx: &Context<Self>) -> Option<AnyElement> {
         let p = palette(cx).clone();
         let chat = &self.chats[self.active];
-        let list = self.choices(setting).cloned();
         let model = setting == Setting::Model;
+        let catalog = if model { self.model_chat() } else { chat };
+        let list = if model && self.open_menu != Some(setting) {
+            None
+        } else if model && (self.preview.is_some() || catalog.error.is_some()) {
+            catalog.options.get(setting)
+        } else {
+            self.choices(setting)
+        }
+        .cloned();
         if !model && list.as_ref().is_none_or(|l| l.choices.len() < 2) {
             return None;
         }
         let current = chat.current(setting).map(str::to_owned);
         let label = match (&current, &list) {
+            (Some(id), _) if model => self.model_label(id),
             (Some(id), Some(list)) => short_name(list, list.name_of(id)).to_owned(),
             (Some(id), None) => id.clone(),
             (None, _) => match setting {
                 Setting::Mode => "Tryb agenta".into(),
-                Setting::Model => "Wybierz model".into(),
+                Setting::Model => chat.profile.name.into(),
                 Setting::Effort => "Wysiłek".into(),
             },
         };
         let switching = chat.session.as_ref().is_some_and(Session::switching);
         let editable = !chat.busy() && !switching && (model || chat.settings_editable());
-        let agent = chat.profile.name;
+        let agent = catalog.profile.name;
         let icon = match setting {
             Setting::Mode => Icon::new(Glyph::ShieldCheck).xsmall().into_any_element(),
-            Setting::Model => model_mark(agent, current.as_deref(), 12., &p),
+            Setting::Model => match current.as_deref() {
+                Some(id) => model_mark(chat.profile.name, Some(id), 15., &p),
+                None => agent_mark(chat.profile.name, 15., &p),
+            },
             Setting::Effort => Icon::new(Glyph::Brain).xsmall().into_any_element(),
         };
         let trigger = Button::new(("setting", setting as usize))
@@ -650,9 +629,7 @@ impl Workspace {
                         div()
                             .max_w(px(if model { 200. } else { 124. }))
                             .truncate()
-                            .child(if model && chat.connecting() {
-                                "Pobieranie modeli…".into()
-                            } else if switching {
+                            .child(if switching && !model {
                                 "Zmiana…".into()
                             } else {
                                 label
@@ -664,19 +641,24 @@ impl Workspace {
             .tooltip(match (setting, &list, editable) {
                 (_, _, false) => "Ustawienie można zmienić między turami.",
                 (Setting::Mode, ..) => "Tryb pracy agenta",
-                (Setting::Model, ..) => "Wybierz model agenta",
+                (Setting::Model, ..) => "Wybierz dostawcę i model",
                 (Setting::Effort, ..) => "Wysiłek rozumowania",
             });
         if !editable {
             return Some(trigger.into_any_element());
         }
         let view = cx.weak_entity();
+        let profiles = self.profiles;
+        let new_thread = chat.started() && chat.profile.name != agent;
+        let current = catalog.current(setting).map(str::to_owned);
         let search = (model && list.as_ref().is_some_and(|l| l.choices.len() > 8))
             .then(|| self.model_search.clone());
-        let unavailable = if chat.connecting() {
+        let unavailable = if catalog.connecting() {
             format!("Pobieranie modeli · {agent}…")
-        } else if chat.error.is_some() {
-            "Połączenie przerwane. Otwórz listę ponownie, żeby spróbować jeszcze raz.".into()
+        } else if let Some(error) = &catalog.error {
+            format!(
+                "Nie udało się połączyć z {agent}. Kliknij dostawcę, żeby spróbować ponownie. {error}"
+            )
         } else {
             format!("{agent} nie udostępnia listy modeli dla tej sesji.")
         };
@@ -684,20 +666,68 @@ impl Workspace {
         Some(
             Popover::new(("setting-menu", setting as usize))
                 .anchor(Anchor::BottomLeft)
-                .offset(px(40.))
+                .offset(px(6.))
                 .open(self.open_menu == Some(setting))
                 .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
                     this.toggle_menu(setting, *open, window, cx);
                 }))
                 .trigger(trigger)
                 .content(move |_, window, cx| {
+                    let mut menu = v_flex().w(px(if model { 360. } else { 320. })).gap_0p5();
+                    if model {
+                        let providers = h_flex().w_full().gap_1().pb_1p5().children(
+                            profiles
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .map(|(index, profile)| {
+                                    let view = view.clone();
+                                    let selected = profile.name == agent;
+                                    h_flex()
+                                        .id(("menu-provider", index))
+                                        .flex_1()
+                                        .justify_center()
+                                        .gap_1p5()
+                                        .h(px(32.))
+                                        .rounded(px(7.))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if selected { p.text } else { p.text_muted })
+                                        .when(selected, |s| s.bg(p.control_hover))
+                                        .hover(|s| s.bg(p.row_hover).text_color(p.text))
+                                        .cursor_pointer()
+                                        .child(agent_mark(profile.name, 15., &p))
+                                        .child(profile.name)
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.open_models(profile, window, cx)
+                                            });
+                                        })
+                                }),
+                        );
+                        menu = menu.child(providers).when(new_thread, |s| {
+                            s.child(
+                                div()
+                                    .px_2()
+                                    .pb_1()
+                                    .text_xs()
+                                    .text_color(p.text_muted)
+                                    .child("Wybór modelu rozpocznie nową rozmowę w tym projekcie."),
+                            )
+                        });
+                    }
                     let Some(list) = list.as_ref().filter(|l| !l.choices.is_empty()) else {
-                        return v_flex()
-                            .w(px(300.))
-                            .p_2()
-                            .text_sm()
-                            .text_color(p.text_muted)
-                            .child(unavailable.clone());
+                        return menu.child(
+                            div()
+                                .id("catalog-status")
+                                .max_h(px(120.))
+                                .overflow_y_scroll()
+                                .p_2()
+                                .text_sm()
+                                .text_color(p.text_muted)
+                                .child(unavailable.clone()),
+                        );
                     };
                     let query = search
                         .as_ref()
@@ -787,65 +817,54 @@ impl Workspace {
                         );
                     }
                     let empty = rows.is_empty();
-                    v_flex()
-                        .w(px(if setting == Setting::Model {
-                            340.
-                        } else {
-                            320.
-                        }))
-                        .gap_0p5()
-                        .when(model, |s| {
-                            s.child(
-                                div()
-                                    .px_2()
-                                    .pb_1()
-                                    .text_xs()
-                                    .text_color(p.secondary_label)
-                                    .child(format!("Modele · {agent}")),
-                            )
-                        })
-                        .when(setting == Setting::Mode, |s| {
-                            s.child(
-                                div()
-                                    .px_2()
-                                    .pb_1()
-                                    .text_xs()
-                                    .text_color(p.secondary_label)
-                                    .child(
-                                        "Tryby tego agenta. Zgody na narzędzia nadal pyta agent.",
-                                    ),
-                            )
-                        })
-                        .when_some(search.as_ref(), |s, search| {
-                            s.child(
-                                div().pb_1().child(
-                                    Input::new(search)
-                                        .small()
-                                        .cleanable(true)
-                                        .prefix(Icon::new(Glyph::Search).xsmall()),
-                                ),
-                            )
-                        })
-                        .child(
-                            v_flex()
-                                .id("setting-choices")
-                                .max_h(
-                                    (window.viewport_size().height * 0.5 - px(105.)).min(px(360.)),
-                                )
-                                .overflow_y_scroll()
-                                .gap_0p5()
-                                .children(rows)
-                                .when(empty, |s| {
-                                    s.child(
-                                        div()
-                                            .px_2()
-                                            .py_2()
-                                            .text_sm()
-                                            .text_color(p.text_muted)
-                                            .child("Brak pasujących modeli."),
-                                    )
-                                }),
+                    menu.when(setting == Setting::Mode, |s| {
+                        s.child(
+                            div()
+                                .px_2()
+                                .pb_1()
+                                .text_xs()
+                                .text_color(p.secondary_label)
+                                .child("Tryby tego agenta. Zgody na narzędzia nadal pyta agent."),
                         )
+                    })
+                    .when_some(search.as_ref(), |s, search| {
+                        s.child(
+                            div().pb_1().child(
+                                Input::new(search)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(Glyph::Search).xsmall()),
+                            ),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .id((
+                                "setting-choices",
+                                profiles
+                                    .iter()
+                                    .position(|p| p.name == agent)
+                                    .unwrap_or_default(),
+                            ))
+                            .max_h(
+                                (window.viewport_size().height * 0.5
+                                    - px(if new_thread { 155. } else { 122. }))
+                                .min(px(360.)),
+                            )
+                            .overflow_y_scroll()
+                            .gap_0p5()
+                            .children(rows)
+                            .when(empty, |s| {
+                                s.child(
+                                    div()
+                                        .px_2()
+                                        .py_2()
+                                        .text_sm()
+                                        .text_color(p.text_muted)
+                                        .child("Brak pasujących modeli."),
+                                )
+                            }),
+                    )
                 })
                 .into_any_element(),
         )
@@ -990,7 +1009,7 @@ impl Render for Workspace {
             .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {
             Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
-            None => "Kliknij logo agenta, żeby wybrać model.".to_owned(),
+            None => "Kliknij logo pod wiadomością, żeby wybrać dostawcę i model.".to_owned(),
         };
         v_flex()
             .size_full()
@@ -1076,18 +1095,22 @@ impl Render for Workspace {
 
 /// A choice name without the provider prefix every choice shares, such as
 /// Kilo's "Kilo Gateway/" in front of each model.
-fn short_name<'a>(list: &Choices, name: &'a str) -> &'a str {
-    let Some((prefix, _)) = name.split_once('/') else {
-        return name;
-    };
-    let shared = list.choices.len() > 1
+pub(super) fn short_name<'a>(list: &Choices, name: &'a str) -> &'a str {
+    let mut name = name;
+    if let Some((prefix, rest)) = name.split_once('/')
+        && list.choices.len() > 1
         && list
             .choices
             .iter()
-            .all(|c| c.name.split_once('/').is_some_and(|(p, _)| p == prefix));
-    if shared {
-        &name[prefix.len() + 1..]
-    } else {
-        name
+            .all(|c| c.name.split_once('/').is_some_and(|(p, _)| p == prefix))
+    {
+        name = rest;
     }
+    // Some gateways repeat the vendor, e.g. "DeepSeek: DeepSeek V3".
+    if let Some((vendor, model)) = name.split_once(": ")
+        && model.starts_with(vendor)
+    {
+        return model;
+    }
+    name
 }

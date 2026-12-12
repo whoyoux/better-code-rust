@@ -13,6 +13,14 @@ pub fn now() -> Millis {
         .map_or(0, |d| d.as_millis() as Millis)
 }
 
+/// Last explicit model selection, independent of whether the user sent a prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelPreference {
+    pub profile: String,
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadInfo {
     pub id: ThreadId,
@@ -76,6 +84,7 @@ pub enum Change {
         at: Millis,
     },
     ArchiveThread(ThreadId),
+    DefaultModel(ModelPreference),
     /// Remembers the agent session to resume. No-op until the thread exists.
     BindSession {
         thread: ThreadId,
@@ -91,6 +100,7 @@ pub enum Change {
 }
 
 pub trait StateStore: Send + Sync {
+    fn default_model(&self) -> BoxFuture<'static, Result<Option<ModelPreference>>>;
     fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>>;
     /// Threads that are not archived, most recent first.
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
@@ -106,6 +116,7 @@ pub struct MemoryStore {
 
 #[derive(Default)]
 struct Memory {
+    default_model: Option<ModelPreference>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
     fail: bool,
@@ -126,6 +137,11 @@ impl MemoryStore {
 }
 
 impl StateStore for MemoryStore {
+    fn default_model(&self) -> BoxFuture<'static, Result<Option<ModelPreference>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().default_model.clone()) })
+    }
+
     fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>> {
         let state = self.state.clone();
         Box::pin(async move {
@@ -135,6 +151,7 @@ impl StateStore for MemoryStore {
             }
             // Apply to a copy so a failing batch leaves no trace, like a transaction.
             let mut memory = Memory {
+                default_model: guard.default_model.clone(),
                 threads: guard.threads.clone(),
                 runs: guard.runs.clone(),
                 fail: false,
@@ -201,6 +218,7 @@ impl StateStore for MemoryStore {
                             known.picks.set(setting, Some(value));
                         }
                     }
+                    Change::DefaultModel(model) => memory.default_model = Some(model),
                     Change::ArchiveThread(id) => {
                         if let Some((_, archived)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == id)
