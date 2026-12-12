@@ -8,7 +8,7 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
     let view = view.clone();
     window.on_next_frame(move |window, cx| {
         if std::env::var_os("BC_UI_CHAT").is_some() {
-            theme::apply(false, cx);
+            theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
             view.update(cx, |workspace, cx| {
                 let draft = "Pokaż przykład z testem.";
                 workspace.input.update(cx, |s, cx| s.set_value(draft, window, cx));

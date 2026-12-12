@@ -177,6 +177,8 @@ struct Chat {
     project: Option<PathBuf>,
     /// Agent session to resume on the next connection.
     agent_session: Option<String>,
+    /// Last activity, for the sidebar.
+    updated_at: Option<bc_engine::Millis>,
     /// Title from the database until the turns are loaded.
     saved_title: Option<String>,
     history: History,
@@ -197,6 +199,7 @@ impl Chat {
             thread: EngineHandle::new_thread_id(),
             project: None,
             agent_session: None,
+            updated_at: None,
             saved_title: None,
             history: History::Ready,
             profile,
@@ -215,6 +218,7 @@ impl Chat {
             thread: info.id,
             project: info.project,
             agent_session: info.agent_session,
+            updated_at: Some(info.updated_at),
             saved_title: Some(info.title),
             history: History::NotLoaded,
             ..Self::new(key, profile, cx)
@@ -626,6 +630,7 @@ impl Workspace {
             return;
         }
         chat.turns.push(Turn::new(text, cx));
+        chat.updated_at = Some(bc_engine::store::now());
         chat.scroll.update(cx, |s, cx| {
             s.append(1, cx);
             s.scroll_to_end(cx);
@@ -635,5 +640,20 @@ impl Workspace {
             s.focus(window, cx);
         });
         cx.notify();
+    }
+}
+
+/// Compact age for the sidebar: "teraz", "5 min", "3 h", "2 d", "3 tyg.",
+/// "5 mies.", "2 l.".
+fn ago(at: bc_engine::Millis) -> String {
+    let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
+    match minutes {
+        0 => "teraz".into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", minutes / 60),
+        1440..10080 => format!("{} d", minutes / 1440),
+        10080..43200 => format!("{} tyg.", minutes / 10080),
+        43200..525600 => format!("{} mies.", minutes / 43200),
+        _ => format!("{} l.", minutes / 525600),
     }
 }
