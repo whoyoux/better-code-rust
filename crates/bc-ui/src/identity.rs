@@ -1,5 +1,7 @@
-//! Marks that tell agents and projects apart at a glance: the agent's logo,
-//! and for a project its own icon file or a coloured monogram (as in T3 Code).
+//! Marks that tell agents, models and projects apart at a glance: the agent's
+//! logo, the logo of the company behind the model (Kilo Code serves models of
+//! many vendors), and for a project its own icon file or a coloured monogram
+//! (as in T3 Code).
 use crate::theme::Palette;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
@@ -17,15 +19,88 @@ fn agent_logo(name: &str, p: &Palette) -> Option<(&'static str, Hsla)> {
     })
 }
 
+fn logo(path: &'static str, color: Hsla, size: f32) -> AnyElement {
+    svg()
+        .path(path)
+        .flex_shrink_0()
+        .size(px(size))
+        .text_color(color)
+        .into_any_element()
+}
+
 pub fn agent_mark(name: &str, size: f32, p: &Palette) -> AnyElement {
     match agent_logo(name, p) {
-        Some((path, color)) => svg()
-            .path(path)
-            .flex_shrink_0()
-            .size(px(size))
-            .text_color(color)
-            .into_any_element(),
+        Some((path, color)) => logo(path, color, size),
         None => div().size(px(size)).into_any_element(),
+    }
+}
+
+/// Vendor logos (from models.dev, via Kilo Code's provider icons), keyed by
+/// the vendor names model ids use. Brand colour where the mark is known by it.
+const VENDORS: [(&str, &str, Option<u32>); 27] = [
+    ("anthropic", "logos/claude.svg", Some(0xd97757)),
+    ("claude", "logos/claude.svg", Some(0xd97757)),
+    ("openai", "logos/models/openai.svg", None),
+    ("gpt", "logos/models/openai.svg", None),
+    ("google", "logos/models/google.svg", None),
+    ("gemini", "logos/models/google.svg", None),
+    ("deepseek", "logos/models/deepseek.svg", Some(0x4d6bfe)),
+    ("mistralai", "logos/models/mistral.svg", Some(0xfa520f)),
+    ("mistral", "logos/models/mistral.svg", Some(0xfa520f)),
+    ("x-ai", "logos/models/xai.svg", None),
+    ("grok", "logos/models/xai.svg", None),
+    ("moonshotai", "logos/models/moonshotai.svg", None),
+    ("kimi", "logos/models/moonshotai.svg", None),
+    ("qwen", "logos/models/alibaba.svg", Some(0x615ced)),
+    ("z-ai", "logos/models/zai.svg", None),
+    ("glm", "logos/models/zai.svg", None),
+    ("minimax", "logos/models/minimax.svg", Some(0xf23f5d)),
+    ("meta-llama", "logos/models/llama.svg", Some(0x0668e1)),
+    ("meta", "logos/models/llama.svg", Some(0x0668e1)),
+    ("amazon", "logos/models/nova.svg", None),
+    ("cohere", "logos/models/cohere.svg", None),
+    ("nvidia", "logos/models/nvidia.svg", Some(0x76b900)),
+    ("xiaomi", "logos/models/xiaomi.svg", Some(0xff6900)),
+    ("openrouter", "logos/models/openrouter.svg", None),
+    ("perplexity", "logos/models/perplexity.svg", None),
+    ("tencent", "logos/models/tencent.svg", None),
+    ("kilo-auto", "logos/kilo.svg", None),
+];
+
+/// The vendor of a model id: "kilo/deepseek/deepseek-v4" → "deepseek",
+/// "~openai/gpt-6" → "openai", "claude-opus-5" → "claude".
+fn vendor_key(model: &str) -> Option<&'static (&'static str, &'static str, Option<u32>)> {
+    let model = model.trim().to_lowercase();
+    let segments: Vec<&str> = model
+        .split('/')
+        .map(|s| s.trim_start_matches('~'))
+        .collect();
+    // `vendor/model`, optionally behind the serving provider (`kilo/vendor/model`).
+    let vendor = match segments.as_slice() {
+        [_, vendor, _, ..] | [vendor, _] => Some(*vendor),
+        _ => None,
+    };
+    if let Some(found) = vendor.and_then(|v| VENDORS.iter().find(|(key, ..)| *key == v)) {
+        return Some(found);
+    }
+    // A bare model name: match its family prefix.
+    let name = segments.last()?;
+    VENDORS
+        .iter()
+        .filter(|(key, ..)| !key.contains('-'))
+        .find(|(key, ..)| name.starts_with(key))
+}
+
+/// Logo of the model's vendor, else of the agent serving it.
+pub fn model_mark(agent: &str, model: Option<&str>, size: f32, p: &Palette) -> AnyElement {
+    let vendor = model
+        .filter(|m| !matches!(*m, "default" | "auto"))
+        .and_then(vendor_key)
+        // Claude Code aliases ("opus", "sonnet", …) are Anthropic models.
+        .or_else(|| (agent == "Claude Code").then(|| &VENDORS[0]));
+    match vendor {
+        Some((_, path, color)) => logo(path, color.map_or(p.text, |c| rgb(c).into()), size),
+        None => agent_mark(agent, size, p),
     }
 }
 
@@ -184,7 +259,7 @@ pub fn project_mark(
 
 #[cfg(test)]
 mod tests {
-    use super::{monogram, project_color};
+    use super::{monogram, project_color, vendor_key};
 
     #[test]
     fn monograms() {
@@ -193,6 +268,21 @@ mod tests {
         assert_eq!(monogram("myApp"), "MA");
         assert_eq!(monogram("zażółć gęślą"), "ZG");
         assert_eq!(monogram("__"), "?");
+    }
+
+    #[test]
+    fn model_vendors() {
+        let key = |m| vendor_key(m).map(|v| v.1);
+        assert_eq!(
+            key("kilo/deepseek/deepseek-v4"),
+            Some("logos/models/deepseek.svg")
+        );
+        assert_eq!(key("kilo/~openai/gpt-6"), Some("logos/models/openai.svg"));
+        assert_eq!(key("kilo/x-ai/grok-5"), Some("logos/models/xai.svg"));
+        assert_eq!(key("kilo/kilo-auto/free"), Some("logos/kilo.svg"));
+        assert_eq!(key("gpt-6-astra"), Some("logos/models/openai.svg"));
+        assert_eq!(key("claude-opus-5"), Some("logos/claude.svg"));
+        assert_eq!(key("kilo/aion-labs/aion-3.5"), None);
     }
 
     #[test]

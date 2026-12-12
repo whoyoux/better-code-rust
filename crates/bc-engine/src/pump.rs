@@ -117,6 +117,7 @@ impl Pump {
                             project: self.project.clone(),
                             agent_session: None,
                             mode: None,
+                            model: None,
                         },
                         run: prompt.id,
                         prompt: prompt.text.clone(),
@@ -158,6 +159,7 @@ impl Pump {
                             let change = Change::BindSession {
                                 thread: self.thread,
                                 session: info.session.clone(),
+                                model: info.model.clone(),
                             };
                             let mut changes = vec![change.clone()];
                             bind = Some(change);

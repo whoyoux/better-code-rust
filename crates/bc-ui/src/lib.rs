@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -233,6 +233,7 @@ impl Chat {
             project: info.project,
             agent_session: info.agent_session,
             mode: info.mode,
+            model: info.model,
             updated_at: Some(info.updated_at),
             saved_title: Some(info.title),
             history: History::NotLoaded,
@@ -464,6 +465,8 @@ struct Workspace {
     modes_seen: HashMap<&'static str, Modes>,
     /// Mode the user last chose for each agent; new chats start in it.
     preferred: HashMap<&'static str, String>,
+    /// Sidebar groups (by project folder, `None` for chats without one) shown folded.
+    collapsed: HashSet<Option<PathBuf>>,
     /// Icon file found in each project folder, if any.
     project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     /// Render test only: show the mode menu open.
@@ -534,6 +537,7 @@ impl Workspace {
             chats,
             modes_seen: HashMap::new(),
             preferred,
+            collapsed: HashSet::new(),
             project_icons: RefCell::default(),
             open_mode_menu: false,
             input,
@@ -582,6 +586,8 @@ impl Workspace {
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
         self.active = index;
+        // The open chat is always visible in the sidebar.
+        self.collapsed.remove(&self.chats[index].project);
         self.load(index, cx);
         let draft = self.chats[index].draft.clone();
         self.input.update(cx, |s, cx| {
@@ -673,6 +679,7 @@ impl Workspace {
             self.push_chat(profile, cx);
             self.show(self.chats.len() - 1, window, cx);
         }
+        self.collapsed.remove(&Some(project.clone()));
         self.chats[self.active].project = Some(project);
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();

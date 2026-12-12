@@ -55,6 +55,17 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                 cx.notify();
             });
         }
+        if let Some(folded) = std::env::var_os("BC_UI_COLLAPSE") {
+            // Fold the sidebar group of the project folder with this name.
+            view.update(cx, |workspace, _| {
+                let project = workspace
+                    .chats
+                    .iter()
+                    .filter_map(|c| c.project.clone())
+                    .find(|p| p.file_name() == Some(folded.as_os_str()));
+                workspace.collapsed.insert(project);
+            });
+        }
         if std::env::var_os("BC_UI_HISTORY").is_some() {
             // Open the most recent saved thread (listed right below the fresh chat).
             view.update(cx, |workspace, cx| {

@@ -26,6 +26,8 @@ pub struct ThreadInfo {
     pub agent_session: Option<String>,
     /// Agent mode last in effect, set by [`Change::SetMode`].
     pub mode: Option<String>,
+    /// Model of the last session, set by [`Change::BindSession`].
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub enum Change {
     BindSession {
         thread: ThreadId,
         session: String,
+        /// The model the session runs, if the agent reported it.
+        model: Option<String>,
     },
     /// Remembers the agent mode to restore. No-op until the thread exists.
     SetMode {
@@ -181,11 +185,18 @@ impl StateStore for MemoryStore {
                     Change::FinishRun { run, status, .. } => {
                         Self::run_mut(&mut memory, run)?.status = status
                     }
-                    Change::BindSession { thread, session } => {
+                    Change::BindSession {
+                        thread,
+                        session,
+                        model,
+                    } => {
                         if let Some((known, _)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == thread)
                         {
                             known.agent_session = Some(session);
+                            if model.is_some() {
+                                known.model = model;
+                            }
                         }
                     }
                     Change::SetMode { thread, mode } => {

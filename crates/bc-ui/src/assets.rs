@@ -15,9 +15,83 @@ gpui_kit::assets::icon_assets!(
         Clock3,
         CircleCheck,
         Circle,
-        ShieldCheck
+        ShieldCheck,
+        ChevronDown,
+        ChevronRight
     ]
 );
+
+/// Model vendor logos; see `logos/SOURCES.md`.
+const MODEL_LOGOS: [(&str, &[u8]); 17] = [
+    (
+        "logos/models/alibaba.svg",
+        include_bytes!("logos/models/alibaba.svg"),
+    ),
+    (
+        "logos/models/cohere.svg",
+        include_bytes!("logos/models/cohere.svg"),
+    ),
+    (
+        "logos/models/deepseek.svg",
+        include_bytes!("logos/models/deepseek.svg"),
+    ),
+    (
+        "logos/models/google.svg",
+        include_bytes!("logos/models/google.svg"),
+    ),
+    (
+        "logos/models/llama.svg",
+        include_bytes!("logos/models/llama.svg"),
+    ),
+    (
+        "logos/models/minimax.svg",
+        include_bytes!("logos/models/minimax.svg"),
+    ),
+    (
+        "logos/models/mistral.svg",
+        include_bytes!("logos/models/mistral.svg"),
+    ),
+    (
+        "logos/models/moonshotai.svg",
+        include_bytes!("logos/models/moonshotai.svg"),
+    ),
+    (
+        "logos/models/nova.svg",
+        include_bytes!("logos/models/nova.svg"),
+    ),
+    (
+        "logos/models/nvidia.svg",
+        include_bytes!("logos/models/nvidia.svg"),
+    ),
+    (
+        "logos/models/openai.svg",
+        include_bytes!("logos/models/openai.svg"),
+    ),
+    (
+        "logos/models/openrouter.svg",
+        include_bytes!("logos/models/openrouter.svg"),
+    ),
+    (
+        "logos/models/perplexity.svg",
+        include_bytes!("logos/models/perplexity.svg"),
+    ),
+    (
+        "logos/models/tencent.svg",
+        include_bytes!("logos/models/tencent.svg"),
+    ),
+    (
+        "logos/models/xai.svg",
+        include_bytes!("logos/models/xai.svg"),
+    ),
+    (
+        "logos/models/xiaomi.svg",
+        include_bytes!("logos/models/xiaomi.svg"),
+    ),
+    (
+        "logos/models/zai.svg",
+        include_bytes!("logos/models/zai.svg"),
+    ),
+];
 
 pub struct Assets;
 
@@ -28,7 +102,10 @@ impl AssetSource for Assets {
             "logos/claude.svg" => Some(include_bytes!("logos/claude.svg")),
             "logos/openai.svg" => Some(include_bytes!("logos/openai.svg")),
             "logos/kilo.svg" => Some(include_bytes!("logos/kilo.svg")),
-            _ => None,
+            _ => MODEL_LOGOS
+                .iter()
+                .find(|(name, _)| *name == path)
+                .map(|(_, bytes)| *bytes),
         };
         if let Some(bytes) = embedded {
             return Ok(Some(Cow::Borrowed(bytes)));

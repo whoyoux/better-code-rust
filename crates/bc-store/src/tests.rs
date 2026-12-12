@@ -10,6 +10,7 @@ fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
         project: None,
         agent_session: None,
         mode: None,
+        model: None,
     }
 }
 
@@ -234,6 +235,7 @@ fn project_agent_session_and_mode_are_kept() {
         Change::BindSession {
             thread: ThreadId(1),
             session: "early".into(),
+            model: None,
         },
         Change::StartRun {
             thread: info.clone(),
@@ -243,6 +245,7 @@ fn project_agent_session_and_mode_are_kept() {
         Change::BindSession {
             thread: ThreadId(1),
             session: "sess-1".into(),
+            model: Some("kilo/deepseek/deepseek-v4".into()),
         },
         Change::SetMode {
             thread: ThreadId(1),
@@ -257,6 +260,7 @@ fn project_agent_session_and_mode_are_kept() {
     .unwrap();
     info.agent_session = Some("sess-1".into());
     info.mode = Some("acceptEdits".into());
+    info.model = Some("kilo/deepseek/deepseek-v4".into());
     assert_eq!(block(store.threads()).unwrap(), vec![info]);
 }
 

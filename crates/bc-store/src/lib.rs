@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 3;
+const SCHEMA: i32 = 4;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -57,6 +57,9 @@ ALTER TABLE threads ADD COLUMN agent_session TEXT;
 "#,
     r#"
 ALTER TABLE threads ADD COLUMN mode TEXT;
+"#,
+    r#"
+ALTER TABLE threads ADD COLUMN model TEXT;
 "#,
 ];
 
@@ -242,10 +245,14 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(run.0), status_name(status), at],
             )?;
         }
-        Change::BindSession { thread, session } => {
+        Change::BindSession {
+            thread,
+            session,
+            model,
+        } => {
             tx.execute(
-                "UPDATE threads SET agent_session = ?2 WHERE id = ?1",
-                params![id_text(thread.0), session],
+                "UPDATE threads SET agent_session = ?2, model = COALESCE(?3, model) WHERE id = ?1",
+                params![id_text(thread.0), session, model],
             )?;
         }
         Change::SetMode { thread, mode } => {
@@ -279,7 +286,7 @@ impl StateStore for SqliteStore {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
-                "SELECT id, profile, title, updated_at, project, agent_session, mode FROM threads
+                "SELECT id, profile, title, updated_at, project, agent_session, mode, model FROM threads
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -291,6 +298,7 @@ impl StateStore for SqliteStore {
                     project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                     agent_session: row.get(5)?,
                     mode: row.get(6)?,
+                    model: row.get(7)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

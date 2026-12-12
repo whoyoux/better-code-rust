@@ -1,7 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
-use crate::identity::{agent_mark, project_mark};
+use crate::identity::{agent_mark, model_mark, project_mark};
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -17,7 +17,7 @@ use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 
 /// Width of the conversation column (T3: max-w-3xl).
 const COLUMN: f32 = 768.;
-const SIDEBAR: f32 = 256.;
+const SIDEBAR: f32 = 272.;
 
 fn logo(size: f32, cx: &App) -> impl IntoElement {
     svg()
@@ -156,7 +156,9 @@ impl Workspace {
                 None => groups.push((project, vec![i])),
             }
         }
-        let group = |(project, members): (Option<PathBuf>, Vec<usize>)| {
+        let group = |(index, (project, members)): (usize, (Option<PathBuf>, Vec<usize>))| {
+            let collapsed = self.collapsed.contains(&project);
+            let count = members.len();
             let name = project.as_ref().map_or_else(
                 || "Rozmowy".to_owned(),
                 |path| {
@@ -175,20 +177,64 @@ impl Workspace {
                     .child(Icon::new(Glyph::MessageSquare).small())
                     .into_any_element(),
             };
+            let key = project.clone();
             v_flex()
                 .gap_px()
                 .child(
                     h_flex()
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
+                        .id(("group", index))
+                        .h(px(32.))
+                        .px_1p5()
+                        .gap_1p5()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.row_hover))
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text.opacity(0.9))
+                        .child(
+                            Icon::new(if collapsed {
+                                Glyph::ChevronRight
+                            } else {
+                                Glyph::ChevronDown
+                            })
+                            .size_3p5()
+                            .text_color(p.secondary_label),
+                        )
                         .child(mark)
-                        .child(div().truncate().child(name)),
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .when(collapsed, |s| {
+                            s.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .rounded(px(6.))
+                                    .bg(p.control)
+                                    .text_xs()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(p.secondary_label)
+                                    .child(count.to_string()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.collapsed.remove(&key) {
+                                this.collapsed.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
                 )
-                .children(members.into_iter().map(|i| self.thread_row(i, &p, cx)))
+                .when(!collapsed, |s| {
+                    // Indented under the project with a guide line, as a tree.
+                    s.child(
+                        v_flex()
+                            .ml(px(33.))
+                            .pl_1()
+                            .gap_px()
+                            .border_l_1()
+                            .border_color(p.border)
+                            .children(members.into_iter().map(|i| self.thread_row(i, &p, cx))),
+                    )
+                })
         };
         let dark = p.dark;
         v_flex()
@@ -224,7 +270,7 @@ impl Workspace {
                     .min_h_0()
                     .gap_3()
                     .overflow_y_scroll()
-                    .children(groups.into_iter().map(group)),
+                    .children(groups.into_iter().enumerate().map(group)),
             )
             .child(
                 action_row(
@@ -268,7 +314,7 @@ impl Workspace {
                     .w(px(20.))
                     .flex_shrink_0()
                     .justify_center()
-                    .child(agent_mark(chat.profile.name, 14., p)),
+                    .child(model_mark(chat.profile.name, chat.model.as_deref(), 14., p)),
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
             .child(
@@ -388,7 +434,7 @@ impl Workspace {
                         .bg(p.control)
                         .text_xs()
                         .text_color(p.text_muted)
-                        .child(agent_mark(chat.profile.name, 12., p))
+                        .child(model_mark(chat.profile.name, Some(&model), 12., p))
                         .child(div().truncate().child(model)),
                 )
             })
