@@ -699,6 +699,52 @@ fn model_config(model: &str, effort: &str) -> Value {
 }
 
 #[tokio::test]
+async fn setting_notifications_do_not_acknowledge_a_pending_model_request() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "low")).await;
+    ready(&mut chat).await;
+    chat.session.set(Setting::Model, "deep".into()).unwrap();
+    let set = chat.read().await;
+    // Agents can announce an updated list of settings before replying to the request.
+    chat.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"chat",
+        "update":{"sessionUpdate":"config_option_update","configOptions":model_config("fast", "high")}
+    }})).await;
+    for setting in [Setting::Model, Setting::Effort] {
+        assert!(matches!(chat.event().await, Event::Changed(s, _) if s == setting));
+        assert!(chat.session.switching());
+        assert!(chat.session.set(Setting::Model, "fast".into()).is_err());
+    }
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "high")}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Options(o) if o.model() == Some("deep")));
+    assert!(!chat.session.switching());
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_model_request_times_out_and_can_be_retried() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "low")).await;
+    ready(&mut chat).await;
+    chat.session.set(Setting::Model, "deep".into()).unwrap();
+    let unanswered = chat.read().await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(matches!(
+        chat.event().await,
+        Event::ChangeFailed(Setting::Model, _)
+    ));
+    assert!(!chat.session.switching());
+    let cancelled = chat.read().await;
+    assert_eq!(cancelled["method"], "$/cancel_request");
+    assert_eq!(cancelled["params"]["requestId"], unanswered["id"]);
+    chat.session.set(Setting::Model, "plain".into()).unwrap();
+    let retry = chat.read().await;
+    assert_eq!(retry["method"], "session/set_config_option");
+    chat.send(json!({"jsonrpc":"2.0","id":retry["id"],"result":{"configOptions":model_config("plain", "")}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Options(o) if o.model() == Some("plain")));
+}
+
+#[tokio::test]
 async fn effort_disappears_and_returns_with_the_model() {
     let mut chat = TestChat::new();
     chat.start_session(model_config("plain", "")).await;

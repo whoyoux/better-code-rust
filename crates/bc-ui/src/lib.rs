@@ -37,6 +37,8 @@ pub struct Startup {
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
+    #[cfg(feature = "visual-test")]
+    visual::start_watchdog();
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(move |cx| {
@@ -76,7 +78,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
                 window.set_window_title("Better Code");
                 let view = cx.new(|cx| Workspace::new(engine, profiles, startup, window, cx));
                 #[cfg(feature = "visual-test")]
-                visual::capture(&view, window);
+                visual::capture(&view, window, cx);
                 view
             });
             cx.spawn(async move |_| {
@@ -926,7 +928,8 @@ impl Workspace {
             return;
         };
         let changed = matches!(event, Event::Options(_) | Event::Changed(..));
-        let confirmed = changed && chat.session.as_ref().is_some_and(Session::switching);
+        let confirmed = matches!(event, Event::Options(_))
+            && chat.session.as_ref().is_some_and(Session::switching);
         let refresh = changed || matches!(event, Event::Ready(_));
         if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
             chat.pending_model = None;

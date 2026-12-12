@@ -4,6 +4,9 @@ use bc_engine::{Launcher, Process, Profile, Workdir};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::process::Stdio;
 
+#[cfg(any(target_os = "macos", test))]
+mod macos_node;
+
 pub struct LocalLauncher;
 
 /// Where `state.db` lives (the plan's `data` directory). `BETTER_CODE_DATA_DIR`
@@ -65,8 +68,17 @@ impl Launcher for LocalLauncher {
             "Brak adaptera {}. Uruchom install_agents.py z paczki wydania (w repozytorium: scripts/install_agents.py).",
             profile.name
         );
+        #[cfg(target_os = "macos")]
+        let (node, path) = macos_node::resolve(
+            base.home_dir(),
+            &std::env::var_os("PATH").unwrap_or_default(),
+            |candidate| which::which(candidate).is_ok(),
+        )?;
+        #[cfg(not(target_os = "macos"))]
         let node = which::which("node").context("Nie znaleziono Node.js w PATH.")?;
         let mut command = CommandWrap::with_new(node, |cmd| {
+            #[cfg(target_os = "macos")]
+            cmd.env("PATH", path);
             cmd.arg(script)
                 .args(profile.args)
                 // Defaults only: a value the user exported wins.

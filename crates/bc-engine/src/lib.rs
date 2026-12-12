@@ -514,9 +514,10 @@ impl Session {
                 self.run = Some(next);
                 self.cancel = None;
             }
-            Event::Options(_) | Event::Changed(..) | Event::ChangeFailed(..) => {
-                self.switching = false
-            }
+            // A session/update may precede the reply and cover unrelated settings.
+            // Only our command's response can release the pending switch.
+            Event::Changed(..) => {}
+            Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;
                 self.ready = false;

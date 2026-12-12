@@ -1,21 +1,52 @@
 //! Opt-in render test. Only BC_UI_AGENT opens a real ACP session, without a prompt.
 use super::*;
+use std::time::Duration;
 
-pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
+/// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
+/// including window creation, drawing and shutdown, independently of GPUI.
+pub(super) fn start_watchdog() {
+    if std::env::var_os("BC_UI_CAPTURE").is_none() {
+        return;
+    }
+    let seconds = std::env::var("BC_UI_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .unwrap_or(90);
+    eprintln!("visual-test: opening window (timeout {seconds}s)");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(seconds));
+        eprintln!("visual-test: timed out after {seconds}s");
+        std::process::exit(124);
+    });
+}
+
+fn fail(reason: impl std::fmt::Display) -> ! {
+    eprintln!("visual-test: {reason}");
+    std::process::exit(1)
+}
+
+pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     let Some(output) = std::env::var_os("BC_UI_CAPTURE") else {
         return;
     };
     let view = view.clone();
-    window.on_next_frame(move |window, cx| {
+    window.defer(cx, move |window, cx| {
+        eprintln!("visual-test: window ready");
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
+            eprintln!("visual-test: opening ACP catalog for {agent}");
             view.update(cx, |workspace, cx| {
-                let profile = *workspace.profiles.iter().find(|p| p.name == agent).expect("agent name");
+                let Some(&profile) = workspace.profiles.iter().find(|p| p.name == agent) else {
+                    fail(format_args!("unknown agent: {agent}"));
+                };
                 workspace.input.update(cx, |s, cx| s.set_value("Szkic", window, cx));
                 let active = &mut workspace.chats[workspace.active];
                 let original = active.thread;
                 let picks = active.picks.clone();
                 if std::env::var_os("BC_UI_EXISTING").is_some() {
-                    assert_ne!(profile.name, active.profile.name);
+                    if profile.name == active.profile.name {
+                        fail("BC_UI_EXISTING requires a different provider or a fresh data directory");
+                    }
                     active.turns.push(Turn::new("Poprzednia wiadomość".into(), cx));
                     active.scroll.update(cx, |s,cx| s.reset(1,cx));
                     workspace.open_models(profile, window, cx);
@@ -130,44 +161,65 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
         if std::env::var_os("BC_UI_HISTORY").is_some() {
             // Open the most recent saved thread (listed right below the fresh chat).
             view.update(cx, |workspace, cx| {
-                let saved = workspace.active.checked_sub(1).expect("a saved thread");
+                let Some(saved) = workspace.active.checked_sub(1) else {
+                    fail("BC_UI_HISTORY requires a saved thread");
+                };
                 workspace.show(saved, window, cx);
             });
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-        save_when_loaded(view, output, deadline, window);
+        save_when_loaded(view, output, window, cx);
         window.refresh();
         cx.refresh_windows();
     });
 }
 
-/// Wait for the history or the real agent's catalog independently of frame rate.
+/// A background or occluded macOS window can receive no display callbacks.
+/// Drive the probe with a timer and explicitly draw the scene we capture.
+fn tick(window: &Window, cx: &App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            if let Err(error) = cx.update(run) {
+                fail(error);
+            }
+        })
+        .detach();
+}
+
 fn save_when_loaded(
     view: Entity<Workspace>,
     output: std::ffi::OsString,
-    deadline: std::time::Instant,
     window: &mut Window,
+    cx: &mut App,
 ) {
-    window.on_next_frame(move |window, cx| {
+    tick(window, cx, move |window, cx| {
         let workspace = view.read(cx);
         let chat = workspace.model_chat();
+        if let History::Failed(error) = &chat.history {
+            fail(error);
+        }
         let ready = matches!(chat.history, History::Ready) && chat.settings_editable();
         if !ready {
-            assert!(std::time::Instant::now() < deadline, "render timed out");
-            save_when_loaded(view, output, deadline, window);
-            window.refresh();
+            save_when_loaded(view, output, window, cx);
             return;
         }
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             assert_eq!(chat.profile.name, agent);
             assert!(!chat.started());
             assert_eq!(workspace.input.read(cx).value().as_ref(), "Szkic");
-            let models = chat
+            if let Some(error) = &chat.error {
+                fail(format_args!("{agent}: {error}"));
+            }
+            let Some(models) = chat
                 .options
                 .model
                 .as_ref()
-                .unwrap_or_else(|| panic!("ACP model catalog: {:?}", chat.error));
-            assert!(!models.choices.is_empty());
+                .filter(|m| !m.choices.is_empty())
+            else {
+                fail(format_args!("{agent}: empty ACP model catalog"));
+            };
             if let Ok(filter) = std::env::var("BC_UI_FILTER") {
                 let matches: Vec<_> = models
                     .choices
@@ -180,13 +232,18 @@ fn save_when_loaded(
             }
             if let Ok(target) = std::env::var("BC_UI_PICK") {
                 if workspace.open_menu == Some(Setting::Model) {
-                    assert!(models.get(&target).is_some());
+                    if models.get(&target).is_none() {
+                        fail(format_args!("{agent}: model {target} unavailable"));
+                    }
+                    eprintln!("visual-test: selecting {target} in {agent}");
                     view.update(cx, |workspace, cx| {
                         workspace.choose(Setting::Model, target, cx)
                     });
-                    save_when_loaded(view, output, deadline, window);
-                    window.refresh();
+                    save_when_loaded(view, output, window, cx);
                     return;
+                }
+                if let Some(error) = &chat.setting_error {
+                    fail(format_args!("{agent}: {error}"));
                 }
                 assert!(workspace.preview.is_none());
                 assert_eq!(workspace.default_model.as_ref().unwrap().id, target);
@@ -229,13 +286,20 @@ fn save_when_loaded(
                 });
             }
         }
-        // One more frame so the loaded turns are laid out.
-        window.on_next_frame(move |window, cx| {
-            let frame = window.render_to_image().expect("GPUI frame");
-            assert!(frame.width() > 0 && frame.height() > 0);
-            frame.save(output).expect("save GPUI frame");
+        // Let asynchronous assets and layout settle before reading the scene.
+        eprintln!("visual-test: drawing");
+        window.refresh();
+        window.draw(cx).clear(cx);
+        tick(window, cx, move |window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let frame = window.render_to_image().unwrap_or_else(|e| fail(e));
+            if frame.width() == 0 || frame.height() == 0 {
+                fail("empty GPUI frame");
+            }
+            frame.save(output).unwrap_or_else(|e| fail(e));
+            eprintln!("visual-test: saved");
             cx.quit();
         });
-        window.refresh();
     });
 }
