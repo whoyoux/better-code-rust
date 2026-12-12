@@ -17,15 +17,19 @@ use agent_client_protocol::{
             CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest,
             NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
             RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-            SessionId, SessionNotification, SessionUpdate, StopReason, TextContent,
+            SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+            SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOption,
+            SessionConfigSelectOptions, SessionId, SessionModeState, SessionNotification,
+            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
+            TextContent,
         },
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
-    AgentDriver, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest, Profile,
-    Prompt, Ready, SessionPlan,
+    AgentDriver, Command, Event, Launcher, ModeChoice, Modes, PermissionKind, PermissionOption,
+    PermissionRequest, Profile, Ready, SessionPlan,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -66,6 +70,8 @@ pub const PROFILES: [Profile; 3] = [
 ];
 
 mod keepalive;
+mod modes;
+use modes::ModeControl;
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
 
@@ -164,7 +170,7 @@ impl AgentDriver for AcpDriver {
         &self,
         profile: Profile,
         plan: SessionPlan,
-        prompts: mpsc::Receiver<Prompt>,
+        commands: mpsc::Receiver<Command>,
         events: mpsc::Sender<Event>,
     ) -> BoxFuture<'static, Result<()>> {
         let launcher = self.0.clone();
@@ -181,6 +187,10 @@ impl AgentDriver for AcpDriver {
                 )))
             });
             let chunks = (active.clone(), events.clone());
+            // The open session and how its mode is set, for mode notifications
+            // that arrive outside a turn.
+            let opened: Opened = Arc::default();
+            let mode_watch = opened.clone();
             let permissions = Permissions {
                 active: active.clone(),
                 events: events.clone(),
@@ -192,6 +202,16 @@ impl AgentDriver for AcpDriver {
                 .v1()
                 .on_receive_notification(
                     async move |note: SessionNotification, _cx| {
+                        let switched = mode_watch
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .filter(|(session, _)| *session == note.session_id)
+                            .and_then(|(_, control)| control.switched(&note.update));
+                        if let Some(mode) = switched {
+                            let _ = chunks.1.send(Event::ModeChanged(mode)).await;
+                            return Ok(());
+                        }
                         let Some(id) = current(&chunks.0, &note.session_id) else {
                             return Ok(());
                         };
@@ -253,11 +273,20 @@ impl AgentDriver for AcpDriver {
                     acp::on_receive_request!(),
                 )
                 .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
-                    let resume = plan.resume;
-                    Ok(
-                        conversation(cx, cwd, resume, active, waiting, prompts, events, profile)
-                            .await,
+                    Ok(conversation(
+                        cx,
+                        cwd,
+                        plan,
+                        Links {
+                            active,
+                            waiting,
+                            opened,
+                        },
+                        commands,
+                        events,
+                        profile,
                     )
+                    .await)
                 });
             tokio::select! {
                 status = process.exit => bail!("Proces {} zakończył pracę ({}).", profile.name, status?),
@@ -308,17 +337,14 @@ fn redact(text: &str) -> String {
 async fn select_model(
     cx: &ConnectionTo<Agent>,
     session: &SessionId,
-    configs: Vec<acp::v1::schema::SessionConfigOption>,
+    configs: &[SessionConfigOption],
     requested: Option<&str>,
 ) -> Result<Option<String>> {
-    use acp::v1::schema::{
-        SessionConfigKind, SessionConfigOptionValue, SetSessionConfigOptionRequest,
-    };
-    let Some(config) = configs.into_iter().find(|c| c.id.0.as_ref() == "model") else {
+    let Some(config) = configs.iter().find(|c| c.id.0.as_ref() == "model") else {
         ensure!(requested.is_none(), "Agent nie udostępnia wyboru modelu.");
         return Ok(None);
     };
-    let SessionConfigKind::Select(select) = config.kind else {
+    let SessionConfigKind::Select(select) = &config.kind else {
         bail!("Nieobsługiwany format listy modeli.");
     };
     let current = select.current_value.0.as_ref();
@@ -328,13 +354,7 @@ async fn select_model(
     let Some(target) = requested.filter(|target| *target != current) else {
         return Ok(Some(current.to_owned()));
     };
-    use acp::v1::schema::SessionConfigSelectOptions::*;
-    let values = match select.options {
-        Ungrouped(options) => options,
-        Grouped(groups) => groups.into_iter().flat_map(|g| g.options).collect(),
-        _ => vec![],
-    };
-    let selected = values
+    let selected = select_values(select)
         .into_iter()
         .find(|o| o.value.0.as_ref() == target)
         .context("Wybrany model nie jest dostępny w tej sesji ACP.")?;
@@ -342,7 +362,7 @@ async fn select_model(
         session.clone(),
         config.id.clone(),
         SessionConfigOptionValue::ValueId {
-            value: selected.value,
+            value: selected.value.clone(),
         },
     );
     let confirmed = timeout(
@@ -358,13 +378,35 @@ async fn select_model(
     Ok(Some(target.to_owned()))
 }
 
+fn select_values(select: &SessionConfigSelect) -> Vec<&SessionConfigSelectOption> {
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().flat_map(|g| g.options.iter()).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// What `session/new` or `session/load` reported about the session.
+struct Opening {
+    session: SessionId,
+    configs: Vec<SessionConfigOption>,
+    modes: Option<SessionModeState>,
+}
+
+type Opened = Arc<std::sync::Mutex<Option<(SessionId, ModeControl)>>>;
+
+/// State shared with the connection's handlers.
+struct Links {
+    active: Active,
+    waiting: Arc<AtomicUsize>,
+    opened: Opened,
+}
+
 /// Loads the saved agent session if the agent supports it. Any failure falls
 /// back to a new session; the UI tells the user the agent lost the context.
-async fn load(
-    cx: &ConnectionTo<Agent>,
-    cwd: &std::path::Path,
-    session: String,
-) -> Option<(SessionId, Vec<acp::v1::schema::SessionConfigOption>)> {
+async fn load(cx: &ConnectionTo<Agent>, cwd: &std::path::Path, session: String) -> Option<Opening> {
     let session = SessionId::new(session);
     let request = LoadSessionRequest::new(session.clone(), cwd.to_path_buf());
     // Replayed history arrives as session updates while no turn is active, so
@@ -376,20 +418,27 @@ async fn load(
     .await
     .ok()?
     .ok()?;
-    Some((session, loaded.config_options.unwrap_or_default()))
+    Some(Opening {
+        session,
+        configs: loaded.config_options.unwrap_or_default(),
+        modes: loaded.modes,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn conversation(
     cx: ConnectionTo<Agent>,
     cwd: PathBuf,
-    resume: Option<String>,
-    active: Active,
-    waiting: Arc<AtomicUsize>,
-    mut prompts: mpsc::Receiver<Prompt>,
+    plan: SessionPlan,
+    links: Links,
+    mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
     profile: Profile,
 ) -> Result<()> {
+    let Links {
+        active,
+        waiting,
+        opened,
+    } = links;
     let init = timeout(
         Duration::from_secs(30),
         cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
@@ -402,12 +451,12 @@ async fn conversation(
         init.protocol_version == ProtocolVersion::V1,
         "Nieobsługiwana wersja ACP."
     );
-    let loaded = match resume {
+    let loaded = match plan.resume {
         Some(saved) if init.agent_capabilities.load_session => load(&cx, &cwd, saved).await,
         _ => None,
     };
     let resumed = loaded.is_some();
-    let (session, configs) = match loaded {
+    let opening = match loaded {
         Some(loaded) => loaded,
         None => {
             let created = timeout(
@@ -417,22 +466,55 @@ async fn conversation(
             .await
             .context("Agent nie otworzył sesji w ciągu 45 s.")?
             .map_err(explain)?;
-            (
-                created.session_id,
-                created.config_options.unwrap_or_default(),
-            )
+            Opening {
+                session: created.session_id,
+                configs: created.config_options.unwrap_or_default(),
+                modes: created.modes,
+            }
         }
     };
+    let session = opening.session.clone();
     let requested = std::env::var(profile.model_env).ok();
-    let model = select_model(&cx, &session, configs, requested.as_deref()).await?;
+    let model = select_model(&cx, &session, &opening.configs, requested.as_deref()).await?;
+    let mut modes = modes::read(&opening.configs, opening.modes.as_ref());
+    if let Some((control, known)) = &mut modes {
+        // The mode the user chose for this thread. One the agent no longer
+        // offers is skipped and the chip shows the agent's actual mode.
+        if let Some(wanted) = plan
+            .mode
+            .filter(|m| *m != known.current && known.get(m).is_some())
+        {
+            known.current = control
+                .set(&cx, &session, &wanted)
+                .await
+                .context("Nie udało się włączyć wybranego trybu agenta.")?;
+        }
+        *opened.lock().unwrap() = Some((session.clone(), control.clone()));
+    }
+    let (control, modes) = modes.unzip();
     events
         .send(Event::Ready(Ready {
             model,
             session: session.0.to_string(),
             resumed,
+            modes,
         }))
         .await?;
-    while let Some(prompt) = prompts.recv().await {
+    while let Some(command) = commands.recv().await {
+        let prompt = match command {
+            Command::Prompt(prompt) => prompt,
+            Command::SetMode(wanted) => {
+                let event = match &control {
+                    Some(control) => match control.set(&cx, &session, &wanted).await {
+                        Ok(mode) => Event::ModeChanged(mode),
+                        Err(error) => Event::ModeFailed(format!("{error:#}")),
+                    },
+                    None => Event::ModeFailed("Agent nie udostępnia trybów.".into()),
+                };
+                events.send(event).await?;
+                continue;
+            }
+        };
         let id = prompt.id;
         active.send_replace(Some(Turn {
             session: session.clone(),

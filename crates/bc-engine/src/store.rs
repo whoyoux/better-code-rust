@@ -24,6 +24,8 @@ pub struct ThreadInfo {
     pub project: Option<std::path::PathBuf>,
     /// Last agent session id, set by [`Change::BindSession`].
     pub agent_session: Option<String>,
+    /// Agent mode last in effect, set by [`Change::SetMode`].
+    pub mode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +80,11 @@ pub enum Change {
     BindSession {
         thread: ThreadId,
         session: String,
+    },
+    /// Remembers the agent mode to restore. No-op until the thread exists.
+    SetMode {
+        thread: ThreadId,
+        mode: String,
     },
 }
 
@@ -179,6 +186,13 @@ impl StateStore for MemoryStore {
                             memory.threads.iter_mut().find(|(t, _)| t.id == thread)
                         {
                             known.agent_session = Some(session);
+                        }
+                    }
+                    Change::SetMode { thread, mode } => {
+                        if let Some((known, _)) =
+                            memory.threads.iter_mut().find(|(t, _)| t.id == thread)
+                        {
+                            known.mode = Some(mode);
                         }
                     }
                     Change::ArchiveThread(id) => {

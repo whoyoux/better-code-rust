@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 2;
+const SCHEMA: i32 = 3;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -54,6 +54,9 @@ CREATE TABLE permissions (
     r#"
 ALTER TABLE threads ADD COLUMN project TEXT;
 ALTER TABLE threads ADD COLUMN agent_session TEXT;
+"#,
+    r#"
+ALTER TABLE threads ADD COLUMN mode TEXT;
 "#,
 ];
 
@@ -245,6 +248,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(thread.0), session],
             )?;
         }
+        Change::SetMode { thread, mode } => {
+            tx.execute(
+                "UPDATE threads SET mode = ?2 WHERE id = ?1",
+                params![id_text(thread.0), mode],
+            )?;
+        }
         Change::ArchiveThread(thread) => {
             tx.execute(
                 "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
@@ -270,7 +279,7 @@ impl StateStore for SqliteStore {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
-                "SELECT id, profile, title, updated_at, project, agent_session FROM threads
+                "SELECT id, profile, title, updated_at, project, agent_session, mode FROM threads
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -281,6 +290,7 @@ impl StateStore for SqliteStore {
                     updated_at: row.get(3)?,
                     project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                     agent_session: row.get(5)?,
+                    mode: row.get(6)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

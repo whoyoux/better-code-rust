@@ -46,6 +46,31 @@ pub struct SessionPlan {
     pub workdir: Workdir,
     /// Agent session id saved for this thread, to `session/load` when supported.
     pub resume: Option<String>,
+    /// Mode id to switch to once the session is open, if the agent offers it.
+    pub mode: Option<String>,
+}
+
+/// One of the agent's own session modes, shown as the agent names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeChoice {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// The agent's modes (ACP config option of category `mode`, or the older
+/// `modes` field) and the one in effect. A mode is never emulated: the agent
+/// applies it and still asks for permission where its mode says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Modes {
+    pub current: String,
+    pub choices: Vec<ModeChoice>,
+}
+
+impl Modes {
+    pub fn get(&self, id: &str) -> Option<&ModeChoice> {
+        self.choices.iter().find(|choice| choice.id == id)
+    }
 }
 
 pub struct Process {
@@ -65,6 +90,12 @@ pub struct Prompt {
     pub id: RunId,
     pub text: String,
     pub cancel: oneshot::Receiver<()>,
+}
+
+/// What a session asks of its agent, one at a time, between turns.
+pub enum Command {
+    Prompt(Prompt),
+    SetMode(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +173,7 @@ pub struct Ready {
     pub session: String,
     /// True when the agent loaded the saved session with its earlier turns.
     pub resumed: bool,
+    pub modes: Option<Modes>,
 }
 
 #[derive(Debug)]
@@ -154,6 +186,10 @@ pub enum Event {
     /// `None` when it was cancelled.
     PermissionResolved(RunId, u64, Option<String>),
     Finished(RunId, AgentOutcome),
+    /// The mode now in effect, after our request or the agent's own switch.
+    ModeChanged(String),
+    /// A requested mode change did not happen; the reason is for the user.
+    ModeFailed(String),
     Disconnected(String),
 }
 
@@ -162,7 +198,7 @@ pub trait AgentDriver: Send + Sync {
         &self,
         profile: Profile,
         plan: SessionPlan,
-        prompts: mpsc::Receiver<Prompt>,
+        commands: mpsc::Receiver<Command>,
         events: mpsc::Sender<Event>,
     ) -> BoxFuture<'static, Result<()>>;
 }
@@ -224,13 +260,13 @@ impl EngineHandle {
         let driver = self.driver.clone();
         let store = self.store.clone();
         let task = self.runtime.spawn(async move {
-            let (to_driver, driver_prompts) = mpsc::channel(1);
+            let (to_driver, driver_commands) = mpsc::channel(1);
             let (driver_events, from_driver) = mpsc::channel(128);
             let project = match &plan.workdir {
                 Workdir::Project(path) => Some(path.clone()),
                 Workdir::Scratch(_) => None,
             };
-            let run = driver.run(profile, plan, driver_prompts, driver_events.clone());
+            let run = driver.run(profile, plan, driver_commands, driver_events.clone());
             let agent = AbortOnDrop(tokio::spawn(async move {
                 if let Err(error) = run.await {
                     let _ = driver_events
@@ -261,6 +297,7 @@ impl EngineHandle {
                 run: None,
                 ready: false,
                 closed: false,
+                switching: false,
             },
             receiver,
         )
@@ -277,11 +314,13 @@ impl Drop for AbortOnDrop {
 /// One session owns one process and at most one active turn.
 pub struct Session {
     task: JoinHandle<()>,
-    sender: mpsc::Sender<Prompt>,
+    sender: mpsc::Sender<Command>,
     cancel: Option<oneshot::Sender<()>>,
     run: Option<Run>,
     ready: bool,
     closed: bool,
+    /// A mode change sent to the agent and not yet confirmed or refused.
+    switching: bool,
 }
 
 impl Session {
@@ -300,19 +339,34 @@ impl Session {
     pub fn closed(&self) -> bool {
         self.closed
     }
+    pub fn switching(&self) -> bool {
+        self.switching
+    }
+
+    /// Asks the agent to switch modes. Only between turns of an open session.
+    pub fn set_mode(&mut self, mode: String) -> Result<()> {
+        if self.closed || !self.ready || self.busy() || self.switching {
+            bail!("Tryb można zmienić tylko między turami połączonej sesji.");
+        }
+        self.sender
+            .try_send(Command::SetMode(mode))
+            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
+        self.switching = true;
+        Ok(())
+    }
 
     pub fn send(&mut self, text: String) -> Result<RunId> {
-        if self.closed || self.busy() || text.trim().is_empty() {
+        if self.closed || self.busy() || self.switching || text.trim().is_empty() {
             bail!("Nie można wysłać wiadomości w tej sesji.");
         }
         let id = RunId(uuid::Uuid::now_v7().as_u128());
         let (cancel, receiver) = oneshot::channel();
         self.sender
-            .try_send(Prompt {
+            .try_send(Command::Prompt(Prompt {
                 id,
                 text,
                 cancel: receiver,
-            })
+            }))
             .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
         self.cancel = Some(cancel);
         self.run = Some(Run {
@@ -358,9 +412,11 @@ impl Session {
                 self.run = Some(next);
                 self.cancel = None;
             }
+            Event::ModeChanged(_) | Event::ModeFailed(_) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;
                 self.ready = false;
+                self.switching = false;
                 self.cancel = None;
                 if let Some(run) = self.run {
                     self.run = run.transition(run.id, RunEvent::ProcessLost).or(Some(run));

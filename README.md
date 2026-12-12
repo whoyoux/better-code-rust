@@ -34,7 +34,10 @@ jest oznaczona i nigdy nie jest wysyłana drugi raz. Rozmowa może pracować w f
 projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w danych
 aplikacji. Po ponownym połączeniu aplikacja wznawia sesję agenta przez `session/load`,
 więc agent pamięta wcześniejsze tury; gdy agent tego nie potrafi, UI mówi, że zaczyna
-od zera. Jeszcze brak: wyboru trybu uprawnień (AGT-09), prób na natywnym macOS i Linuksie.
+od zera. Chip w composerze przełącza tryb agenta (np. Manual / Accept edits / Auto
+w Claude Code, Read-only / Full access w Codex, code / ask / plan w Kilo); lista, nazwy
+i opisy pochodzą od agenta, a wybór jest zapamiętany dla wątku. Jeszcze brak: prób na
+natywnym macOS i Linuksie.
 
 ### Uruchomienie
 
@@ -50,7 +53,8 @@ Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kil
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
-i pamięć poprzedniej tury: `--resume`. Model wybierzesz zmiennymi
+i pamięć poprzedniej tury: `--resume`. Tryby agenta (lista, przełączenie, nowa sesja
+w innym trybie, bez promptu): `--modes`. Model wybierzesz zmiennymi
 `BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
 
 Historia jest w `state.db` w katalogu danych: `%LOCALAPPDATA%\BetterCode\data` (Windows),

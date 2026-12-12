@@ -3,6 +3,8 @@
 //! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
 //! `--permission`: read a file outside the session directory, approving the first "allow" option.
 //! `--resume`: one turn, reconnect with `session/load`, check the agent remembers it.
+//! `--modes`: list the agent's modes, switch and switch back, then open a session in
+//! another mode. No prompt.
 //! Agents work in a temporary project folder, never in the user's data directory.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
@@ -28,9 +30,9 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             mode.as_deref(),
-            None | Some("--live" | "--cancel" | "--permission" | "--resume")
+            None | Some("--live" | "--cancel" | "--permission" | "--resume" | "--modes")
         ),
-        "Expected --live, --cancel, --permission or --resume"
+        "Expected --live, --cancel, --permission, --resume or --modes"
     );
     let profiles = bc_agent::PROFILES
         .into_iter()
@@ -50,6 +52,8 @@ fn main() -> Result<()> {
                     let workdir = Workdir::Project(folder.path().canonicalize()?);
                     if mode.as_deref() == Some("--resume") {
                         resume(&engine, profile, workdir).await
+                    } else if mode.as_deref() == Some("--modes") {
+                        modes(&engine, profile, workdir).await
                     } else {
                         check(&engine, profile, workdir, mode.as_deref()).await
                     }
@@ -110,6 +114,7 @@ async fn resume(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Re
     let plan = |resume| SessionPlan {
         workdir: workdir.clone(),
         resume,
+        mode: None,
     };
     let (mut first, mut events) = engine.connect(thread, profile, plan(None));
     let (ready, _) = turn(
@@ -139,6 +144,84 @@ async fn resume(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Re
     Ok(())
 }
 
+/// Next event the session accepts.
+async fn next(session: &mut Session, events: &mut mpsc::Receiver<Event>) -> Result<Event> {
+    while let Some(event) = events.recv().await {
+        if session.apply(&event) {
+            if let Event::Disconnected(reason) = &event {
+                bail!("{reason}");
+            }
+            return Ok(event);
+        }
+    }
+    bail!("Lost event stream")
+}
+
+async fn modes(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Result<()> {
+    let plan = |mode| SessionPlan {
+        workdir: workdir.clone(),
+        resume: None,
+        mode,
+    };
+    let (mut session, mut events) =
+        engine.connect(EngineHandle::new_thread_id(), profile, plan(None));
+    let Event::Ready(ready) = next(&mut session, &mut events).await? else {
+        bail!("Expected ready");
+    };
+    let Some(modes) = ready.modes else {
+        println!("  WARN: agent reports no modes");
+        return Ok(());
+    };
+    for choice in &modes.choices {
+        let mark = if choice.id == modes.current { "*" } else { " " };
+        println!(
+            "  {mark} {} ({}): {}",
+            choice.name,
+            choice.id,
+            choice.description.as_deref().unwrap_or("")
+        );
+    }
+    let other = modes
+        .choices
+        .iter()
+        .find(|c| c.id != modes.current)
+        .map(|c| c.id.clone())
+        .ok_or_else(|| anyhow::anyhow!("Only one mode"))?;
+    for wanted in [other.clone(), modes.current.clone()] {
+        session.set_mode(wanted.clone())?;
+        loop {
+            match next(&mut session, &mut events).await? {
+                Event::ModeChanged(mode) if mode == wanted => break,
+                Event::ModeChanged(_) => {}
+                Event::ModeFailed(reason) => bail!("set {wanted}: {reason}"),
+                other => bail!("Unexpected {other:?}"),
+            }
+        }
+        println!("  switched to {wanted} OK");
+    }
+    drop(session);
+    let (mut session, mut events) = engine.connect(
+        EngineHandle::new_thread_id(),
+        profile,
+        plan(Some(other.clone())),
+    );
+    loop {
+        match next(&mut session, &mut events).await? {
+            Event::Ready(ready) => {
+                let current = ready.modes.map(|m| m.current);
+                ensure!(
+                    current.as_deref() == Some(other.as_str()),
+                    "New session opened in {current:?}"
+                );
+                println!("  new session opened in {other} OK");
+                return Ok(());
+            }
+            Event::ModeChanged(_) => {}
+            other => bail!("Unexpected {other:?}"),
+        }
+    }
+}
+
 async fn check(
     engine: &EngineHandle,
     profile: Profile,
@@ -148,6 +231,7 @@ async fn check(
     let plan = SessionPlan {
         workdir,
         resume: None,
+        mode: None,
     };
     let (mut session, mut events) = engine.connect(EngineHandle::new_thread_id(), profile, plan);
     let mut received_text = false;

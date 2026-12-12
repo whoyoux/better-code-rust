@@ -2,7 +2,7 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches.
 use crate::{
-    Event, PermissionRequest, Prompt,
+    Command, Event, PermissionRequest, Prompt,
     store::{Change, StateStore, ThreadInfo, now},
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
@@ -17,16 +17,16 @@ pub(crate) struct Pump {
     pub profile: &'static str,
     pub project: Option<std::path::PathBuf>,
     pub ui: mpsc::Sender<Event>,
-    pub to_driver: mpsc::Sender<Prompt>,
+    pub to_driver: mpsc::Sender<Command>,
 }
 
 pub(crate) async fn run(
     pump: Pump,
-    prompts: mpsc::Receiver<Prompt>,
+    commands: mpsc::Receiver<Command>,
     from_driver: mpsc::Receiver<Event>,
 ) {
     let ui = pump.ui.clone();
-    if let Err(reason) = pump.serve(prompts, from_driver).await {
+    if let Err(reason) = pump.serve(commands, from_driver).await {
         let _ = ui.send(Event::Disconnected(reason)).await;
     }
 }
@@ -72,7 +72,7 @@ impl Pump {
 
     async fn serve(
         self,
-        mut prompts: mpsc::Receiver<Prompt>,
+        mut commands: mpsc::Receiver<Command>,
         mut from_driver: mpsc::Receiver<Event>,
     ) -> Result<(), String> {
         let mut ready = false;
@@ -81,15 +81,33 @@ impl Pump {
         let mut active: Option<RunId> = None;
         let mut text = String::new();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
-        // The agent session to remember; repeated with the first stored prompt
-        // because a new thread only exists from then on.
+        // Thread settings to remember (agent session, mode); repeated with the
+        // next stored prompt because a new thread only exists from then on.
         let mut bind: Option<Change> = None;
+        let mut mode: Option<String> = None;
+        let mut remember_mode: Option<Change> = None;
         let mut flush = tokio::time::interval(FLUSH);
         flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                prompt = prompts.recv(), if active.is_none() => {
-                    let Some(prompt) = prompt else { return Ok(()) };
+                command = commands.recv(), if active.is_none() => {
+                    let prompt = match command {
+                        None => return Ok(()),
+                        Some(Command::Prompt(prompt)) => prompt,
+                        Some(Command::SetMode(id)) => {
+                            if ready {
+                                self.send(Command::SetMode(id)).await?;
+                            } else if self
+                                .ui
+                                .send(Event::ModeFailed("Agent jeszcze się nie połączył.".into()))
+                                .await
+                                .is_err()
+                            {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    };
                     let mut changes = vec![Change::StartRun {
                         thread: ThreadInfo {
                             id: self.thread,
@@ -98,11 +116,13 @@ impl Pump {
                             updated_at: now(),
                             project: self.project.clone(),
                             agent_session: None,
+                            mode: None,
                         },
                         run: prompt.id,
                         prompt: prompt.text.clone(),
                     }];
                     changes.extend(bind.take());
+                    changes.extend(remember_mode.take());
                     self.commit(changes).await?;
                     active = Some(prompt.id);
                     if ready {
@@ -139,14 +159,35 @@ impl Pump {
                                 thread: self.thread,
                                 session: info.session.clone(),
                             };
-                            self.commit(vec![change.clone()]).await?;
+                            let mut changes = vec![change.clone()];
                             bind = Some(change);
+                            if let Some(modes) = &info.modes {
+                                mode = Some(modes.current.clone());
+                                let change = Change::SetMode {
+                                    thread: self.thread,
+                                    mode: modes.current.clone(),
+                                };
+                                changes.push(change.clone());
+                                remember_mode = Some(change);
+                            }
+                            self.commit(changes).await?;
                             ready = true;
                             if let Some(prompt) = held.take() {
                                 self.forward(prompt).await?;
                             }
                         }
-                        Event::Started(_) => {}
+                        Event::Started(_) | Event::ModeFailed(_) => {}
+                        Event::ModeChanged(id) => {
+                            if mode.as_ref() != Some(id) {
+                                mode = Some(id.clone());
+                                let change = Change::SetMode {
+                                    thread: self.thread,
+                                    mode: id.clone(),
+                                };
+                                self.commit(vec![change.clone()]).await?;
+                                remember_mode = Some(change);
+                            }
+                        }
                         Event::Text(run, chunk) if current(run) => text.push_str(chunk),
                         Event::PermissionRequested(run, request) if current(run) => {
                             let mut changes = Vec::new();
@@ -205,8 +246,12 @@ impl Pump {
     }
 
     async fn forward(&self, prompt: Prompt) -> Result<(), String> {
+        self.send(Command::Prompt(prompt)).await
+    }
+
+    async fn send(&self, command: Command) -> Result<(), String> {
         self.to_driver
-            .send(prompt)
+            .send(command)
             .await
             .map_err(|_| "Agent jest niedostępny.".to_owned())
     }

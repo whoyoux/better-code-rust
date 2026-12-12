@@ -6,7 +6,7 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    EngineHandle, Event, PermissionOption, PermissionRequest, Profile, Session, SessionPlan,
+    EngineHandle, Event, Modes, PermissionOption, PermissionRequest, Profile, Session, SessionPlan,
     StoredRun, ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
@@ -16,7 +16,7 @@ use gpui_kit::component::{
     text::TextViewState,
 };
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 actions!(better_code, [NewChat, OpenFolder]);
 
@@ -184,6 +184,12 @@ struct Chat {
     history: History,
     profile: Profile,
     model: Option<String>,
+    /// Agent mode for this thread: the one in effect, or the one to switch to
+    /// when the next session opens.
+    mode: Option<String>,
+    /// Modes the connected agent offers.
+    modes: Option<Modes>,
+    mode_error: Option<String>,
     session: Option<Session>,
     turns: Vec<Turn>,
     draft: String,
@@ -204,6 +210,9 @@ impl Chat {
             history: History::Ready,
             profile,
             model: None,
+            mode: None,
+            modes: None,
+            mode_error: None,
             session: None,
             turns: Vec::new(),
             draft: String::new(),
@@ -218,6 +227,7 @@ impl Chat {
             thread: info.id,
             project: info.project,
             agent_session: info.agent_session,
+            mode: info.mode,
             updated_at: Some(info.updated_at),
             saved_title: Some(info.title),
             history: History::NotLoaded,
@@ -258,6 +268,26 @@ impl Chat {
 
     fn busy(&self) -> bool {
         self.session.as_ref().is_some_and(Session::busy)
+    }
+
+    /// Whether the mode can change now: before the session opens (applied when
+    /// it does) or between turns of an open one.
+    fn mode_editable(&self) -> bool {
+        match &self.session {
+            None => true,
+            Some(session) if session.closed() => true,
+            Some(session) => session.ready() && !session.busy() && !session.switching(),
+        }
+    }
+
+    /// The mode shown in the composer.
+    fn current_mode(&self) -> Option<&str> {
+        match &self.modes {
+            Some(modes) if self.session.as_ref().is_some_and(|s| !s.closed()) => {
+                Some(&modes.current)
+            }
+            _ => self.mode.as_deref(),
+        }
     }
 
     fn status(&self) -> &'static str {
@@ -334,6 +364,39 @@ impl Chat {
         if !session.apply(&event) {
             return;
         }
+        match &event {
+            Event::ModeChanged(id) => {
+                if let Some(modes) = &mut self.modes {
+                    modes.current = id.clone();
+                }
+                self.mode = Some(id.clone());
+                self.mode_error = None;
+                return;
+            }
+            Event::ModeFailed(reason) => {
+                self.mode_error = Some(reason.clone());
+                return;
+            }
+            Event::Ready(info) => {
+                self.modes = info.modes.clone();
+                if let Some(modes) = &info.modes {
+                    if self
+                        .mode
+                        .as_ref()
+                        .is_some_and(|wanted| *wanted != modes.current)
+                    {
+                        self.mode_error = Some(format!(
+                            "Agent nie oferuje już wybranego trybu. Działa w trybie {}.",
+                            modes
+                                .get(&modes.current)
+                                .map_or(&modes.current, |c| &c.name)
+                        ));
+                    }
+                    self.mode = Some(modes.current.clone());
+                }
+            }
+            _ => {}
+        }
         let count = self.turns.len();
         let Some(turn) = self.turns.last_mut() else {
             return;
@@ -377,7 +440,7 @@ impl Chat {
                 // The pending turn is the first one this agent session sees.
                 turn.fresh_session = !info.resumed && count > 1;
             }
-            Event::Started(_) => {}
+            Event::Started(_) | Event::ModeChanged(_) | Event::ModeFailed(_) => {}
         }
         self.scroll.update(cx, |s, cx| {
             s.remeasure_items(count - 1..count, cx);
@@ -392,6 +455,12 @@ struct Workspace {
     chats: Vec<Chat>,
     active: usize,
     next_key: usize,
+    /// Last mode list each agent reported, to choose a mode before connecting.
+    modes_seen: HashMap<&'static str, Modes>,
+    /// Mode the user last chose for each agent; new chats start in it.
+    preferred: HashMap<&'static str, String>,
+    /// Render test only: show the mode menu open.
+    open_mode_menu: bool,
     input: Entity<TextareaState>,
     _subscription: Subscription,
 }
@@ -420,6 +489,17 @@ impl Workspace {
             });
         // The sidebar lists the last chat first: oldest saved thread, ..., newest,
         // then a fresh chat on top.
+        // The newest thread of each agent says which mode the user last kept.
+        let mut preferred = HashMap::new();
+        for info in &startup.threads {
+            if let (Some(profile), Some(mode)) =
+                (profiles.iter().find(|p| p.name == info.profile), &info.mode)
+            {
+                preferred
+                    .entry(profile.name)
+                    .or_insert_with(|| mode.clone());
+            }
+        }
         let mut chats: Vec<Chat> = startup
             .threads
             .into_iter()
@@ -435,7 +515,9 @@ impl Workspace {
             })
             .collect();
         let key = chats.len();
-        chats.push(Chat::new(key, profiles[0], cx));
+        let mut fresh = Chat::new(key, profiles[0], cx);
+        fresh.mode = preferred.get(profiles[0].name).cloned();
+        chats.push(fresh);
         Self {
             engine,
             profiles,
@@ -443,6 +525,9 @@ impl Workspace {
             active: chats.len() - 1,
             next_key: key + 1,
             chats,
+            modes_seen: HashMap::new(),
+            preferred,
+            open_mode_menu: false,
             input,
             _subscription: subscription,
         }
@@ -504,9 +589,52 @@ impl Workspace {
             return;
         }
         let profile = self.chats[self.active].profile;
-        self.chats.push(Chat::new(self.next_key, profile, cx));
-        self.next_key += 1;
+        self.push_chat(profile, cx);
         self.show(self.chats.len() - 1, window, cx);
+    }
+
+    fn push_chat(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        let mut chat = Chat::new(self.next_key, profile, cx);
+        chat.mode = self.preferred.get(profile.name).cloned();
+        self.chats.push(chat);
+        self.next_key += 1;
+    }
+
+    /// Picks the agent of a chat that has not started yet.
+    fn choose_profile(&mut self, index: usize) {
+        let profile = self.profiles[index];
+        let chat = &mut self.chats[self.active];
+        chat.profile = profile;
+        chat.mode = self.preferred.get(profile.name).cloned();
+        chat.mode_error = None;
+    }
+
+    /// Switches the agent mode now, or remembers it for the next session.
+    fn choose_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+        let chat = &mut self.chats[self.active];
+        if !chat.mode_editable() {
+            return;
+        }
+        self.preferred.insert(chat.profile.name, mode.clone());
+        chat.mode_error = None;
+        match chat.session.as_mut().filter(|s| !s.closed()) {
+            Some(session) => {
+                if let Err(error) = session.set_mode(mode) {
+                    chat.mode_error = Some(format!("{error:#}"));
+                }
+            }
+            None => chat.mode = Some(mode),
+        }
+        cx.notify();
+    }
+
+    /// Modes to offer for the active chat: live ones, else the agent's last list.
+    fn mode_list(&self) -> Option<&Modes> {
+        let chat = &self.chats[self.active];
+        chat.modes
+            .as_ref()
+            .filter(|_| chat.session.as_ref().is_some_and(|s| !s.closed()))
+            .or_else(|| self.modes_seen.get(chat.profile.name))
     }
 
     /// Asks for a folder and starts a chat whose agent works in it.
@@ -534,8 +662,7 @@ impl Workspace {
     fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.chats[self.active].started() {
             let profile = self.chats[self.active].profile;
-            self.chats.push(Chat::new(self.next_key, profile, cx));
-            self.next_key += 1;
+            self.push_chat(profile, cx);
             self.show(self.chats.len() - 1, window, cx);
         }
         self.chats[self.active].project = Some(project);
@@ -557,8 +684,7 @@ impl Workspace {
         }
         if self.chats.len() == 1 {
             let profile = self.chats[index].profile;
-            self.chats.push(Chat::new(self.next_key, profile, cx));
-            self.next_key += 1;
+            self.push_chat(profile, cx);
         }
         if self.active == index {
             let next = if index > 0 { index - 1 } else { 1 };
@@ -590,6 +716,7 @@ impl Workspace {
                     .clone()
                     .map_or(Workdir::Scratch(chat.thread), Workdir::Project),
                 resume: chat.agent_session.clone(),
+                mode: chat.mode.clone(),
             };
             let (session, mut events) = self.engine.connect(chat.thread, chat.profile, plan);
             chat.session = Some(session);
@@ -603,6 +730,9 @@ impl Workspace {
                                 chat.receive(event, cx);
                                 while let Ok(event) = events.try_recv() {
                                     chat.receive(event, cx);
+                                }
+                                if let Some(modes) = &chat.modes {
+                                    this.modes_seen.insert(chat.profile.name, modes.clone());
                                 }
                                 cx.notify();
                             }

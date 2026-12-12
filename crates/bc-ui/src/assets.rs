@@ -14,7 +14,8 @@ gpui_kit::assets::icon_assets!(
         X,
         Clock3,
         CircleCheck,
-        Circle
+        Circle,
+        ShieldCheck
     ]
 );
 

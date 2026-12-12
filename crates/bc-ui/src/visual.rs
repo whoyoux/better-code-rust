@@ -33,7 +33,25 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                 let (request, _) = PermissionRequest::new(2, "cargo test --workspace --locked".into(), options());
                 turn.permissions.push(Asked { id: 2, title: request.title.clone(), options: request.options.clone(), live: Some(request), choice: None, done: false });
                 chat.turns.push(turn);
+                chat.mode = Some("default".into());
                 chat.scroll.update(cx, |s,cx| s.reset(1,cx));
+                let choice = |id: &str, name: &str, description: &str| bc_engine::ModeChoice {
+                    id: id.into(),
+                    name: name.into(),
+                    description: Some(description.into()),
+                };
+                workspace.modes_seen.insert(
+                    chat.profile.name,
+                    Modes {
+                        current: "auto".into(),
+                        choices: vec![
+                            choice("default", "Manual", "Always ask before making changes"),
+                            choice("acceptEdits", "Accept edits", "Automatically accept all file edits"),
+                            choice("auto", "Auto", "Claude handles permission decisions"),
+                        ],
+                    },
+                );
+                workspace.open_mode_menu = std::env::var_os("BC_UI_MODES").is_some();
                 cx.notify();
             });
         }

@@ -3,11 +3,12 @@
 use super::*;
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Textarea,
     message_scroller::MessageScroller,
+    popover::Popover,
     text::TextView,
     v_flex,
 };
@@ -407,7 +408,7 @@ impl Workspace {
                         .hover(|s| s.bg(p.row_hover).text_color(p.text))
                         .child(profile.name)
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.chats[this.active].profile = this.profiles[index];
+                            this.choose_profile(index);
                             this.input.update(cx, |s, cx| s.focus(w, cx));
                             cx.notify();
                         }))
@@ -429,6 +430,7 @@ impl Workspace {
                     .truncate()
                     .child(chat.folder_name().unwrap_or_else(|| "Bez projektu".into())),
             );
+        let mode = self.mode_picker(cx);
         let send = h_flex()
             .id("submit")
             .justify_center()
@@ -485,10 +487,111 @@ impl Workspace {
                         .child(agents)
                         .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
                         .child(folder)
+                        .child(mode)
                         .child(div().flex_1())
                         .child(send),
                 ),
         )
+    }
+
+    /// The agent's own modes, named as the agent names them. Before the first
+    /// connection the agent's last list is offered; the pick is applied when
+    /// the session opens.
+    fn mode_picker(&self, cx: &Context<Self>) -> AnyElement {
+        let p = palette(cx).clone();
+        let chat = &self.chats[self.active];
+        let list = self.mode_list().cloned();
+        let current = chat.current_mode().map(str::to_owned);
+        let label = match (&current, &list) {
+            (Some(id), Some(list)) => list.get(id).map_or(id.clone(), |c| c.name.clone()),
+            (Some(id), None) => id.clone(),
+            (None, _) => "Tryb agenta".into(),
+        };
+        let switching = chat.session.as_ref().is_some_and(Session::switching);
+        let editable = chat.mode_editable() && list.is_some();
+        let trigger = Button::new(("mode", chat.key))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(Glyph::ShieldCheck).xsmall())
+            .label(if switching {
+                "Zmiana trybu…".into()
+            } else {
+                label
+            })
+            .text_color(p.text_muted)
+            .disabled(!editable)
+            .tooltip(match (&list, editable) {
+                (None, _) => "Tryby agenta pojawią się po pierwszym połączeniu.",
+                (Some(_), false) => "Tryb można zmienić między turami.",
+                (Some(_), true) => "Tryb pracy agenta",
+            });
+        let Some(list) = list.filter(|_| editable) else {
+            return trigger.into_any_element();
+        };
+        let view = cx.weak_entity();
+        Popover::new(("mode-menu", chat.key))
+            .anchor(Anchor::BottomLeft)
+            .default_open(self.open_mode_menu)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let rows = list.choices.iter().enumerate().map(|(i, choice)| {
+                    let selected = current.as_deref() == Some(choice.id.as_str());
+                    let id = choice.id.clone();
+                    let view = view.clone();
+                    v_flex()
+                        .id(("mode-choice", i))
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .gap_0p5()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(selected, |s| s.bg(p.row_selected))
+                        .hover(|s| s.bg(p.row_hover))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(choice.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(p.secondary_label)
+                                        .child(choice.id.clone()),
+                                )
+                                .when(selected, |s| {
+                                    s.child(Icon::new(Glyph::Check).xsmall().text_color(p.accent))
+                                }),
+                        )
+                        .when_some(choice.description.clone(), |s, text| {
+                            s.child(div().text_xs().text_color(p.text_muted).child(text))
+                        })
+                        .on_click(cx.listener(move |state, _, window, cx| {
+                            let id = id.clone();
+                            let _ = view.update(cx, |this, cx| this.choose_mode(id, cx));
+                            state.dismiss(window, cx);
+                        }))
+                });
+                v_flex()
+                    .w(px(320.))
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(p.secondary_label)
+                            .child("Tryby tego agenta. Zgody na narzędzia nadal pyta agent."),
+                    )
+                    .children(rows)
+            })
+            .into_any_element()
     }
 
     fn transcript(&self, cx: &Context<Self>) -> AnyElement {
@@ -625,7 +728,8 @@ impl Render for Workspace {
         let error = chat
             .error
             .clone()
-            .map(|error| format!("{error} Następna wiadomość uruchomi nową sesję agenta."));
+            .map(|error| format!("{error} Następna wiadomość uruchomi nową sesję agenta."))
+            .or_else(|| chat.mode_error.clone());
         let intro = match chat.folder_name() {
             Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
             None => "Wybierz agenta i folder projektu albo po prostu zacznij pisać.".to_owned(),
