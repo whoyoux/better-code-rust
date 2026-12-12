@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shlex
@@ -98,6 +99,28 @@ def package(folder, dist, mode, *, profile=None, api_args=(), identity=None):
             print(path.replace(dist / path.name))
 
 
+# PKCS#8 version and EC P-256 algorithm identifier, as in App Store Connect keys.
+# Public bytes; they say nothing about the private key.
+P256_ALGORITHM = bytes.fromhex("020100301306072a8648ce3d020106082a8648ce3d030107")
+
+
+def api_key_pem(text):
+    """The App Store Connect key as PEM, or a reason it is unusable (never the key)."""
+    body = "".join(re.sub(r"-----(BEGIN|END) [A-Z ]*-----", " ", text).split())
+    try:
+        der = base64.b64decode(body, validate=True)
+    except ValueError:
+        raise SystemExit("APPLE_API_KEY_P8 is not base64 PEM")
+    # SEQUENCE with a one-byte long-form length, then version and algorithm.
+    complete = len(der) > 3 and der[:2] == b"\x30\x81" and len(der) == 3 + der[2]
+    if not complete or der[3:3 + len(P256_ALGORITHM)] != P256_ALGORITHM:
+        raise SystemExit(
+            f"APPLE_API_KEY_P8 is not a complete App Store Connect P-256 key ({len(der)} bytes)"
+        )
+    wrapped = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    return f"-----BEGIN PRIVATE KEY-----\n{wrapped}\n-----END PRIVATE KEY-----\n"
+
+
 @contextmanager
 def ci_credentials(mode):
     # This entry point runs after Cargo and only on a disposable macOS runner.
@@ -115,7 +138,7 @@ def ci_credentials(mode):
         api = []
         if mode == "notarized":
             key = temp / "notary.p8"
-            key.write_text(values["APPLE_API_KEY_P8"], encoding="utf-8")
+            key.write_text(api_key_pem(values["APPLE_API_KEY_P8"]), encoding="utf-8")
             api = ["--key", key, "--key-id", values["APPLE_API_KEY_ID"],
                    "--issuer", values["APPLE_API_ISSUER"]]
         keychain = temp / "release.keychain-db"

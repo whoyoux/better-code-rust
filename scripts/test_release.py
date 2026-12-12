@@ -15,6 +15,21 @@ import macos_release
 
 
 class SigningTest(unittest.TestCase):
+    def test_api_key_is_normalized_and_checked_without_showing_it(self):
+        import base64
+        inner = (macos_release.P256_ALGORITHM + bytes.fromhex("047930770201010420") + bytes(32)
+                 + bytes.fromhex("a00a06082a8648ce3d030107a14403420004") + bytes(64))
+        der = bytes([0x30, 0x81, len(inner)]) + inner
+        body = base64.b64encode(der).decode()
+        # A form field can join the PEM lines with spaces.
+        pem = macos_release.api_key_pem(f"-----BEGIN PRIVATE KEY----- {body} -----END PRIVATE KEY-----")
+        self.assertEqual(base64.b64decode("".join(pem.splitlines()[1:-1])), der)
+        self.assertTrue(all(len(line) <= 64 for line in pem.splitlines()))
+        for broken in (body[:-8], base64.b64encode(bytes(150)).decode(), "not base64!"):
+            with self.assertRaises(SystemExit) as error:
+                macos_release.api_key_pem(broken)
+            self.assertNotIn(broken[8:40], str(error.exception))
+
     def test_notary_rejection_prevents_packaging_and_stapling(self):
         with tempfile.TemporaryDirectory() as work, patch.object(macos_release, "run") as run:
             root = Path(work)
