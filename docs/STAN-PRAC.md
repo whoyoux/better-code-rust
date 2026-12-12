@@ -1,6 +1,6 @@
 # Better Code Rust · stan prac
 
-Stan kodu po `c624518`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
+Stan kodu po `8561ffe`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
 
 ## Stan etapów
 
@@ -9,7 +9,7 @@ Stan kodu po `c624518`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakie
 | M0a · częściowy odbiór | Cykl tury `449949e`, okno GPUI i trzy profile ACP `946c7d7`. Na Windows potwierdzono odpowiedź oraz Stop dla każdego agenta. | Natywne okno, odpowiedź i Stop na macOS arm64, Linuksie X11 i Wayland. [Wyniki i kryteria](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy). |
 | M0b · w toku | Zgody `58387d2`, historia SQLite i obsługa przerwania `f6396ed`, projekty i wznowienie `d64263e`. | Powtórzyć wznowienie Codex na żywo. Sprawdzić zamknięcie aplikacji podczas oczekiwania na zgodę oraz odtworzenie wątku po restarcie na każdym systemie. |
 | Opcje sesji · działa na Windows | Tryb `4a014d1`, model i rozumowanie `795bb5d`, katalog ACP przed pierwszym promptem `96f6e0c`. Od `c624518` jeden przycisk otwiera menu dostawców i modeli. Ostatni wybór dla nowych rozmów zapisuje się niezależnie od historii. | Sprawdzić interakcję myszą i klawiaturą na pozostałych platformach. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
-| Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, znak aplikacji `e0dd0fe`. | Zwijanie grup działa w obrębie uruchomienia. Natywne ikony do sprawdzenia na macOS i X11, integracja z pulpitem Wayland do uzupełnienia. |
+| Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, ikony aplikacji `e0dd0fe`. Pasek tytułu używa [produkcyjnego znaku B3](../crates/bc-ui/src/logos/SOURCES.md) od `8561ffe`. Na Windows potwierdzono go w obu motywach i ponownie uruchomiono 48 testów, Clippy i kontrolę formatowania. | Zwijanie grup działa w obrębie uruchomienia. Natywne ikony do sprawdzenia na macOS i X11, integracja z pulpitem Wayland do uzupełnienia. |
 | M0c · otwarte | Aplikacja zna katalog projektu. PoC zawiera przykłady edytora i drzewa plików. | Przenieść edytor, drzewo, status Git, stronicowanie oraz motywy JSON. Zadania poniżej. |
 | M0d · otwarte | Pakowanie `168179d` i publikacja z tagu `a7f2e2c`. | DSK-03 wymaga podpisanego manifestu, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
 | M1–M4 · plan | Część funkcji P0 działa w etapach M0. | Do odbioru M1 pozostają m.in. instalacja agentów z UI, logowanie, kolejka, załączniki, personalizacja i aktualizacje. Pozostałe warunki określają §9–10 planu. |
