@@ -1,4 +1,4 @@
-//! Opt-in native render smoke test. Never launches an agent or sends a prompt.
+//! Opt-in render test. Only BC_UI_AGENT opens a real ACP session, without a prompt.
 use super::*;
 
 pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
@@ -7,6 +7,13 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
     };
     let view = view.clone();
     window.on_next_frame(move |window, cx| {
+        if let Ok(agent) = std::env::var("BC_UI_AGENT") {
+            view.update(cx, |workspace, cx| {
+                let index = workspace.profiles.iter().position(|p| p.name == agent).expect("agent name");
+                workspace.input.update(cx, |s, cx| s.set_value("Szkic", window, cx));
+                workspace.open_models(index, window, cx);
+            });
+        }
         if std::env::var_os("BC_UI_CHAT").is_some() {
             theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
             view.update(cx, |workspace, cx| {
@@ -109,26 +116,59 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                 workspace.show(saved, window, cx);
             });
         }
-        save_when_loaded(view, output, 600, window);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        save_when_loaded(view, output, deadline, window);
         window.refresh();
         cx.refresh_windows();
     });
 }
 
-/// Saves a frame once the active chat's history is on screen, or after `frames`.
+/// Wait for the history or the real agent's catalog independently of frame rate.
 fn save_when_loaded(
     view: Entity<Workspace>,
     output: std::ffi::OsString,
-    frames: u32,
+    deadline: std::time::Instant,
     window: &mut Window,
 ) {
     window.on_next_frame(move |window, cx| {
         let workspace = view.read(cx);
-        let ready = matches!(workspace.chats[workspace.active].history, History::Ready);
-        if !ready && frames > 0 {
-            save_when_loaded(view, output, frames - 1, window);
+        let chat = &workspace.chats[workspace.active];
+        let ready = matches!(chat.history, History::Ready) && chat.settings_editable();
+        if !ready {
+            assert!(std::time::Instant::now() < deadline, "render timed out");
+            save_when_loaded(view, output, deadline, window);
             window.refresh();
             return;
+        }
+        if std::env::var_os("BC_UI_AGENT").is_some() {
+            assert!(!chat.started());
+            assert_eq!(workspace.input.read(cx).value().as_ref(), "Szkic");
+            let models = chat
+                .options
+                .model
+                .as_ref()
+                .unwrap_or_else(|| panic!("ACP model catalog: {:?}", chat.error));
+            assert!(!models.choices.is_empty());
+            if let Ok(target) = std::env::var("BC_UI_PICK") {
+                if workspace.open_menu == Some(Setting::Model) {
+                    assert!(models.get(&target).is_some());
+                    view.update(cx, |workspace, cx| {
+                        workspace.choose(Setting::Model, target, cx)
+                    });
+                    save_when_loaded(view, output, deadline, window);
+                    window.refresh();
+                    return;
+                }
+                assert_eq!(chat.model(), Some(target.as_str()));
+                assert_eq!(workspace.preferred[chat.profile.name].model, Some(target));
+            } else {
+                assert_eq!(workspace.open_menu, Some(Setting::Model));
+            }
+            println!(
+                "{}: {} models before the first prompt",
+                chat.profile.name,
+                models.choices.len()
+            );
         }
         // One more frame so the loaded turns are laid out.
         window.on_next_frame(move |window, cx| {

@@ -468,7 +468,7 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let busy = chat.busy();
         let has_text = !self.input.read(cx).value().trim().is_empty();
-        let enabled = busy || has_text;
+        let enabled = busy || (has_text && chat.settings_editable());
         let chip = |id: SharedString, selected: bool| {
             h_flex()
                 .id(id)
@@ -492,15 +492,20 @@ impl Workspace {
                         .child(agent_mark(profile.name, 14., &p))
                         .child(profile.name)
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.choose_profile(index);
-                            this.input.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify();
+                            this.open_models(index, w, cx);
                         }))
                 }))
             })
             .when(chat.started(), |row| {
                 row.child(
                     chip("agent".into(), true)
+                        .when(chat.settings_editable(), |s| {
+                            s.cursor_pointer()
+                                .hover(|s| s.bg(p.row_hover))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.toggle_menu(Setting::Model, true, w, cx);
+                                }))
+                        })
                         .child(agent_mark(chat.profile.name, 14., &p))
                         .child(chat.profile.name),
                 )
@@ -577,27 +582,39 @@ impl Workspace {
                     h_flex()
                         .w_full()
                         .px_2()
-                        .pb_2()
                         .gap_1()
+                        .flex_wrap()
                         .child(agents)
                         .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
-                        .child(folder)
-                        .children(settings)
-                        .child(div().flex_1())
+                        .child(folder),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px_2()
+                        .pb_2()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(settings),
+                        )
                         .child(send),
                 ),
         )
     }
 
     /// One of the agent's own settings, named as the agent names its choices.
-    /// Before the first connection the agent's last list is offered; the pick
-    /// is applied when the session opens.
+    /// The model button opens a live session even when the catalog is still empty.
     fn setting_picker(&self, setting: Setting, cx: &Context<Self>) -> Option<AnyElement> {
         let p = palette(cx).clone();
         let chat = &self.chats[self.active];
         let list = self.choices(setting).cloned();
-        // A single effort level is no choice; hide it.
-        if setting == Setting::Effort && list.as_ref().is_none_or(|l| l.choices.len() < 2) {
+        let model = setting == Setting::Model;
+        if !model && list.as_ref().is_none_or(|l| l.choices.len() < 2) {
             return None;
         }
         let current = chat.current(setting).map(str::to_owned);
@@ -606,12 +623,12 @@ impl Workspace {
             (Some(id), None) => id.clone(),
             (None, _) => match setting {
                 Setting::Mode => "Tryb agenta".into(),
-                Setting::Model => "Model domyślny".into(),
+                Setting::Model => "Wybierz model".into(),
                 Setting::Effort => "Wysiłek".into(),
             },
         };
         let switching = chat.session.as_ref().is_some_and(Session::switching);
-        let editable = chat.settings_editable() && list.is_some();
+        let editable = !chat.busy() && !switching && (model || chat.settings_editable());
         let agent = chat.profile.name;
         let icon = match setting {
             Setting::Mode => Icon::new(Glyph::ShieldCheck).xsmall().into_any_element(),
@@ -624,35 +641,64 @@ impl Workspace {
             .h(px(28.))
             .px_2p5()
             .text_xs()
-            .text_color(p.text_muted)
-            .child(h_flex().gap_1p5().child(icon).child(
-                div().max_w(px(200.)).truncate().child(if switching {
-                    "Zmiana…".into()
-                } else {
-                    label
-                }),
-            ))
+            .text_color(if model { p.text } else { p.text_muted })
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(icon)
+                    .child(
+                        div()
+                            .max_w(px(if model { 200. } else { 124. }))
+                            .truncate()
+                            .child(if model && chat.connecting() {
+                                "Pobieranie modeli…".into()
+                            } else if switching {
+                                "Zmiana…".into()
+                            } else {
+                                label
+                            }),
+                    )
+                    .child(Icon::new(Glyph::ChevronDown).xsmall()),
+            )
             .disabled(!editable)
             .tooltip(match (setting, &list, editable) {
-                (_, None, _) => "Lista pojawi się po pierwszym połączeniu z agentem.",
-                (_, Some(_), false) => "Ustawienie można zmienić między turami.",
+                (_, _, false) => "Ustawienie można zmienić między turami.",
                 (Setting::Mode, ..) => "Tryb pracy agenta",
-                (Setting::Model, ..) => "Model",
+                (Setting::Model, ..) => "Wybierz model agenta",
                 (Setting::Effort, ..) => "Wysiłek rozumowania",
             });
-        let Some(list) = list.filter(|_| editable) else {
+        if !editable {
             return Some(trigger.into_any_element());
-        };
+        }
         let view = cx.weak_entity();
-        let search = (setting == Setting::Model && list.choices.len() > 8)
+        let search = (model && list.as_ref().is_some_and(|l| l.choices.len() > 8))
             .then(|| self.model_search.clone());
+        let unavailable = if chat.connecting() {
+            format!("Pobieranie modeli · {agent}…")
+        } else if chat.error.is_some() {
+            "Połączenie przerwane. Otwórz listę ponownie, żeby spróbować jeszcze raz.".into()
+        } else {
+            format!("{agent} nie udostępnia listy modeli dla tej sesji.")
+        };
         let mono = cx.theme().mono_font_family.clone();
         Some(
             Popover::new(("setting-menu", setting as usize))
                 .anchor(Anchor::BottomLeft)
-                .default_open(self.open_menu == Some(setting))
+                .offset(px(40.))
+                .open(self.open_menu == Some(setting))
+                .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                    this.toggle_menu(setting, *open, window, cx);
+                }))
                 .trigger(trigger)
-                .content(move |_, _, cx| {
+                .content(move |_, window, cx| {
+                    let Some(list) = list.as_ref().filter(|l| !l.choices.is_empty()) else {
+                        return v_flex()
+                            .w(px(300.))
+                            .p_2()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child(unavailable.clone());
+                    };
                     let query = search
                         .as_ref()
                         .map(|s| s.read(cx).value().trim().to_lowercase())
@@ -709,7 +755,7 @@ impl Workspace {
                                                 .truncate()
                                                 .text_sm()
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .child(short_name(&list, &choice.name).to_owned()),
+                                                .child(short_name(list, &choice.name).to_owned()),
                                         )
                                         .when(setting != Setting::Model, |s| {
                                             s.child(
@@ -748,6 +794,16 @@ impl Workspace {
                             320.
                         }))
                         .gap_0p5()
+                        .when(model, |s| {
+                            s.child(
+                                div()
+                                    .px_2()
+                                    .pb_1()
+                                    .text_xs()
+                                    .text_color(p.secondary_label)
+                                    .child(format!("Modele · {agent}")),
+                            )
+                        })
                         .when(setting == Setting::Mode, |s| {
                             s.child(
                                 div()
@@ -773,7 +829,9 @@ impl Workspace {
                         .child(
                             v_flex()
                                 .id("setting-choices")
-                                .max_h(px(360.))
+                                .max_h(
+                                    (window.viewport_size().height * 0.5 - px(105.)).min(px(360.)),
+                                )
                                 .overflow_y_scroll()
                                 .gap_0p5()
                                 .children(rows)
@@ -932,7 +990,7 @@ impl Render for Workspace {
             .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {
             Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
-            None => "Wybierz agenta i folder projektu albo po prostu zacznij pisać.".to_owned(),
+            None => "Kliknij logo agenta, żeby wybrać model.".to_owned(),
         };
         v_flex()
             .size_full()

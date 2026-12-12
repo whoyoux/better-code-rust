@@ -191,6 +191,8 @@ struct Chat {
     project: Option<PathBuf>,
     /// Agent session to resume on the next connection.
     agent_session: Option<String>,
+    /// A preconnected chat may have fallen back to a new session before its next turn.
+    fresh_on_send: bool,
     /// Last activity, for the sidebar.
     updated_at: Option<bc_engine::Millis>,
     /// Title from the database until the turns are loaded.
@@ -218,6 +220,7 @@ impl Chat {
             thread: EngineHandle::new_thread_id(),
             project: None,
             agent_session: None,
+            fresh_on_send: false,
             updated_at: None,
             saved_title: None,
             history: History::Ready,
@@ -294,6 +297,21 @@ impl Chat {
 
     fn connected(&self) -> bool {
         self.session.as_ref().is_some_and(|s| !s.closed())
+    }
+
+    fn connecting(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| !s.closed() && !s.ready())
+    }
+
+    fn reset_connection(&mut self) {
+        self.listener = None;
+        self.session = None;
+        self.options = SessionOptions::default();
+        self.setting_error = None;
+        self.error = None;
+        self.fresh_on_send = false;
     }
 
     /// The value shown in the composer: the one in effect, else the one to apply.
@@ -424,6 +442,15 @@ impl Chat {
                     ));
                 }
                 take_options(&mut self.picks, &mut self.options, info.options.clone());
+                self.agent_session = Some(info.session.clone());
+                if session.current().is_none() {
+                    self.fresh_on_send = !info.resumed && self.started();
+                    return;
+                }
+            }
+            Event::Disconnected(reason) if session.current().is_none() => {
+                self.error = Some(reason.clone());
+                return;
             }
             _ => {}
         }
@@ -465,7 +492,6 @@ impl Chat {
                 turn.notice = outcome_notice(RunStatus::Finished(outcome), turn.plain.is_empty());
             }
             Event::Ready(info) => {
-                self.agent_session = Some(info.session);
                 // The pending turn is the first one this agent session sees.
                 turn.fresh_session = !info.resumed && count > 1;
             }
@@ -495,7 +521,7 @@ struct Workspace {
     collapsed: HashSet<Option<PathBuf>>,
     /// Icon file found in each project folder, if any.
     project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
-    /// Render test only: show this setting's menu open.
+    /// Shared by the agent logos and the settings buttons in the composer.
     open_menu: Option<Setting>,
     /// Filter typed in the model menu.
     model_search: Entity<InputState>,
@@ -613,6 +639,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
         self.active = index;
         // The open chat is always visible in the sidebar.
@@ -647,30 +674,55 @@ impl Workspace {
         self.next_key += 1;
     }
 
-    /// Picks the agent of a chat that has not started yet.
-    fn choose_profile(&mut self, index: usize) {
+    fn open_models(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let profile = self.profiles[index];
         let chat = &mut self.chats[self.active];
-        chat.profile = profile;
-        chat.picks = self
-            .preferred
-            .get(profile.name)
-            .cloned()
-            .unwrap_or_default();
-        chat.setting_error = None;
+        if chat.profile.name != profile.name {
+            if chat.started() {
+                return;
+            }
+            chat.reset_connection();
+            chat.agent_session = None;
+            chat.profile = profile;
+            chat.picks = self
+                .preferred
+                .get(profile.name)
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.toggle_menu(Setting::Model, true, window, cx);
+    }
+
+    fn toggle_menu(
+        &mut self,
+        setting: Setting,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open {
+            let chat = &self.chats[self.active];
+            if chat.busy() || chat.session.as_ref().is_some_and(Session::switching) {
+                return;
+            }
+            if setting == Setting::Model {
+                self.model_search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.connect(cx);
+            }
+            self.open_menu = Some(setting);
+        } else if self.open_menu == Some(setting) {
+            self.open_menu = None;
+        }
+        cx.notify();
     }
 
     /// Switches a setting now, or remembers it for the next session.
     fn choose(&mut self, setting: Setting, value: String, cx: &mut Context<Self>) {
+        self.open_menu = None;
         let chat = &mut self.chats[self.active];
         if !chat.settings_editable() {
             return;
-        }
-        let preferred = self.preferred.entry(chat.profile.name).or_default();
-        preferred.set(setting, Some(value.clone()));
-        if setting == Setting::Model {
-            // Effort levels belong to a model; let the agent pick for the new one.
-            preferred.effort = None;
         }
         chat.setting_error = None;
         match chat.session.as_mut().filter(|s| !s.closed()) {
@@ -684,6 +736,7 @@ impl Workspace {
                 if setting == Setting::Model {
                     chat.picks.effort = None;
                 }
+                self.preferred.insert(chat.profile.name, chat.picks.clone());
             }
         }
         cx.notify();
@@ -738,7 +791,13 @@ impl Workspace {
             self.show(self.chats.len() - 1, window, cx);
         }
         self.collapsed.remove(&Some(project.clone()));
-        self.chats[self.active].project = Some(project);
+        let chat = &mut self.chats[self.active];
+        if chat.project.as_ref() != Some(&project) {
+            chat.reset_connection();
+            chat.agent_session = None;
+            chat.project = Some(project);
+        }
+        self.open_menu = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
@@ -770,17 +829,29 @@ impl Workspace {
         cx.notify();
     }
 
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_owned();
-        let chat = &mut self.chats[self.active];
-        if text.is_empty() || chat.busy() || !matches!(chat.history, History::Ready) {
+    fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
             return;
+        };
+        let changed = matches!(event, Event::Options(_) | Event::Changed(..));
+        let confirmed = changed && chat.session.as_ref().is_some_and(Session::switching);
+        let refresh = changed || matches!(event, Event::Ready(_));
+        chat.receive(event, cx);
+        if refresh {
+            self.options_seen
+                .insert(chat.profile.name, chat.options.clone());
         }
-        // After a disconnect the next message starts a new agent session.
+        if confirmed {
+            self.preferred
+                .insert(chat.profile.name, chat.options.current());
+        }
+    }
+
+    /// Opening a picker and sending the first prompt use the same ACP session.
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        let chat = &mut self.chats[self.active];
         if chat.session.as_ref().is_some_and(Session::closed) {
-            chat.session = None;
-            chat.listener = None;
-            chat.error = None;
+            chat.reset_connection();
         }
         if chat.session.is_none() {
             let plan = SessionPlan {
@@ -799,17 +870,11 @@ impl Workspace {
                     let terminal = matches!(event, Event::Disconnected(_));
                     if this
                         .update(cx, |this, cx| {
-                            if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) {
-                                chat.receive(event, cx);
-                                while let Ok(event) = events.try_recv() {
-                                    chat.receive(event, cx);
-                                }
-                                if chat.options != SessionOptions::default() {
-                                    this.options_seen
-                                        .insert(chat.profile.name, chat.options.clone());
-                                }
-                                cx.notify();
+                            this.receive(key, event, cx);
+                            while let Ok(event) = events.try_recv() {
+                                this.receive(key, event, cx);
                             }
+                            cx.notify();
                         })
                         .is_err()
                         || terminal
@@ -828,12 +893,30 @@ impl Workspace {
                 });
             }));
         }
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_owned();
+        let chat = &self.chats[self.active];
+        if text.is_empty()
+            || chat.busy()
+            || !matches!(chat.history, History::Ready)
+            || chat.connecting()
+            || chat.session.as_ref().is_some_and(Session::switching)
+        {
+            return;
+        }
+        self.open_menu = None;
+        self.connect(cx);
+        let chat = &mut self.chats[self.active];
         if let Err(err) = chat.session.as_mut().unwrap().send(text.clone()) {
             chat.error = Some(err.to_string());
             cx.notify();
             return;
         }
-        chat.turns.push(Turn::new(text, cx));
+        let mut turn = Turn::new(text, cx);
+        turn.fresh_session = std::mem::take(&mut chat.fresh_on_send);
+        chat.turns.push(turn);
         chat.updated_at = Some(bc_engine::store::now());
         chat.scroll.update(cx, |s, cx| {
             s.append(1, cx);
