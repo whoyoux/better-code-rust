@@ -1,6 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
+use crate::identity::{agent_mark, project_mark};
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -85,7 +86,7 @@ fn permission_card(
     let buttons = asked.options.iter().enumerate().map(|(i, option)| {
         let view = view.clone();
         let button = Button::new(("permission", (key * 1_000 + turn) * 1_000 + card * 50 + i))
-            .small()
+            .px_3()
             .label(option.label.clone())
             .on_click(move |_, _, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -165,24 +166,26 @@ impl Workspace {
                     )
                 },
             );
+            let mark = match &project {
+                Some(path) => self.project_mark(path, &name, 20., cx),
+                None => h_flex()
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(Icon::new(Glyph::MessageSquare).small())
+                    .into_any_element(),
+            };
             v_flex()
                 .gap_px()
                 .child(
                     h_flex()
-                        .h(px(28.))
+                        .h(px(30.))
                         .px_2()
                         .gap_2()
-                        .text_xs()
+                        .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_muted)
-                        .child(
-                            Icon::new(if project.is_some() {
-                                Glyph::Folder
-                            } else {
-                                Glyph::MessageSquare
-                            })
-                            .xsmall(),
-                        )
+                        .text_color(p.text.opacity(0.9))
+                        .child(mark)
                         .child(div().truncate().child(name)),
                 )
                 .children(members.into_iter().map(|i| self.thread_row(i, &p, cx)))
@@ -246,9 +249,9 @@ impl Workspace {
         h_flex()
             .id(("chat", chat.key))
             .group(group.clone())
-            .h(px(30.))
+            .h(px(32.))
             .pl_2()
-            .pr_1()
+            .pr_2()
             .gap_2()
             .rounded(px(8.))
             .cursor_pointer()
@@ -260,6 +263,13 @@ impl Workspace {
             })
             .when(selected, |s| s.bg(p.row_selected))
             .hover(|s| s.bg(p.row_hover))
+            .child(
+                h_flex()
+                    .w(px(20.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(agent_mark(chat.profile.name, 14., p)),
+            )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
             .child(
                 h_flex()
@@ -306,6 +316,24 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, w, cx| this.show(i, w, cx)))
     }
 
+    /// The project's icon file or monogram; icon lookups are cached per folder.
+    fn project_mark(&self, path: &Path, name: &str, size: f32, cx: &App) -> AnyElement {
+        let icon = self
+            .project_icons
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| crate::identity::find_project_icon(path))
+            .clone();
+        let p = palette(cx);
+        project_mark(
+            name,
+            icon,
+            size,
+            cx.theme().mono_font_family.clone(),
+            p.dark,
+        )
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let chat = &self.chats[self.active];
@@ -330,16 +358,12 @@ impl Workspace {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .gap_1p5()
+                    .gap_2()
                     .text_color(p.text_muted)
-                    .child(
-                        Icon::new(if chat.project.is_some() {
-                            Glyph::Folder
-                        } else {
-                            Glyph::MessageSquare
-                        })
-                        .small(),
-                    )
+                    .child(match (&chat.project, chat.folder_name()) {
+                        (Some(path), Some(name)) => self.project_mark(path, &name, 18., cx),
+                        _ => Icon::new(Glyph::MessageSquare).small().into_any_element(),
+                    })
                     .child(chat.folder_name().unwrap_or_else(|| "Bez projektu".into())),
             )
             .child(div().text_color(p.secondary_label).child("/"))
@@ -354,17 +378,18 @@ impl Workspace {
             .child(div().flex_1())
             .when_some(chat.model.clone(), |s, model| {
                 s.child(
-                    div()
+                    h_flex()
                         .flex_shrink_0()
-                        .max_w(px(220.))
-                        .truncate()
+                        .max_w(px(240.))
+                        .h(px(24.))
+                        .gap_1p5()
                         .px_2()
-                        .py_0p5()
                         .rounded(px(6.))
                         .bg(p.control)
                         .text_xs()
                         .text_color(p.text_muted)
-                        .child(model),
+                        .child(agent_mark(chat.profile.name, 12., p))
+                        .child(div().truncate().child(model)),
                 )
             })
             .when(chat.session.is_some(), |s| {
@@ -406,6 +431,7 @@ impl Workspace {
                     chip(format!("agent-{index}").into(), selected)
                         .cursor_pointer()
                         .hover(|s| s.bg(p.row_hover).text_color(p.text))
+                        .child(agent_mark(profile.name, 14., &p))
                         .child(profile.name)
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.choose_profile(index);
@@ -415,7 +441,11 @@ impl Workspace {
                 }))
             })
             .when(chat.started(), |row| {
-                row.child(chip("agent".into(), true).child(chat.profile.name))
+                row.child(
+                    chip("agent".into(), true)
+                        .child(agent_mark(chat.profile.name, 14., &p))
+                        .child(chat.profile.name),
+                )
             });
         let folder = chip("folder".into(), false)
             .when(!chat.started(), |s| {
@@ -423,7 +453,10 @@ impl Workspace {
                     .hover(|s| s.bg(p.row_hover).text_color(p.text))
                     .on_click(cx.listener(|this, _, w, cx| this.open_folder(w, cx)))
             })
-            .child(Icon::new(Glyph::Folder).xsmall())
+            .child(match (&chat.project, chat.folder_name()) {
+                (Some(path), Some(name)) => self.project_mark(path, &name, 14., cx),
+                _ => Icon::new(Glyph::Folder).xsmall().into_any_element(),
+            })
             .child(
                 div()
                     .max_w(px(180.))
@@ -472,17 +505,18 @@ impl Workspace {
                 .border_color(p.input)
                 .bg(p.card)
                 .when(!p.dark, |s| s.shadow_sm())
-                .px_3()
-                .pt_3()
-                .pb_2()
                 .child(
+                    // The textarea adds 10px / 8px of its own: 16px to the text.
                     div()
-                        .px_1()
+                        .px_1p5()
+                        .pt_1()
                         .child(Textarea::new(&self.input).appearance(false)),
                 )
                 .child(
                     h_flex()
                         .w_full()
+                        .px_2()
+                        .pb_2()
                         .gap_1()
                         .child(agents)
                         .child(div().w(px(1.)).h(px(16.)).mx_1().bg(p.border))
@@ -511,7 +545,10 @@ impl Workspace {
         let editable = chat.mode_editable() && list.is_some();
         let trigger = Button::new(("mode", chat.key))
             .ghost()
-            .xsmall()
+            .small()
+            .h(px(28.))
+            .px_2p5()
+            .text_xs()
             .icon(Icon::new(Glyph::ShieldCheck).xsmall())
             .label(if switching {
                 "Zmiana trybu…".into()
@@ -675,7 +712,8 @@ impl Workspace {
                                     .gap_1()
                                     .text_xs()
                                     .text_color(p.secondary_label)
-                                    .child(chat.profile.name)
+                                    .child(agent_mark(chat.profile.name, 12., &p))
+                                    .child(div().mr_0p5().child(chat.profile.name))
                                     .child(
                                         Button::new(("copy", ix))
                                             .ghost()

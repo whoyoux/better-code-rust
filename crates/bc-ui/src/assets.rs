@@ -23,8 +23,15 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "brand.svg" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("brand.svg"))));
+        let embedded: Option<&'static [u8]> = match path {
+            "brand.svg" => Some(include_bytes!("brand.svg")),
+            "logos/claude.svg" => Some(include_bytes!("logos/claude.svg")),
+            "logos/openai.svg" => Some(include_bytes!("logos/openai.svg")),
+            "logos/kilo.svg" => Some(include_bytes!("logos/kilo.svg")),
+            _ => None,
+        };
+        if let Some(bytes) = embedded {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(bytes) = Icons.load(path)? {
             return Ok(Some(bytes));

@@ -1,4 +1,5 @@
 mod assets;
+mod identity;
 mod theme;
 mod view;
 #[cfg(feature = "visual-test")]
@@ -16,7 +17,11 @@ use gpui_kit::component::{
     text::TextViewState,
 };
 use gpui_kit::*;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 actions!(better_code, [NewChat, OpenFolder]);
 
@@ -459,6 +464,8 @@ struct Workspace {
     modes_seen: HashMap<&'static str, Modes>,
     /// Mode the user last chose for each agent; new chats start in it.
     preferred: HashMap<&'static str, String>,
+    /// Icon file found in each project folder, if any.
+    project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     /// Render test only: show the mode menu open.
     open_mode_menu: bool,
     input: Entity<TextareaState>,
@@ -527,6 +534,7 @@ impl Workspace {
             chats,
             modes_seen: HashMap::new(),
             preferred,
+            project_icons: RefCell::default(),
             open_mode_menu: false,
             input,
             _subscription: subscription,
