@@ -1,0 +1,791 @@
+# better-code-rust · plan produktu i architektura
+
+**Aktualizacja 12 grudnia 2026 r.** · Rust 2024 i GPUI Kit · aplikacja lokalna na Windows, macOS i Linux
+
+Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo Code przez ACP** na każdym z trzech systemów. Użytkownik może zmieniać wygląd aplikacji bez kompilacji, przeglądać pliki, edytować je i kontrolować zmiany w Git. Wiele projektów i wątków może być otwartych jednocześnie. Dostęp zdalny i współdzielenie serwera pozostają poza zakresem.
+
+**Status dokumentu.** To projekt rozwiązania i lista warunków odbioru. Oznaczenie „PoC” odnosi się do osobnego repozytorium `better-code-rust-poc`. W tym repozytorium bieżący stan kodu opisuje [README](../README.md). Żadna pozycja w katalogu nie jest sama w sobie dowodem wdrożenia ani pomyślnego testu.
+
+[Decyzje](#decyzje) · [Katalog](#katalog) · [Architektura](#architektura) · [Systemy](#platformy) · [ACP](#acp) · [Motywy](#motywy) · [Migracja PoC](#poc) · [Plan prac](#plan) · [Testy](#testy) · [Źródła](#zrodla)
+
+## 0. Jak korzystać z planu
+
+- Przy projektowaniu zacznij od §1, §6 i §9. Przy zadaniu wybierz stały identyfikator z §4 i scenariusz odbioru z §10.
+- Katalog powstał na podstawie [T3 Code w rewizji 7b8f7bb9](https://github.com/pingdotgg/t3code/tree/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302), prototypu oraz własnych wymagań. Obejmuje również elementy techniczne i rozszerzenia, np. dziedziczenie motywów. To nie jest oficjalny licznik funkcji T3.
+- **P0** oznacza zakres wymagany najpóźniej w M1. **P1** obejmuje kolejne usprawnienia codziennej pracy, **P2** dalszy rozwój, **P3** pomysły do oceny. **N/D** wyłącza pozycję z realizacji. Gdy wiersz obejmuje kilka etapów, obowiązuje podany w nim zakres minimalny i kryterium z §9.
+- Kolumna „Moduł” wskazuje właściciela odpowiedzialności. Zapis `bc-ui/chat` oznacza moduł `chat` pakietu `bc-ui`. Nazwy docelowe nie wymagają tworzenia pustych bibliotek.
+
+<a id="decyzje"></a>
+
+## 1. Decyzje po przeglądzie
+
+| Decyzja | Powód i konsekwencja |
+|---|---|
+| Jeden proces aplikacji z modułami i osobnymi procesami agentów | GPUI rysuje okna na głównym wątku. Silnik zarządza kolejkami, procesami i historią. Do zwykłej pracy nie trzeba nasłuchującego serwera. |
+| Najpierw działający przepływ od okna do agenta | Przed migracją całego PoC sprawdzamy uruchomienie, logowanie i anulowanie na wszystkich systemach. Najdroższe błędy są na granicach tych integracji. |
+| Mały rdzeń w Rust i interfejsy definiowane po stronie silnika | Widoki, adapter ACP, SQLite i obsługa systemu zależą od kontraktów aplikacji. Implementacje wybiera `bc-app`. Dodanie agenta lub nowego panelu nie wymusza zmiany modelu wątku. |
+| SQLite przechowuje stan, kolejkę operacji i potwierdzenia | Skrócony dziennik służy do synchronizacji. Odbudowa po awarii opiera się na trwałych tabelach, migracjach i kopii. Ponowienie promptu wymaga decyzji użytkownika, jeśli proces mógł go już przyjąć. |
+| Trzy profile i jeden adapter ACP v1 | Dostępne funkcje wynikają z negocjacji, konfiguracji sesji i lokalnej polityki. Wersję v2 Preview sprawdzamy osobno. Wspólny interfejs nie obiecuje identycznych funkcji u każdego agenta. |
+| Jeden model otwartego dokumentu dla edytora, narzędzi i obserwatora plików | Zapis wykrywa konflikt z dyskiem, chroni niezapisane zmiany i zachowuje końce linii. Zmiany niezależnych procesów wykrywamy również poza ACP. |
+| Warstwa systemowa, testy natywne i opcjonalny WebView | Czat, zgody, pliki, Git i motywy działają bez komponentu przeglądarki. Na natywnym Waylandzie wymagamy użytecznego widoku zastępczego HTML. |
+| Motyw jako wersjonowane dane, oddzielone od renderowania | Użytkownik może wybrać bazę i zmienić jeden kolor. Aplikacja zachowuje ostatni prawidłowy wygląd po błędzie pliku. |
+| Rozszerzenia rejestrowane w kodzie | Panele, akcje, narzędzia MCP i widoki wyników mają własne rejestry. Zewnętrzni agenci i serwery używają protokołów. Nie utrzymujemy ABI wtyczek Rust. |
+
+### Co poprawiono względem pierwszej wersji
+
+- W [opisie architektury T3](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/docs/internals/01_architecture.md#L32-L47) dziennik ma ograniczoną historię. Usuwamy obietnicę odbudowy całej bazy i automatycznego cofania z takiego dziennika. [Kolejka T3](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/apps/server/src/orchestration-v2/EffectOutbox.ts#L150-L174) też rozróżnia operacje według sposobu odzyskiwania.
+- Trzymanie wyłącznego `&mut session` przez czas odpowiedzi mogło blokować zgodę i Stop. Teraz obsługa połączenia, polecenia sterujące i zapis historii mają osobne zadania.
+- Wykrywanie instalacji, dostępność konta, możliwości sesji i uprawnienia do projektu to cztery osobne informacje. Sam wpis w rejestrze nie potwierdza działania agenta.
+- Uzupełniono różnice systemowe, alternatywę dla WebView, migracje, lokalne zaufanie do projektu, kontrolę powtórzeń i ochronę niezapisanych plików. Ujednolicono przypisanie funkcji do modułów i etapów.
+
+## 2. Co wykorzystujemy z T3 Code i Zeda
+
+| Obszar | Wzorzec źródłowy | Zastosowanie w better-code-rust |
+|---|---|---|
+| Przepływ danych | T3 rozdziela klienta, usługi i transport | Typowane polecenia, odczyty i subskrypcje w jednym procesie. Bez WebSocketu między oknem a silnikiem. |
+| Decyzje i zapis | `Orchestrator`, `EventSink`, `EffectWorker` | Czyste reguły, transakcja lokalna i osobne wykonanie operacji zewnętrznych. |
+| Agenci | `ProviderAdapterV2` w T3, profile ACP i adaptery natywne | Wspólny język zdarzeń. W M1 każdy z trzech agentów działa przez ACP. Numer kontraktu T3 i wersja protokołu ACP są niezależne. |
+| Duże wątki | Stronicowanie historii, grupowanie fragmentów tekstu, osobny strumień poleceń | Wirtualizowana lista, ograniczone bufory i dane ładowane na żądanie. |
+| Układ | Panele, zakładki, akcje i konteksty klawiszy w Zedzie | Każdy moduł rejestruje widoki. Układy Czat i Kod korzystają z tych samych dokumentów. |
+| Git | Lokalne punkty przywracania w osobnych referencjach | Tymczasowy indeks, ograniczony zakres plików, kontrola współbieżności dla danego katalogu roboczego. |
+| Narzędzia | T3 udostępnia usługi przez MCP | Interfejs użytkownika i MCP korzystają z tych samych operacji. Tożsamość wywołującego i zakres dostępu ustala silnik. |
+
+<a id="katalog"></a>
+
+## 3. Inwentaryzacja i priorytety
+
+| Obszar | Prefiks | Funkcji | P0 | P1 | P2 | P3 | N/D |
+|---|---|---:|---:|---:|---:|---:|---:|
+| A. Agenci i integracje | AGT | 33 | 17 | 9 | 5 | 2 | 0 |
+| B. Wątki, projekty, nawigacja | THR | 26 | 1 | 10 | 12 | 3 | 0 |
+| C. Oś czasu (renderowanie odpowiedzi) | TML | 20 | 10 | 7 | 1 | 2 | 0 |
+| D. Edytor wiadomości | CMP | 22 | 4 | 7 | 8 | 3 | 0 |
+| E. Git, worktree, checkpointy, diff | GIT | 18 | 2 | 7 | 6 | 3 | 0 |
+| F. Hosting kodu (PR, CI, issues) | SCM | 8 | 0 | 0 | 2 | 6 | 0 |
+| G. Panele (terminal, pliki, przeglądarka) | PNL | 14 | 2 | 2 | 4 | 6 | 0 |
+| H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
+| I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
+| J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 5 | 4 | 3 | 1 |
+| K. Zużycie i koszty | USG | 4 | 0 | 0 | 3 | 1 | 0 |
+| L. Głos | VOI | 3 | 0 | 0 | 0 | 3 | 0 |
+| M. Automatyzacje | AUT | 4 | 0 | 0 | 1 | 3 | 0 |
+| N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
+| O. Powłoka desktop | DSK | 10 | 2 | 2 | 4 | 2 | 0 |
+| P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
+| **Razem w katalogu** | | **215** | **49** | **57** | **61** | **47** | **1** |
+
+**214 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 106 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+
+**Proponowana korekta P0 z 44 do 49.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). To wymagania potrzebne do odbioru dnia 0. Nie dodano nowych identyfikatorów. Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
+
+## 4. Funkcje szczegółowo
+
+### A. Agenci i integracje (AGT)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| AGT-01 | Kontrakt adaptera: otwarcie/wznowienie sesji, start tury, steer, przerwanie, odpowiedź na prośbę, snapshot, rollback, fork, compaction, zmiana modelu | Port `AgentDriver` otwiera sesję i zwraca uchwyt sterujący oraz odbiornik aktualizacji (§6.4). P0 obejmuje start, odpowiedź na zgodę, Stop i zamknięcie. Funkcje dodatkowe są negocjowane. | `bc-engine/agents` | P0 |
+| AGT-02 | Capabilities deklarowane przez adapter. UI nigdy nie sprawdza nazwy providera | `SessionCapabilities` powstaje po inicjalizacji i otwarciu sesji. Zmiany opcji aktualizują tylko wskazaną sesję. Brak danych oznacza brak podstaw do włączenia funkcji. | `bc-engine/agents` | P0 |
+| AGT-03 | **Claude Code – dzień 0, przez ACP** | Profil `claude-acp`, polecenie dla konkretnego systemu z §6.4. Sprawdzić logowanie w procesie uruchomionym z aplikacji. | `bc-agent/acp` | P0 |
+| AGT-04 | **Codex – dzień 0, przez ACP** | Profil `codex-acp`, pakiet `@agentclientprotocol/codex-acp`. Wybór metody logowania na podstawie odpowiedzi adaptera. | `bc-agent/acp` | P0 |
+| AGT-05 | Wspólny adapter ACP z profilem domyślnym i trzema przetestowanymi profilami | `agent-client-protocol`, wersjonowane mapowanie JSON-RPC po stdio. Lokalna komenda tylko z ustawień użytkownika. | `bc-agent/acp` | P0 |
+| AGT-06 | Obsługa kilku kont jednego agenta i wybór instancji (`CLAUDE_CONFIG_DIR`, osobny `CODEX_HOME`) | `ProviderInstance` ma własny identyfikator, profil, katalog i listę dozwolonych zmiennych. Ustawienia zawierają wyłącznie referencje do sekretów. | `bc-engine/agents` | P1 |
+| AGT-07 | Katalog modeli: wbudowany manifest + modele zgłoszone przez providera + modele własne + zapamiętane domyślne | Modele sesji i opcje zwrócone przez agenta. Brak listy pozostawia domyślny wybór agenta. Własny katalog może wzbogacić opis, bez dodawania nieobsługiwanych modeli. | `bc-engine/agents` | P0 |
+| AGT-08 | Wybór modelu, effort i trybu per wątek. Zmiana w trakcie wątku | `ModelSelection` wskazuje instancję i opcje sesji. UI utrwala wybór po potwierdzeniu przez adapter. Zmiana wymagająca nowej sesji jest jawna. | `bc-core` | P0 |
+| AGT-09 | Tryby uprawnień: Supervised / Auto-accept edits / Auto / Full access – mapowane na natywne, nigdy emulowane | Pierwszeństwo `configOptions`, starsze `modes` gdy brak opcji. Pokazujemy nazwy, opisy i identyfikatory agenta. Tryb pracy sam w sobie nie jest zgodą na wykonanie polecenia. | `bc-engine/agents` | P0 |
+| AGT-10 | Prośby runtime: zgoda na narzędzie, pytanie do użytkownika (odpowiedź może mieć pliki), prośba o sekret | P0 obejmuje `session/request_permission` oraz anulowanie. Pytania przy obsłudze elicitation. Sekrety tylko odrębnym kanałem (TOOL-05). | `bc-core` | P0 |
+| AGT-11 | Fazy startu sesji tylko z prawdziwych sygnałów (bez udawanych spinnerów) | `SessionStatus` zmieniany wyłącznie zdarzeniami adaptera | `bc-engine/agents` | P0 |
+| AGT-12 | Odtworzenie wątku i bezpieczna kontynuacja po restarcie | Lokalna historia dostępna zawsze. `session/load` tylko przy `loadSession`, bez duplikatów. Gdy odzyskanie się nie powiedzie, oznaczyć przerwanie i zaproponować nową sesję (§6.3). | `bc-engine` | P0 |
+| AGT-13 | Steer (wiadomość do trwającej tury) vs kolejka | `SendIntent::{Queue, Steer, Immediate}`. Kolejka lokalna w P0. Przekazanie do aktywnej tury tylko po potwierdzeniu obsługi. | `bc-core` | P1 |
+| AGT-14 | Przerwanie tury z timeoutem i wymuszonym zatrzymaniem procesu | Powiadomienie `session/cancel`, zamknięcie zgód, oczekiwanie na wynik pierwotnego promptu. Limit czasu i sprzątanie procesów sesji przez `ProcessSupervisor`. | `bc-agent/acp` | P0 |
+| AGT-15 | Compaction (`/compact`), wskaźnik okna kontekstu, zużycie tokenów tury | Obsługiwane komendy oraz zgłoszone przez agenta zdarzenia zużycia i kompresji. Koszt nieznany jest odróżniony od zerowego. | `bc-engine/agents` | P1 |
+| AGT-16 | Rollback i fork wątku u providera (podstawa „edit from here” i side chatów) | opcjonalne `rollback()`/`fork()` + `caps.checkpointing` | `bc-engine/agents` | P1 |
+| AGT-17 | Widok zagnieżdżonych sesji i obsługa zgód subagentów w wątku nadrzędnym | `TurnItem::Subagent` z `parent_node`. Prośby subagenta trafiają do kolejki próśb rodzica | `bc-core` | P1 |
+| AGT-18 | Praca w tle providera (background commands/tasks, monitor), czekanie na nią przed końcem tury | `background_work` w projekcji, wskaźnik „pracuje w tle”, `stop_task()` | `bc-core` | P2 |
+| AGT-19 | Zmiana agenta w trakcie wątku z ograniczoną historią | `ContextHandoff::build` wyznacza fragment historii według budżetu. Przed wysłaniem pokazujemy jego treść i odbiorcę. | `bc-engine` | P2 |
+| AGT-20 | Limity subskrypcji i automatyczne wznowienie po resecie limitu | Zgłoszony limit i czas odnowienia. Automatyczne wznowienie tylko na wyraźne zlecenie i po ustaleniu wyniku poprzedniej tury. | `bc-engine` | P2 |
+| AGT-21 | Sugestia następnego promptu od providera | `AgentEvent::PromptSuggestion` → ghost text w composerze (CMP-17) | `bc-engine/agents` | P2 |
+| AGT-22 | Instalacja i aktualizacja agentów z rejestru ACP, status (brak / niezalogowany / gotowy, wersja) | Zatwierdzony manifest dla systemu, CPU i ABI, weryfikacja archiwów lub zablokowanych zależności npm, możliwość cofnięcia aktualizacji. W M1 instalacja i diagnostyka trzech profili. Ogólna przeglądarka rejestru później. | `bc-agent/install` | P0 |
+| AGT-23 | Import sesji i projektów z Claude/Codex/Pi | parsowanie `~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/**` → wątki z natywnym id do `resume` | `bc-engine/import` | P2 |
+| AGT-24 | Wysyłanie feedbacku do providera | opcjonalna metoda adaptera | `bc-engine/agents` | P3 |
+| AGT-25 | Diagnostyka protokołu | Domyślnie metadane. Zapis zanonimizowanych ramek tylko podczas wybranej sesji diagnostycznej, limity i automatyczne wygaszanie. Bez sekretów, treści plików i nagłówków autoryzacji. | `bc-engine/agents` | P1 |
+| AGT-26 | Nagrane fixture'y protokołu (testy adapterów bez prawdziwego agenta. T3: `provider-testing`, nagrania replay Claude) | Syntetyczne transkrypty i oczyszczone nagrania trzech profili. `ReplayTransport` odtwarza m.in. odmowę, anulowanie, błędną ramkę i zamknięcie procesu. | `bc-agent/tests` | P0 |
+| AGT-27 | Tryb planowania, plan proponowany („wykonaj plan”), lista TODO agenta | `TurnItem::{ProposedPlan, TodoList}` + akcja `ImplementPlan` | `bc-core` | P1 |
+| AGT-28 | Generowanie tekstu osobnym tanim modelem (tytuły, nazwy gałęzi, commity, opis PR, czyszczenie dyktowania): OpenAI, Anthropic, OpenRouter, zgodne z OpenAI (Ollama) | Opcjonalny `TextGenerator` wybrany przez użytkownika. Lokalny tytuł z początku promptu jako domyślny. Przekazywanie treści odrębnej usłudze wymaga włączenia. | `bc-agent/textgen` | P1 |
+| AGT-29 | **Kilo Code – dzień 0, przez ACP** | Profil `kilo`, plik wykonywalny dla systemu z argumentem `acp` lub zweryfikowany pakiet `@kilocode/cli`. | `bc-agent/acp` | P0 |
+| AGT-30 | Strona klienta ACP: agent prosi **nas** o pliki, terminal i zgody | Obsługa zgód, `fs/read_text_file`, `fs/write_text_file` oraz cyklu `terminal/*` przez usługi klienta. Deklarujemy wyłącznie działające możliwości. Proces agenta może też wykonywać operacje samodzielnie. | `bc-agent/acp` | P0 |
+| AGT-31 | Logowanie agentów ACP | `authMethods` określa dostępne ścieżki. `authenticate` tylko dla metod, które go przewidują. Logowanie w przeglądarce lub CLI według profilu, potem sprawdzenie dostępu. | `bc-agent/acp` | P0 |
+| AGT-32 | Profile agentów: specyfika danego agenta bez `if` w UI (T3: `claudeAcp.ts` – narzędzie `Task`/`Agent` jako subagent. `opencodeAcp.ts`, `kimiAcp.ts`…) | `AcpAgentProfile` tłumaczy rozszerzenia i metadane. Trzy minimalne profile są w P0. Tu dochodzą rozszerzenia, subagenci i dalsze profile. | `bc-agent/acp` | P1 |
+| AGT-33 | Natywne adaptery (Claude `stream-json`, Codex `app-server`) | Dopiero po wykazaniu braku konkretnej funkcji w ACP i rozszerzeniach. Nowy `AgentDriver` z tym samym zestawem testów. | `bc-agent/native` | P3 |
+
+### B. Wątki, projekty, nawigacja (THR)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| THR-01 | Dodanie/otwarcie projektu (folder) | `ProjectId` i lista repozytoriów w SQLite. Wybór folderu przez GPUI, obsługa folderu bez Git oraz kontrola zaufania (§6.7). | `bc-engine/projects` | P0 |
+| THR-02 | Nowy projekt (git init), klonowanie | `git init` / `git clone` (postęp w toaście) | `bc-platform/git` | P2 |
+| THR-03 | Przypinanie/archiwizacja projektów, ikony projektów | Flagi w bazie oraz kolor i inicjał projektu. Logo z repozytorium tylko po sprawdzeniu formatu i rozmiaru. | `bc-core` | P2 |
+| THR-04 | Wątki scratch (bez projektu) | `ThreadWorkspace::Scratch(path)` w `data/scratch/<id>` (§6.8). | `bc-core` | P1 |
+| THR-05 | Środowisko wątku: lokalny katalog vs nowy worktree (domyślny tryb per projekt) | `ThreadWorkspace::{Local, Worktree { repo, path, branch }}` | `bc-core` | P1 |
+| THR-06 | Start w tle, „wyślij i następny wątek”, „wyślij i nowy wątek” | warianty akcji `Send` → komenda + nawigacja | `bc-ui/chat` | P1 |
+| THR-07 | Uruchomienie na kilku modelach naraz (Shift+klik: wątek i worktree per model) | fan-out `CreateThread` × N ze wspólnym `group_id` | `bc-core` | P2 |
+| THR-08 | Przeniesienie wątku do innego projektu | komenda `MoveThread` | `bc-core` | P3 |
+| THR-09 | Sekcje sidebaru: Pinned, Active, Working, Settled, Snoozed, Archived | sekcja wyliczana z projekcji. Jedna wirtualizowana lista z nagłówkami | `bc-ui/sidebar` | P1 |
+| THR-10 | Settle (zamknięcie wątku) + reguły auto-settle (np. 7 dni bez ruchu, PR zmergowany) | komenda `Settle`. Reguły w harmonogramie silnika | `bc-engine` | P1 |
+| THR-11 | Snooze z presetami | `snoozed_until` + timer | `bc-engine` | P2 |
+| THR-12 | Kolejność przeciąganiem, toast „cofnij” przez 5 s | GPUI `on_drag`/`on_drop`. `UndoToast` trzyma komendę odwrotną | `bc-ui/sidebar` | P2 |
+| THR-13 | Grupy wątków, grupowanie po projekcie | tabela `thread_groups`. Tryb widoku w ustawieniach | `bc-ui/sidebar` | P2 |
+| THR-14 | Tytuły: placeholder z pierwszego promptu, generowanie tanim modelem, regeneracja | Pierwsza linia promptu lokalnie, opcjonalne `GenerateTitle` według AGT-28. | `bc-engine` | P1 |
+| THR-15 | Paleta Ctrl/Cmd+K: wątki, gałęzie, PR, treść wiadomości, akcje | `CommandPalette` (picker) + `nucleo-matcher` + SQLite FTS5 dla treści | `bc-ui/workspace` | P1 |
+| THR-16 | Znajdź w wątku (Ctrl/Cmd+F) | szukanie w załadowanym oknie + FTS5 dla reszty → przewinięcie do trafienia | `bc-ui/chat` | P1 |
+| THR-17 | Wstecz/naprzód, ponowne otwarcie zamkniętego widoku | `NavigationHistory` w Workspace | `bc-ui/workspace` | P2 |
+| THR-18 | Następny/poprzedni wątek, przypnij, stop, cofnij (`thread.*`) | akcje GPUI + domyślny keymap | `bc-ui/workspace` | P1 |
+| THR-19 | Kopiuj referencję wątku | `bc://thread/<id>` do schowka | `bc-ui/chat` | P3 |
+| THR-20 | Wątek w osobnym oknie (pop-out) | Drugi `Workspace` subskrybuje ten sam wątek. Okna mają niezależny fokus i przewinięcie. | `bc-app` | P2 |
+| THR-21 | Side chat (`/side`, `/btw`, „zapytaj o zaznaczenie”) w prawym panelu | wątek-dziecko przez `fork` (lub handoff kontekstu) jako panel | `bc-ui/chat` | P2 |
+| THR-22 | Panel subagentów i delegowanych zadań wątku | widok projekcji `subagents` | `bc-ui/chat` | P2 |
+| THR-23 | Powiadomienia: koniec tury / potrzebna zgoda (gdy okno nieaktywne), licznik oczekujących | `NotificationService` obsługuje systemowe powiadomienia i skrzynkę w aplikacji. Treść rozmowy domyślnie ukryta. | `bc-platform` | P1 |
+| THR-24 | Powiązane elementy (PR/issue podlinkowane do wątku) | tabela `thread_links` | `bc-core` | P2 |
+| THR-25 | Serwery deweloperskie uruchomione w wątku wraz z portami | śledzenie procesów-dzieci + wykrywanie nasłuchujących portów (`listeners`/`netstat2`) | `bc-platform/process` | P2 |
+| THR-26 | Tagi wątków, wyszukiwanie wątków po stanie | kolumny + FTS5 | `bc-store` | P3 |
+
+### C. Oś czasu – renderowanie odpowiedzi (TML)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| TML-01 | Wirtualizowana oś czasu o zmiennej wysokości. Ograniczone okna historii z lukami. Doładowywanie przy przewijaniu | Lista o zmiennej wysokości, stronicowanie po `(ThreadId, seq)`, osobny licznik rewizji, utrzymanie kotwicy przewinięcia. | `bc-ui/chat` | P0 |
+| TML-02 | Streaming tekstu z koalescencją delt | silnik scala delty co ~16 ms (T3: `ProviderTextDeltaCoalescer`). UI dopisuje do ostatniego bloku | `bc-engine` | P0 |
+| TML-03 | Markdown (nagłówki, listy, tabele, linki, cytaty) | `TextView::markdown` z GPUI Kit z obsługą odnośników, strumienia i działań na blokach kodu. Pomiar kosztu aktualizacji dużej odpowiedzi. | `bc-ui/markdown` | P0 |
+| TML-04 | Bloki kodu z podświetlaniem i przyciskiem „kopiuj” | syntect (już jest w gpui-kit) albo tree-sitter | `bc-ui/markdown` | P0 |
+| TML-05 | Matematyka (KaTeX) i diagramy (mermaid) | Opcjonalny izolowany widok HTML i dostęp do źródła wzoru lub diagramu. | `bc-ui/markdown` | P3 |
+| TML-06 | Zwijane uzasadnienie udostępnione przez agenta | Wyłącznie treści jawnie przekazane do prezentacji. Brak bloku pozostawia oś czasu bez tej sekcji. | `bc-ui/chat` | P0 |
+| TML-07 | Grupy wywołań narzędzi, log aktywności | kolejne narzędziowe `TurnItem` grupowane w `ToolGroup` (licznik, status, czas) | `bc-ui/chat` | P0 |
+| TML-08 | Wykonanie komendy z wyjściem na żywo (poza event logiem) | `CommandOutputHub` przechowuje bufor cykliczny oraz numer fragmentu. Przy luce pobieramy aktualny wycinek. Trwałe podsumowanie ma limit rozmiaru. | `bc-engine` | P0 |
+| TML-09 | Zmiana pliku (file_change) z mini-diffem | `FileChange` wskazuje dokument i odwołanie do zmian. Gdy agent nie przekazał patcha, UI oferuje bieżący diff z Git z opisem źródła. | `bc-ui/chat` | P0 |
+| TML-10 | File search, web search, narzędzia MCP (dynamic_tool) – renderer ogólny | renderer domyślny: nazwa, argumenty (JSON), wynik obcięty z „pokaż więcej” | `bc-ui/chat` | P0 |
+| TML-11 | Tryby wyświetlania aktywności: wszystko / ukryj udane / ukryj wszystko / Zen | ustawienie `chat.activity_display` jako filtr renderowania | `bc-ui/chat` | P1 |
+| TML-12 | Karty zgód, pytań (z załącznikami w odpowiedzi), sekretów | P0 to karty zgód z dostępnymi opcjami, anulowaniem i stanem wygaśnięcia. Pytania i sekrety według AGT-10. | `bc-ui/chat` | P0 |
+| TML-13 | TODO, plan proponowany, powiadomienia systemowe, błędy, compaction, checkpoint, handoff jako elementy osi | renderer per `TurnItemKind` | `bc-ui/chat` | P1 |
+| TML-14 | Zaznaczanie/kopiowanie tekstu odpowiedzi, „cytuj zaznaczenie z komentarzem” | Zweryfikować `TextView::selectable` w długich wirtualizowanych wątkach i na granicach bloków. Zapewnić kopiowanie całego bloku i wiadomości. | `bc-ui/chat` | P1 |
+| TML-15 | Obrazy w odpowiedziach i wynikach narzędzi | `img()` z blob store, miniatury, podgląd po kliknięciu | `bc-ui/chat` | P1 |
+| TML-16 | Linki do plików w treści (otwórz w edytorze/panelu plików) | rozpoznawanie `ścieżka:linia` → akcja `OpenFile` | `bc-ui/markdown` | P1 |
+| TML-17 | Separator nowej sesji (`/clear`), znacznik compaction | `TurnItem::SystemNotice` | `bc-ui/chat` | P1 |
+| TML-18 | Ogłoszenia dla czytników ekranu | Testy czytników ekranu i komunikaty po zakończeniu odpowiedzi, bez odczytywania każdej delty. | `bc-ui` | P3 |
+| TML-19 | Zapamiętana pozycja przewinięcia i rozwinięcia per wątek | `ui_state` w SQLite | `bc-ui/chat` | P2 |
+| TML-20 | Czas, czas trwania tury, koszt/tokeny tury | metadane `Run` w projekcji | `bc-ui/chat` | P1 |
+
+### D. Edytor wiadomości (CMP)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| CMP-01 | Wielowierszowa wiadomość, Enter wysyła, Shift+Enter wstawia wiersz, limit 120 tys. Znaków | Na początek `Editor` z GPUI Kit i pasek załączników. Własny edytor dopiero przy CMP-02. | `bc-ui/composer` | P0 |
+| CMP-02 | Rich-text z żywym markdownem (listy, bloki kodu) i chipami inline | własny element na `EntityInputHandler` + `ropey`. Chipy jako atomowe zakresy renderowane inline – **duży koszt** | `bc-ui/composer` | P2 |
+| CMP-03 | Wklejenie > 32 KiB staje się załącznikiem-plikiem | obsługa paste | `bc-ui/composer` | P1 |
+| CMP-04 | Wklejanie i przeciąganie obrazów, plików i folderów, do 100 załączników z limitami rozmiaru | Załączniki z kontrolą rozmiaru i możliwości sesji. Przed wysłaniem pokazujemy co zostanie udostępnione. Folder oznacza wybór zakresu, bez automatycznego wysyłania całego drzewa. | `bc-ui/composer` | P0 |
+| CMP-05 | Zmniejszanie dużych obrazów, konwersja HEIC | crate `image`. HEIC przez `libheif-rs` | `bc-platform/media` | P2 |
+| CMP-06 | Pasek composera: model, effort, tryb, uprawnienia, gałąź/worktree. Skróty `composer.*` | W P0 wybór agenta i opcji zwróconych przez sesję oraz bieżąca gałąź. Kontrolki worktree razem z GIT-02. | `bc-ui/composer` | P0 |
+| CMP-07 | Kolejka wiadomości: widok, edycja, usuwanie, „steer” zakolejkowanej | Lokalna trwała kolejka FIFO per wątek. Warunkowa obsługa sterowania trwającą turą według AGT-13. | `bc-ui/composer` | P0 |
+| CMP-08 | Szkic per wątek przetrwa restart | tabela `drafts`, zapis z debounce | `bc-ui/composer` | P1 |
+| CMP-09 | Historia promptów strzałką w górę | zapytanie o ostatnie wiadomości użytkownika | `bc-ui/composer` | P1 |
+| CMP-10 | Stash promptów (Ctrl/Cmd+S, do 100) | tabela `prompt_stash` + picker | `bc-ui/composer` | P2 |
+| CMP-11 | Komendy `/`: aplikacji (`/clear`, `/side`, `/goal`), natywne providera, własne użytkownika | `SlashCommandRegistry` i aktualizacje `available_commands_update`, rozstrzyganie konfliktu nazw. | `bc-ui/composer` | P1 |
+| CMP-12 | Skille `$` (lista, wyłączanie) | odkrywanie `SKILL.md` + lista od providera. `disabled_skills` | `bc-ui/composer` | P2 |
+| CMP-13 | Chip `@plik` (kontekst pliku) | `ContextChip::File` → serializacja do promptu (ścieżka/treść) | `bc-ui/composer` | P1 |
+| CMP-14 | Pozostałe chipy: `@wątek`, `@projekt`, `@model`, `#PR`, fragment terminala, komentarz z review | kolejne warianty `ContextChip` | `bc-ui/composer` | P2 |
+| CMP-15 | „Edit from here”: cofnięcie do wiadomości, opcjonalnie z przywróceniem plików | Sprawdzenie możliwości wycofania po stronie agenta przed zmianą plików. Alternatywa to jawne utworzenie nowego wątku z wybranym kontekstem (§6.8). | `bc-engine` | P1 |
+| CMP-16 | Cytowanie zaznaczenia z odpowiedzi z komentarzem | `ContextChip::Quote` (zależy od TML-14) | `bc-ui/composer` | P2 |
+| CMP-17 | Sugerowany następny prompt (Tab akceptuje) | ghost text z AGT-21 | `bc-ui/composer` | P2 |
+| CMP-18 | `/goal` – cel wątku | pole w projekcji + banner | `bc-core` | P3 |
+| CMP-19 | Dyktowanie w composerze | patrz VOI-01 | `bc-platform/speech` | P3 |
+| CMP-20 | Podgląd załączników (kod, md, html, csv, audio, zip, pdf, office, pliki z hasłem) | wspólny `FilePreview` z panelu plików (PNL-06/07) | `bc-ui/files` | P2 |
+| CMP-21 | RTL, sprawdzanie pisowni | Oddzielić układ tekstu od opcjonalnej usługi korekty zależnej od systemu. | `bc-ui/composer` | P3 |
+| CMP-22 | Placeholdery, podpowiedzi skrótów, licznik znaków | Licznik na podstawie aktualnego szkicu. Skróty pobierane z aktywnej mapy klawiszy. | `bc-ui/composer` | P1 |
+
+### E. Git, worktree, checkpointy, diff (GIT)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| GIT-01 | Status git w drzewie i nagłówku (gałąź, liczba zmian) | Status z CLI w tle. Obserwacja katalogu roboczego i ścieżek rozwiązanych przez `git rev-parse`. Pełne odświeżenie po przepełnieniu kolejki obserwatora lub powrocie do okna. | `bc-platform/git` | P0 |
+| GIT-02 | Worktree per wątek (lokalizacja, nazwa gałęzi z textgen, submoduły, sparse checkout) | `git worktree add -b <branch> <path>`. Ustawienia `worktree.*` | `bc-platform/git` | P1 |
+| GIT-03 | Skrypty projektu (`t3.json`: `runOnWorktreeCreate`, `runOnSettle`, `stopOnSettle`, `previewUrl`, `worktreeLayout`) | `.better-code.json` i opcjonalny import z `t3.json`. Uruchomienie skryptu dopiero po obejrzeniu i zatwierdzeniu konkretnej wersji. | `bc-engine` | P2 |
+| GIT-04 | Sprzątanie worktree (reguły, po settle/archiwizacji, z potwierdzeniem) | efekt `CleanupWorktree` | `bc-engine` | P2 |
+| GIT-05 | Checkpointy jako ukryte refy (snapshot przed/po turze, bez ruszania indeksu użytkownika) | Osobny `GIT_INDEX_FILE` zainicjalizowany z drzewa bazowego, jawna lista ścieżek i `refs/better-code/checkpoints/…`. Ochrona plików użytkownika według §6.8. | `bc-platform/git` | P1 |
+| GIT-06 | Zmiany zarejestrowane w czasie tury | Porównanie dwóch punktów kontrolnych z informacją o równoległych zmianach. Sam Git nie ustala autorstwa. | `bc-platform/git` | P1 |
+| GIT-07 | Panel diff ze źródłami: tura / niezatwierdzone / zmiany gałęzi (vs merge-base) / commit | `enum DiffSource` → patch → gpui-kit `Diff` (w PoC jest już diff projektu) | `bc-ui/code` | P1 |
+| GIT-08 | Ustawienia diffu: split/unified, paleta dla daltonistów, ignoruj białe znaki, domyślnie zwinięte | `DiffSettings`, `DiffMode`, `git diff -w` | `bc-ui/code` | P2 |
+| GIT-09 | Szukanie w diffie, wybór repozytorium | wyszukiwarka w widoku. Picker repo | `bc-ui/code` | P2 |
+| GIT-10 | Komentarze review inline w diffie → chipy w composerze | anotacje linii → `ContextChip::ReviewComment` | `bc-ui/code` | P2 |
+| GIT-11 | Edytor plików przestrzeni roboczej | Przenieść widok PoC. Otwarcie, zmiana, zapis, konflikt i zamknięcie przez wspólną usługę dokumentów (§6.8). | `bc-ui/code` | P0 |
+| GIT-12 | Commit / push / „jednym klikiem” commit+push+PR z wygenerowaną wiadomością | Jawny wybór plików i zmian w indeksie, podgląd komunikatu, `git commit` i osobne potwierdzenie publikacji. PR po SCM-02. | `bc-platform/git` | P1 |
+| GIT-13 | Widok commitów | `git log` stronicowany + diff commita | `bc-ui/code` | P2 |
+| GIT-14 | Przełączanie i tworzenie gałęzi z composera | `git switch` / `git switch -c` + picker | `bc-platform/git` | P1 |
+| GIT-15 | Projekty wielorepo: wykrywanie, foldery zewnętrzne, diff i akcje per repo, worktree per repo | model `Project { repos }` od M0. UI później | `bc-core` | P3 |
+| GIT-16 | Auto-pull | timer + `git pull --ff-only` | `bc-platform/git` | P3 |
+| GIT-17 | Obsługa hooków przy push (pytanie użytkownika) | dialog przed push | `bc-platform/git` | P3 |
+| GIT-18 | Bezpieczne przywracanie checkpointu (ostrzeżenie o niezapisanych zmianach, zakres per wątek) | Wstępna kontrola stanu dysku, indeksu, buforów i sesji agenta. Podgląd, kopia sprzed przywrócenia oraz plan naprawy częściowej operacji. | `bc-platform/git` | P1 |
+
+### F. Hosting kodu: PR, CI, issues (SCM)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| SCM-01 | Adaptery hostów (GitHub, GitLab, Forgejo, Bitbucket, Azure…) przez CLI lub token | `SourceControlHost`. Na początek GitHub przez `gh` użytkownika. | `bc-platform/scm` | P2 |
+| SCM-02 | Tworzenie PR (tytuł i opis z textgen) | `gh pr create` | `bc-platform/scm` | P2 |
+| SCM-03 | Widok PR: review, merge, zapisane widoki, „oznacz plik jako przejrzany”, przewodniki review | `gh pr view --json …` + panel diff | `bc-platform/scm` | P3 |
+| SCM-04 | Obserwowanie PR (polling co 2 min, budzi agenta) | harmonogram + `gh pr checks` | `bc-platform/scm` | P3 |
+| SCM-05 | Logi CI, ponowne uruchomienie | `gh run view --log-failed`, `gh run rerun` | `bc-platform/scm` | P3 |
+| SCM-06 | Zależne od siebie pull requesty | Relacja nadrzędnego PR, kolejność zmian oraz widok zależności po wdrożeniu SCM-03. | `bc-platform/scm` | P3 |
+| SCM-07 | Issue trackery (GitHub, Linear, Jira) | `trait IssueTracker` + `reqwest` | `bc-platform/scm` | P3 |
+| SCM-08 | Publikacja projektu (utworzenie repo zdalnego) | `gh repo create` | `bc-platform/scm` | P3 |
+
+### G. Panele: terminal, pliki, przeglądarka (PNL)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| PNL-01 | Prawy panel z zakładkami (Browser, Terminal, Files, Diff, PR, Linked, Device, Side chat) | Rejestr fabryk paneli i stabilne identyfikatory. W M1 układ z panelem plików. Kolejne panele dodajemy wraz z ich modułami. | `bc-ui/workspace` | P0 |
+| PNL-02 | Terminal PTY, scrollback 5000 linii / 8 MiB, własna powłoka | `portable-pty` z ConPTY na Windows i PTY na Unix. Model siatki oddzielony od renderowania GPUI. Terminal interaktywny jest niezależny od procesów ACP. | `bc-platform/pty` | P1 |
+| PNL-03 | Wiele terminali, split poziomy/pionowy, następny/poprzedni | drzewo splitów w `TerminalPane` | `bc-ui/terminal` | P2 |
+| PNL-04 | Linki w terminalu (ścieżki, URL), fragment terminala jako chip | regex po liniach siatki | `bc-ui/terminal` | P2 |
+| PNL-05 | Panel plików (drzewo, ikony, status git) | **jest w PoC** (`project_panel`) | `bc-ui/code` | P0 |
+| PNL-06 | Podgląd: obrazy, markdown, CSV, HTML | Obrazy i tekst w GPUI. HTML przez opcjonalny `PreviewHost` z bezpiecznym widokiem źródła. | `bc-ui/files` | P1 |
+| PNL-07 | Podgląd: PDF, Office, EPUB, notebook, fonty, audio, ZIP, mermaid | `pdfium-render`, `zip`, `rodio`… | `bc-ui/files` | P3 |
+| PNL-08 | Wbudowana przeglądarka (URL, odśwież, zoom, viewporty, szukaj) | Oddzielny profil przeglądarki w `PreviewHost`, bez uprawnień wyników agentów. Otwieranie adresu w systemowej przeglądarce na życzenie. | `bc-ui/browser` | P2 |
+| PNL-09 | Element picker, adnotacje jako chipy, nagrywanie | Osobna sesja narzędziowa. Każda strona i operacja wymaga ustalonego zakresu dostępu. | `bc-ui/browser` | P3 |
+| PNL-10 | Narzędzia agenta `preview_*` (open, act, snapshot, wait_for, evaluate, recording, „przejmij kontrolę”) | Opcjonalny izolowany proces automatyzacji przeglądarki. CDP pozostaje implementacją specyficzną dla Chromium. | `bc-ui/browser` | P3 |
+| PNL-11 | Mini-player podglądu (PiP) | osobne małe okno GPUI z webview | `bc-ui/browser` | P3 |
+| PNL-12 | Urządzenia (symulator iOS, emulator Android, `device_*`) | Oddzielne integracje dla Androida i symulatora iOS. Ten ostatni wymaga hosta z macOS. | `bc-platform/devices` | P3 |
+| PNL-13 | SnapShot: zrzut okna + tekst dostępności do szkicu | `CaptureService` uwzględnia uprawnienia systemowe i portal na Waylandzie. Użytkownik widzi podgląd przed udostępnieniem. | `bc-platform/media` | P3 |
+| PNL-14 | Ulubione pliki, „otwórz w zewnętrznym edytorze” | lista w ustawieniach. `code -g ścieżka:linia` | `bc-ui/code` | P2 |
+
+### H. Narzędzia dla agentów i HTML (TOOL)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| TOOL-01 | Serwer MCP aplikacji z zakresem sesji | Most stdio do lokalnego IPC lub Streamable HTTP na interfejsie zwrotnym po negocjacji. Krótkotrwałe uwierzytelnienie poza argumentami procesu (§6.5). | `bc-mcp` | P1 |
+| TOOL-02 | Jeden serwis, cienkie transporty (MCP, UI, CLI, harmonogram wołają to samo) | `trait Tool` + `ToolRegistry`. MCP tylko tłumaczy | `bc-engine/tools` | P1 |
+| TOOL-03 | `html_render`: inline HTML w odpowiedzi (sandbox, motyw, rozwinięcie) | Wynik `html_render` jako załącznik i opcjonalny widok interaktywny zgodnie z §6.6. Biblioteka PoC wymaga osobnego sprawdzenia dla każdego systemu. | `bc-ui/preview` | P1 |
+| TOOL-04 | `html_preview`: agent sprawdza HTML przed renderem (PNG, wysokość, konsola) | Zrzut przez możliwości danego backendu lub odrębny proces renderujący. Brak obsługi zgłaszamy agentowi. | `bc-ui/preview` | P2 |
+| TOOL-05 | `request_secret`: prywatna karta na sekret, zwraca referencję lub plik | Kanał jednorazowy ograniczony do sesji i jednego odbiorcy. UI pokazuje odbiorcę, historia zawiera wyłącznie status. | `bc-engine/tools` | P2 |
+| TOOL-06 | `delegate_task`, `task_status`, `task_cancel`, `orchestrator_capabilities` (subagenci na innym modelu/worktree) | wątek-dziecko z `parent_thread`. Wynik wraca do rodzica jako wiadomość | `bc-engine` | P2 |
+| TOOL-07 | `t3_thread_*` (launch, send, wait, read, list, search, update, interrupt, organize), `create_threads` | komendy silnika wystawione jako narzędzia | `bc-engine/tools` | P3 |
+| TOOL-08 | `t3_worktree_*` (list, status, handoff) | bc-platform/git + narzędzia | `bc-engine/tools` | P3 |
+| TOOL-09 | `t3_project_*`, `t3_theme_*`, `t3_mcp_server_*` (agent konfiguruje aplikację) | narzędzia nad ustawieniami | `bc-engine/tools` | P3 |
+| TOOL-10 | `schedule_task` i pokrewne | nad harmonogramem (AUT-01) | `bc-engine/tools` | P3 |
+| TOOL-11 | `t3_attachment_*`, `t3_thread_send_attachments` | nad blob store | `bc-engine/tools` | P3 |
+| TOOL-12 | `t3_background_wait`, `t3_queue`, `t3_pending_request`, `t3_submit_output` | sterowanie pracą w tle | `bc-engine/tools` | P3 |
+| TOOL-13 | MCP Apps (standard ext-apps): interaktywne UI pod wywołaniem narzędzia | zasób `ui://` w sandboxowanym webview + most postMessage ↔ MCP | `bc-ui/preview` | P3 |
+| TOOL-14 | Prezentacja narzędzi MCP (ikony, krótkie nazwy, budżety rozmiaru odpowiedzi) | `ToolPresentation` w rejestrze. Limity rozmiaru wyniku | `bc-engine/tools` | P2 |
+| TOOL-15 | Rejestr rendererów wyników narzędzi w UI | Rejestr oparty na zaufanym źródle, identyfikatorze narzędzia i wersji wyniku. Nieznane wyniki traktowane jako tekst. | `bc-ui/chat` | P1 |
+
+### I. Serwery MCP i skille (MCP)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| MCP-01 | `mcpServers` (stdio/HTTP), `${ENV}` w wartościach, nadpisania per projekt | Serwery w ustawieniach użytkownika. Import z projektu po potwierdzeniu. Jawny wybór udostępnianych zmiennych i odwołań do sekretów. | `bc-mcp` | P1 |
+| MCP-02 | Przekazanie serwerów MCP agentom | Zatwierdzona lista `mcpServers` przy tworzeniu i ładowaniu sesji. HTTP/SSE wyłącznie po negocjacji. Test połączenia dla każdego profilu, również przez stdio. | `bc-agent/acp` | P1 |
+| MCP-03 | OAuth do serwerów MCP (logowanie przez providera) | opcjonalne `mcp_sign_in()`. URL w przeglądarce | `bc-engine/agents` | P2 |
+| MCP-04 | Bramka MCP i toolSearch przy wielu serwerach | Wyszukiwanie i udostępnianie ograniczonej listy narzędzi z kontrolą zakresu. | `bc-mcp` | P3 |
+| MCP-05 | Import serwerów „znalezionych u agentów” (`~/.claude.json`, `~/.codex/config.toml`) | `serde_json` / `toml` | `bc-mcp` | P2 |
+| MCP-06 | Skille: lista, wyłączanie, per projekt | patrz CMP-12 | `bc-mcp` | P2 |
+| MCP-07 | Status serwerów MCP (połączony/błąd) | zdarzenia adaptera | `bc-ui/chat` | P2 |
+
+### J. Ustawienia, skróty, wygląd (SET)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| SET-01 | Warstwy ustawień globalnych oraz projektu | `SettingsStore` z listą dozwolonych pól i stałym priorytetem (§6.7). | `bc-engine/settings` | P0 |
+| SET-02 | Typowane sekcje + schemat JSON (autouzupełnianie w edytorze) | `serde` i `schemars`. Ścisły JSON dla ustawień i motywów, pole wersji oraz migracje. | `bc-engine/settings` | P0 |
+| SET-03 | Przeładowanie na żywo po edycji pliku | Obserwator katalogu z opóźnieniem scalającym zmiany. Przeładowanie atomowe także po podmianie pliku przez edytor. | `bc-engine/settings` | P0 |
+| SET-04 | UI ustawień (general, chat, providers, diffs, worktrees, appearance, keybindings, voice, storage, secrets…) | strony `SettingsPage` rejestrowane przez moduły | `bc-ui/settings` | P2 |
+| SET-05 | `keybindings.json` z kontekstami `when` | Akcje i konteksty GPUI. Jeden plik użytkownika `keybindings.json` z walidacją i domyślną mapą dla danego systemu. | `bc-ui/workspace` | P1 |
+| SET-06 | Edytor skrótów w UI | tabela akcji + nagrywanie skrótu | `bc-ui/settings` | P3 |
+| SET-07 | Fokus obszarów F6 / Shift+F6 | lista `FocusHandle` obszarów w Workspace | `bc-ui/workspace` | P1 |
+| SET-08 | Motyw jasny/ciemny/systemowy (osobny wybór motywu dla trybu jasnego i ciemnego), cykl motywów | GPUI Kit i ustawienia `theme.light`, `theme.dark` i `theme.mode`. Aktualizacja po zmianie wyglądu systemu. | `bc-ui/theme` | P0 |
+| SET-09 | Import motywu VS Code (Open VSX) | mapowanie `colors` + `tokenColors` z VS Code → nasze tokeny + `highlight` | `bc-theme` | P2 |
+| SET-10 | Obraz tła, przezroczystość / Mica okna, animacje paneli | `WindowBackgroundAppearance`, `appearance.*` | `bc-theme` | P3 |
+| SET-11 | Custom CSS | nie dotyczy GPUI → zastępuje to plik motywu + nadpisania tokenów | — | N/D |
+| SET-12 | Funkcje beta / Labs (flagi) | `labs.*` w ustawieniach | `bc-engine/settings` | P2 |
+| SET-13 | Język interfejsu (i18n) | `fluent` / `rust-i18n`. Na start jeden język | `bc-ui` | P3 |
+| SET-14 | Częściowe motywy JSON z `extends` i odświeżaniem na żywo | Katalog `config/themes` z §6.8. Nasz loader rozwiązuje dziedziczenie przed przekazaniem palety do GPUI Kit. | `bc-theme` | P0 |
+| SET-15 | **Tokeny aplikacji** (`app.*`: czat, sidebar, git, diff, terminal ANSI, karty zgód) + zakaz kolorów na sztywno w komponentach | Typowane tokeny wspólne i aplikacyjne, adapter do GPUI oraz kontrola brakujących wartości. Lint literałów jako pomoc w przeglądach. | `bc-theme` | P0 |
+| SET-16 | **Nadpisania tokenów w ustawieniach** (`theme_overrides`) bez tworzenia całego motywu | `theme_overrides` używa tych samych nazw tokenów i tej samej walidacji co plik motywu (§6.12). | `bc-theme` | P0 |
+| SET-17 | Schemat motywu, autouzupełnianie i informacja o błędach | Schemat formatu aplikacji, walidacja przed publikacją, ścieżka błędnego pola i zachowanie ostatniej prawidłowej palety. | `bc-theme` | P0 |
+| SET-18 | Generator palety z 2–3 kolorów (tło, tekst, akcent) z kontrolą kontrastu | wyliczenie pełnej palety w OKLCH (`palette`), sprawdzenie kontrastu WCAG | `bc-theme` | P1 |
+| SET-19 | Wybór motywu z podglądem na żywo (paleta komend: strzałki = podgląd, Enter = zapis, Esc = powrót) | Wybór z podglądem także bez edycji JSON, Enter zapisuje, Esc przywraca poprzedni wybór. | `bc-ui/settings` | P0 |
+| SET-20 | Edytor motywu w aplikacji: tokeny w grupach, color picker, podgląd na żywo, duplikuj / zapisz / eksportuj | `ColorPicker` i komponenty ustawień GPUI Kit. Zapis do pliku JSON | `bc-ui/settings` | P1 |
+| SET-21 | Czcionki UI i mono, rozmiar, wysokość linii, gęstość, zaokrąglenia | Mapowanie czcionek do `font.family`, `mono_font.family` i `font.size` w GPUI Kit. Gęstość i interlinia we własnych tokenach. | `bc-theme` | P1 |
+| SET-22 | Akcent / motyw per projekt (T3: motywy środowisk, kolory ikon projektów) | Akcent projektu w kontekście okna. Pełny motyw per okno dopiero po potwierdzeniu izolacji kontrolek. | `bc-ui/theme` | P2 |
+
+### K. Zużycie i koszty (USG)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| USG-01 | Tokeny i koszt czytane z lokalnej historii agentów | przyrostowe parsowanie JSONL (`~/.claude/projects`, `~/.codex/sessions`) od zapamiętanego offsetu → agregaty w SQLite | `bc-engine/usage` | P2 |
+| USG-02 | Cennik + własne ceny | wbudowany JSON + nadpisania | `bc-engine/usage` | P2 |
+| USG-03 | Limity subskrypcji, źródła quota (CLIProxyAPI, HTTP) | zdarzenia adaptera + opcjonalne źródła HTTP | `bc-engine/usage` | P3 |
+| USG-04 | Widok usage: dzień/tydzień/miesiąc/kwartał, tokeny/koszt/limity, wykresy | prosty wykres słupkowy jako `canvas` GPUI | `bc-ui/usage` | P2 |
+
+### L. Głos (VOI)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| VOI-01 | Dyktowanie: lokalne modele (whisper), chmura STT, słownik, czyszczenie tekstu, priorytet mikrofonów | `cpal` + `whisper-rs` / API STT. Czyszczenie przez bc-agent/textgen | `bc-platform/speech` | P3 |
+| VOI-02 | Czytanie na głos: głosy systemowe, chmura, lokalne (Kokoro), podświetlanie słów | crate `tts` (SAPI/OneCore). Lokalnie `ort` | `bc-platform/speech` | P3 |
+| VOI-03 | Pobieranie i zarządzanie lokalnymi modelami mowy | menedżer pobrań z sumami kontrolnymi | `bc-platform/speech` | P3 |
+
+### M. Automatyzacje (AUT)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| AUT-01 | Zadania zaplanowane (cron / jednorazowe): nowy wątek albo wiadomość | crate `cron` + timery tokio. Tabela `scheduled_tasks`. Nadrabianie po uśpieniu | `bc-engine/scheduler` | P3 |
+| AUT-02 | Webhooki (HMAC, filtry, deduplikacja/koalescencja) | wymaga publicznego endpointu – lokalnie tylko localhost | `bc-engine/scheduler` | P3 |
+| AUT-03 | Workflowy (Labs): trwałe skrypty wielokrokowe | Kroki z jawnej listy dozwolonych operacji i zapis ich wyników. Ograniczenia wznowienia z §6.3. | `bc-engine/scheduler` | P3 |
+| AUT-04 | Prompt links: głęboki link wypełniający szkic | protokół `bc://new?prompt=…` + pojedyncza instancja (DSK-02) | `bc-app` | P2 |
+
+### N. Sekrety (SEC)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| SEC-01 | Sekrety w magazynie systemowym (klucze API textgen, SCM, STT) | `SecretStore` używa systemowego magazynu lub ogranicza ważność do sesji. Podstawowa ochrona poświadczeń agentów obowiązuje od M0. | `bc-platform/secrets` | P1 |
+| SEC-02 | Referencje 1Password (`op://…`) | `op read` | `bc-platform/secrets` | P3 |
+| SEC-03 | Strona sekretów w ustawieniach | lista / usuwanie / test | `bc-ui/settings` | P2 |
+
+### O. Powłoka desktop (DSK)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| DSK-01 | Przywracanie okna i układu paneli po restarcie | `WindowBounds` + `workspace_state` w SQLite | `bc-app` | P1 |
+| DSK-02 | Pojedyncza instancja + aktywacja istniejącego okna | Blokada katalogu danych od M0. Aktywacja przez lokalny kanał IPC z weryfikacją użytkownika i ograniczonym zestawem komend. | `bc-app` | P2 |
+| DSK-03 | Automatyczne aktualizacje (kanały, release notes) | Podpisane wydania dla platform z §6.13. Aktualizacje według sposobu instalacji, np. przez menedżer pakietów. | `bc-app` | P2 |
+| DSK-04 | Shim CLI (`bc .` otwiera projekt) | Polecenie `better-code .` z jawną ścieżką. Zachowujemy istniejące systemowe polecenie `bc`. | `bc-app` | P2 |
+| DSK-05 | Wykrywanie agentów po starcie z ikony | Ścieżka ustawiona przez użytkownika, katalog instalatora i bezpieczna lista lokalizacji. Import środowiska powłoki po wyborze użytkownika (§6.13). | `bc-platform/process` | P0 |
+| DSK-06 | Menu aplikacji, menu kontekstowe | Natywne menu, gdy jest obsługiwane, i menu kontekstowe GPUI Kit. Źródłem operacji jest wspólny rejestr akcji. | `bc-ui` | P1 |
+| DSK-07 | WSL (ścieżki, agenci w WSL) | Osobny profil uruchomienia z jawnym tłumaczeniem ścieżek i osobnym testem zgodności. | `bc-platform/process` | P3 |
+| DSK-08 | Uprawnienia systemowe (mikrofon, ekran na macOS) | Systemowe pytanie o uprawnienia dopiero przy użyciu danej funkcji. Odmowa wyłącza tę funkcję. | `bc-platform` | P3 |
+| DSK-09 | Ekran powitalny/onboarding (instalacja i logowanie agentów, import) | Pełny ekran powitalny i import. Podstawowa instalacja i logowanie dostępne już w M1 przez AGT-22 i AGT-31. | `bc-app` | P2 |
+| DSK-10 | Zamykanie sesji i sprzątanie procesów | `ProcessSupervisor` zarządza procesami dla każdej sesji, dialogiem zamknięcia i procedurą po awarii (§6.13). | `bc-platform/process` | P0 |
+
+### P. Diagnostyka i utrzymanie (DIA)
+
+| ID | Funkcja | Projekt w Rust | Moduł | P |
+|---|---|---|---|---|
+| DIA-01 | Logi aplikacji z asynchronicznym zapisem | `tracing` z filtrowaniem danych wrażliwych przed zapisem, rotacją i ograniczonym buforem. | `bc-app` | P0 |
+| DIA-02 | Strona diagnostyki (wersje, ścieżki, stan providerów, eksport logów) | strona ustawień | `bc-ui/settings` | P2 |
+| DIA-03 | Storage: rozmiary i czyszczenie (blob store, stare zdarzenia, worktree) | zadanie `StorageCleanup` | `bc-store` | P2 |
+| DIA-04 | Migracje trwałego stanu i odtwarzanie indeksów pochodnych | Migracje wersjonowane, kopia i test aktualizacji na dysku. FTS oraz indeksy odbudowujemy z tabel, których nie usuwamy wraz z dziennikiem. | `bc-store` | P0 |
+| DIA-05 | Telemetria / OTEL | Lokalne liczniki. Opcjonalny eksport tylko po wyborze użytkownika. | `bc-app` | P3 |
+| DIA-06 | Pomiar wydajności (czas klatki, wolne zadania) | licznik klatek + ostrzeżenie `tracing` przy klatce > 16 ms | `bc-app` | P1 |
+
+---
+
+## 5. Wykluczone (zdalne / wieloklienckie)
+
+| ID | Funkcja T3 | Powód wykluczenia |
+|---|---|---|
+| EXC-01 | Zdalny dostęp do serwera (klient łączy się przez WS z innej maszyny) | zdalne |
+| EXC-02 | T3 Connect / cloud | zdalne |
+| EXC-03 | Linked environments (`t3_environment_link(s)`, `t3_environment_*`) | zdalne |
+| EXC-04 | Handoff wątku na inną maszynę (`t3_thread_handoff`) | zdalne |
+| EXC-05 | Hosty SSH, Tailscale | zdalne |
+| EXC-06 | Parowanie urządzeń / hosted pairing, kody parowania | wieloklienckie |
+| EXC-07 | Guest share (linki dla gości) | wieloklienckie |
+| EXC-08 | Aplikacja mobilna | wieloklienckie |
+| EXC-09 | Synchronizacja stanu między wieloma klientami | wieloklienckie |
+| EXC-10 | Autoryzacja serwera (dostęp, tokeny, Clerk) | zdalne |
+| EXC-11 | Obsługa rozjazdu wersji klient–serwer (version skew) | w jednym procesie nie istnieje |
+| EXC-12 | Custom frontend / wybór frontendu w desktopie | wynika z architektury web |
+| EXC-13 | Zdalne aktualizacje serwera | zdalne |
+| EXC-14 | Telemetria do T3 | nie nasza |
+| EXC-15 | Wejście „outside agents” przez CLI `t3 thread` do zdalnego serwera | zdalne (lokalnie zastępuje to DSK-04 + TOOL-07) |
+| EXC-16 | Środowiska per maszyna (environment themes, environment preferences) | zdalne |
+
+---
+
+<a id="architektura"></a>
+
+## 6. Architektura docelowa w Rust
+
+### 6.1 Od kliknięcia do wyniku
+
+```text
+Główny wątek GPUI                      Usługi lokalne
+┌────────────────────┐                ┌─────────────────────────────┐
+│ Workspace okna     │  polecenie     │ bc-engine                   │
+│ czat, pliki, diff  ├─────────────►  │ kolejka i reguły bc-core   │
+│ wybór motywu       │  odczyt/zmiana │ porty do zapisu i operacji │
+│ stan widoku        │ ◄─────────────┤ subskrypcje według wątku    │
+└────────────────────┘                └───────┬────────┬────────┬──┘
+                                             │        │        │
+                                       bc-store  bc-agent  bc-platform
+                                          SQLite    ACP     pliki, Git,
+                                          pliki     stdio   procesy, OS
+                                                     │
+                                      Claude Code / Codex / Kilo Code
+```
+
+Schemat pokazuje przepływ wywołań. Kierunek zależności w Cargo określa §6.2. `bc-app` składa implementacje i zarządza ich czasem życia.
+
+1. Widok wysyła `SendMessage { command_id, thread_id, expected_revision, body, attachments }`. Nowa próba tej samej komendy zachowuje identyfikator. Świadome ponowne wysłanie tworzy nowy.
+2. Silnik sprawdza uprawnienia, rewizję i aktywną turę. `bc-core` wyznacza zmianę stanu i operacje do wykonania. Czas oraz identyfikatory pochodzą z zewnątrz.
+3. Pojedynczy moduł zapisujący w SQLite zatwierdza zmianę, wynik komendy i zadania (§6.3). Dopiero wtedy widok otrzymuje potwierdzenie przyjęcia. Utrata połączenia nie usuwa szkicu przed potwierdzeniem.
+4. Wykonawca pobiera zadanie po zatwierdzeniu transakcji i otwiera lub wykorzystuje istniejącą sesję. Aktualizacje przychodzą z identyfikatorem wątku, tury i generacji procesu. Stare wyniki nie mogą trafić do nowej tury.
+5. Fragmenty tekstu trafiają partiami do UI i okresowo do bazy. Przed zapisem końca tury silnik opróżnia bufor tekstu. Stan terminalny jest trwały. Dalsze obliczanie diffu ma własny status.
+
+**Trzy rodzaje komunikacji.** `dispatch` zwraca jedno potwierdzenie komendy, `query` daje stronę danych, `subscribe` dostarcza zmiany. UI nie dostaje połączenia SQLite, obiektu agenta ani dowolnego dostępu do systemu. W drugą stronę nie przekazujemy `Entity`, `Window` i referencji do widoków.
+
+**Spójność przy otwieraniu wątku.** Najpierw subskrypcja i buforowanie, następnie spójny odczyt strony z rewizją `r`. Pomijamy wiadomości już zawarte w odczycie. Zmiana zawiera `from_revision` i `to_revision`. Luka lub przepełnienie kolejki oznacza odświeżenie strony i stanów oczekujących zgód. Pozycja wpisu `seq` jest stała, jego treść może zmienić rewizję. Zamknięcie widoku zwalnia subskrypcję, bez kończenia aktywnej tury.
+
+### 6.2 Workspace Cargo i granice zmian
+
+**Zaczynamy od jednej biblioteki `bc-core`.** Następne pakiety powstają z pierwszym rzeczywistym użyciem. W obrębie pakietu używamy modułów `pub(crate)` i małego publicznego API. Osobny pakiet ma uzasadnienie, gdy izoluje zależność systemową, oddziela testy, umożliwia użycie w drugim miejscu lub skraca zmierzony czas budowania.
+
+| Pakiet | Co do niego należy | Dozwolone bezpośrednie zależności wewnątrz workspace |
+|---|---|---|
+| `bc-core` | Typowane ID, cykl tury, reguły wątków, decyzje i błędy domenowe | brak |
+| `bc-engine` | `EngineHandle`, komendy i odczyty, porty, procesy robocze Tokio, kolejki, polityka uprawnień, ustawienia | `bc-core` |
+| `bc-store` | Implementacja portu zapisu, migracje SQLite, indeksy i duże załączniki | `bc-engine`, `bc-core` |
+| `bc-platform` | Implementacje dostępu do plików, ścieżek, Git CLI, procesów, PTY i magazynu sekretów | `bc-engine`, `bc-core` |
+| `bc-agent` | Adapter ACP, instalator, profile i testy kontraktu. Proces uruchamia przez wstrzyknięty port | `bc-engine`, `bc-core` |
+| `bc-theme` | Wersjonowany format, walidacja, dziedziczenie i wyliczenie palety. Bez GPUI i bez dostępu do dysku | brak |
+| `bc-ui` | GPUI Kit, adapter motywu, układ, panele, rejestry widoków, stan okna | `bc-engine`, `bc-core`, `bc-theme` |
+| `bc-app` | Plik wykonywalny, start i zamykanie, składanie usług, okna, integracje systemowe wymagające głównego wątku | powyższe i włączone adaptery |
+| `bc-mcp` od M4 | Transport serwera MCP, uwierzytelnianie, wywołania przez ograniczony uchwyt silnika | `bc-engine`, `bc-core` |
+
+Port to mały interfejs operacji potrzebnych wywołującemu. Na przykład `bc-engine` definiuje `StateStore::commit(batch)` i `AgentDriver::open(request)`. `bc-store` i `bc-agent` implementują je, a `bc-app` przekazuje je konstruktorowi silnika. Silnik nigdy nie importuje własnych adapterów. Typy SDK ACP, SQLite i GPUI kończą się w modułach integracji. Nie dokładamy interfejsu do każdej funkcji.
+
+Przy rozroście `bc-ui` najpierw wydzielamy kontrakty paneli i wspólne kontrolki, później widoki czatu, kodu i terminala. Łączy je `bc-app`. Analogicznie można oddzielić `bc-platform/git` lub `bc-agent/acp`. Powodem nie jest sama liczba linii kodu.
+
+### 6.3 Trwały stan, współbieżność i awarie
+
+- `ProjectId` grupuje zero lub więcej `RepoId`. `WorkspaceId` opisuje zestaw konkretnych katalogów roboczych. Wątek ma stabilny `ThreadId`, tura własny `RunId`. Okno GPUI i katalog roboczy są odrębnymi pojęciami.
+- Jedna aktywna tura na wątek, następne prompty w trwałej kolejce. Różne projekty pracują równolegle. Dwa wątki ze wspólnym katalogiem współdzielą kolejkę zapisów i punktów kontrolnych. Dla niezależnych równoległych edycji oferujemy osobne worktree.
+- Sekcja decyzyjna jest krótka. Osobny wątek obsługuje synchroniczny zapis `rusqlite`. Operacje Git, sieciowe, logowanie i oczekiwanie na użytkownika są poza transakcją. Widoki otrzymują zmiany po zatwierdzeniu. Nieudany zapis nie może uruchomić agenta.
+- Utrata procesu, anulowanie, błąd agenta i pomyślne zakończenie pozostają rozróżnialne. Wstrzymujemy kolejkę wątku po niepewnym wyniku do czasu decyzji użytkownika. Przy zamykaniu odrzucamy nowe zadania, kończymy prośby o zgodę, zatrzymujemy procesy i zapisujemy ostatni stan.
+
+```text
+W jednej transakcji
+  odszukaj command_id i sprawdź zgodność treści oraz zakresu
+  duplikat → zwróć zapisany wynik bez wyznaczania nowej decyzji
+  sprawdź rewizję, zastosuj zmianę stanu, zwiększ rewizję
+  zapisz ograniczony dziennik zmian, zadania i potwierdzenie
+Po zatwierdzeniu
+  zwróć wynik, powiadom subskrybentów i obudź wykonawcę
+```
+
+Wykonawca odczytuje także zadania pozostałe po restarcie. Rezerwacja zadania ma termin, identyfikator próby i właściciela. Wynik przyjmujemy tylko dla bieżącej próby. Unikalny `command_id` chroni transakcję lokalną, ale nie gwarantuje jednokrotnego wykonania zewnętrznego polecenia.
+
+[Pierwszy fragment rdzenia](../crates/bc-core/src/run.rs) opisuje przejścia `Running → Cancelling → Finished` i wynik `Interrupted`. Uchwyt sesji musi powiązać zdarzenie z właściwym `RunId` przed przekazaniem go do rdzenia. Po zakończeniu procesu najpierw odczytujemy pozostałe ramki stdout z ograniczonym czasem oczekiwania. `ProcessLost` zgłaszamy dopiero przy braku ostatecznego wyniku. Dzięki temu poprawna ostatnia odpowiedź nie ginie w wyścigu z informacją o zamknięciu procesu.
+
+| Po utracie procesu | Zachowanie |
+|---|---|
+| Odczyt stanu Git, indeksowanie, odświeżenie plików | Ponów z ograniczeniem liczby prób i opóźnieniem. |
+| Utworzenie worktree, zapis referencji lub pliku | Sprawdź oczekiwaną ścieżkę, identyfikator obiektu lub wersję. Przy rozbieżności pokaż konflikt. |
+| Wysłany albo potencjalnie wysłany prompt, skrypt, commit lub push | Oznacz wynik jako niepewny. Sprawdź stan zewnętrzny, pokaż użytkownikowi możliwe działania. Bez automatycznej powtórki. |
+| Zgoda lub zatrzymanie powiązane z utraconą sesją | Unieważnij prośbę. Nie przenoś odpowiedzi do kolejnej sesji. |
+
+Po przycięciu dziennika da się odbudować indeks wyszukiwania z zapisanych wiadomości. Utracone wiadomości wymagają kopii danych. Cofnięcie plików i cofnięcie rozmowy są odrębnymi operacjami.
+
+<a id="acp"></a>
+
+### 6.4 Agenci od dnia 0
+
+Podstawą jest [ACP v1](https://agentclientprotocol.com/protocol/v1/initialization) po stdio i [SDK w Rust](https://docs.rs/agent-client-protocol/latest/agent_client_protocol/). V2 Preview otrzymuje osobne mapowanie i testy zgodności przed włączeniem. Format komunikacji z agentem pozostaje szczegółem adaptera.
+
+**Dystrybucje sprawdzone w [rejestrze ACP](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) 12 grudnia 2026 r.** To przykłady do testu zgodności. Wersję dopuszczoną do instalacji ustalamy po sprawdzeniu konkretnego wydania.
+
+| Profil | Windows x86_64 | macOS arm64 i Linux x86_64 GNU | Co potwierdzić |
+|---|---|---|---|
+| Claude Code · `claude-acp` | Wpis npm `@agentclientprotocol/claude-agent-acp` | Archiwum właściwe dla platformy lub ten sam pakiet npm | [Adapter Claude](https://github.com/agentclientprotocol/claude-agent-acp) i logowanie w kontekście aplikacji. Inne kanały dystrybucji mogą oferować dodatkowe binaria. |
+| Codex · `codex-acp` | `@agentclientprotocol/codex-acp` | Ten sam pakiet npm | [Adapter Codex](https://github.com/agentclientprotocol/codex-acp) zawiera zależność od Codexa. Zweryfikować uruchomienie jej pliku dla danego CPU oraz dostępne metody logowania. |
+| Kilo Code · `kilo` | `kilo.exe` z argumentem `acp` | `kilo` z argumentem `acp` | Sprawdzić sumę archiwum, format ZIP lub tar.gz, prawo wykonania oraz dostępność modelu. |
+
+**Instalacja.** Dopuszczamy jawnie wybraną lokalną instalację lub manifest zatwierdzonych dystrybucji z wersją, platformą i sumą. Rejestr jest katalogiem do wyszukiwania. Aktualizacja katalogu sama nie uruchamia nowego kodu. Pokazujemy źródło i wersję przed instalacją. Dla archiwów weryfikujemy zaufany skrót, rozmiar i ścieżki, odrzucamy wyjścia poza katalog oraz podejrzane dowiązania. Instalujemy w osobnym katalogu wersji. Aktywny profil zmieniamy po udanym teście połączenia, zachowując poprzednią wersję.
+
+Dla npm sprawdzamy Node i obsługiwaną wersję, instalujemy w prywatnym katalogu z przypiętym drzewem zależności i kontrolą integralności. Start z już zainstalowanego pakietu nie pobiera `latest` i nie szuka modułów w repozytorium projektu. Błąd jednego profilu nie blokuje pozostałych. Bez internetu użytkownik nadal otworzy historię i pliki. Dostęp do modelu zależy od wybranej usługi.
+
+#### Przebieg sesji
+
+1. Nadzorca uruchamia proces, podłącza strumienie i nadaje generację sesji. Na stdout oczekujemy wyłącznie ramek JSON-RPC, stderr jest stale odbierany z limitem i filtrowaniem. Osobne limity na rozmiar ramki, start, bezczynność i zamykanie.
+2. `initialize` negocjuje wersję oraz możliwości obu stron. Funkcje plików i terminala deklarujemy tylko przy gotowej implementacji i wybranym zakresie. Nieobsługiwana wersja daje jednoznaczny komunikat.
+3. [Logowanie](https://agentclientprotocol.com/protocol/v1/authentication) przebiega według typu metody. Sama lista `authMethods` nie mówi, czy konto jest aktywne. Obsługujemy brak logowania, wygaśnięcie oraz anulowanie. Poświadczenia obsługuje agent lub magazyn systemu.
+4. [Otwarcie sesji](https://agentclientprotocol.com/protocol/v1/session-setup) przez `session/new` z bezwzględnym `cwd` i zatwierdzoną listą `mcpServers`. Przy `session/load` sprawdzamy zgodność agenta, konta, katalogu i `loadSession`. Odtwarzaną historię składamy osobno. Po dopasowaniu stabilnych ID łączymy ją z lokalną historią. Przy niejednoznaczności zachowujemy oddzielny widok zamiast dublować wiadomości.
+5. [Opcje sesji](https://agentclientprotocol.com/protocol/v1/session-config-options) mają pierwszeństwo przed starszymi trybami. `session/set_config_option` oraz aktualizacje sesji zwracają aktualny zestaw opcji. Nieznane pola zachowują neutralną prezentację. UI pokazuje wyłącznie dostępne operacje.
+6. `session/prompt` rozpoczyna turę. Odbiornik nadal obsługuje `session/update`, zgody i żądania klienta. `tool_call_update` scala pola według `(session_id, tool_call_id)`. Brak pola w aktualizacji nie usuwa poprzedniej wartości. Wyświetlamy jedynie treść przekazaną przez agenta do prezentacji.
+7. [Stop w ACP v1](https://agentclientprotocol.com/protocol/v1/prompt-turn) wysyła powiadomienie `session/cancel`. Oczekujące prośby o zgodę dostają `cancelled`. Przyjmujemy końcowe aktualizacje do wyniku pierwotnego `session/prompt`. Potwierdzeniem jest `stopReason=cancelled`. Gdy agent zakończył wcześniej, zachowujemy rzeczywisty wynik. Utrata procesu przed odpowiedzią oznacza przerwanie bez potwierdzenia anulowania.
+
+**Kontrakt wewnętrzny** jest niezależny od SDK. Poniżej zakres odpowiedzialności, bez narzucania sygnatur niestabilnego API.
+
+```text
+AgentDriver.open(profile, scope)    → SessionHandle + strumień AgentEvent
+SessionHandle.start(run, input)     → przyjęcie do wysyłki
+SessionHandle.respond(id, choice)   → odpowiedź na konkretne żądanie
+SessionHandle.cancel(run)           → rozpoczęcie zatrzymania
+AgentEvent                          → OptionsChanged, TextChunk, ItemUpdated,
+                                      PermissionRequested, TurnEnded, Disconnected
+```
+
+Czytnik, zapis ramek i oczekiwanie na wynik żądania działają współbieżnie. Mapa żądań oczekujących ma klucz złożony z generacji i identyfikatora JSON-RPC. Anulowanie i odpowiedzi na zgody mają wydzieloną przepustowość. Połączenie SDK wymagające pojedynczego wątku można utrzymać w lokalnym zadaniu i przekazywać na zewnątrz wyłącznie komunikaty `Send`. Pierwsza wersja izoluje procesy według sesji, z limitem liczby aktywnych procesów.
+
+### 6.5 Narzędzia MCP i uprawnienia
+
+Rozdzielamy dwa kierunki. Agent może **korzystać z serwerów skonfigurowanych przez użytkownika** przez `mcpServers`. Może też **wołać narzędzia naszej aplikacji**, jeśli wystawimy je przez `bc-mcp`. Pierwszy przypadek nie wymaga uruchomienia w aplikacji pełnego klienta wszystkich serwerów.
+
+- Każde narzędzie deklaruje stabilny identyfikator, wersję, schemat wejścia i wyjścia, poziom dostępu, limit czasu i rozmiar wyniku. `register<T: Tool>` opakowuje typowaną implementację w jednorodny interfejs wywołania. Rejestr odrzuca zduplikowane identyfikatory oraz brak polityki dostępu.
+- `ToolScope` wynika z uwierzytelnionej sesji i obejmuje projekt, katalog roboczy, wątek, listę operacji i termin ważności. Argumenty agenta nie rozszerzają tego zakresu. Silnik sprawdza uprawnienia również dla komend z UI i harmonogramu.
+- Pierwszy transport lokalny to proces pośredniczący stdio uruchomiony przez agenta, który łączy się z aplikacją przez chroniony kanał IPC użytkownika. Jednorazowe dane inicjujące przekazujemy przez prywatny kanał lub ograniczony plik dostępny dla użytkownika, poza argumentami procesu. Unieważniamy je przy pierwszym użyciu lub wygaśnięciu. Most kończy pracę po zamknięciu sesji.
+- Alternatywą jest [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) po negocjacji. Tylko adres pętli zwrotnej, weryfikacja `Origin` i hosta, uwierzytelnianie każdego żądania i unieważnienie uprawnień po zamknięciu sesji. Przypinamy wersję protokołu, testujemy zgodność przed aktualizacją.
+- `ToolResultViewRegistry` korzysta z tożsamości serwera, nazwy narzędzia i wersji schematu. Zewnętrzny serwer nie może wywołać uprzywilejowanego widoku przez samą nazwę `html_render` lub `request_secret`. Nieznane wyniki mają ograniczony, tekstowy podgląd.
+
+### 6.6 Okna, panele i podgląd HTML
+
+`Workspace` zarządza układem, fokusem i nawigacją jednego okna. Moduły rejestrują fabryki paneli i zakładek po stabilnym kluczu. Na granicy rejestru używamy wymazanego typu widoku GPUI i prostych operacji na uchwycie. Wewnątrz modułu zostają konkretne `Entity<T>`. Nie zakładamy, że każdy trait GPUI da się umieścić w `dyn Panel`.
+
+| Odpowiedzialność | Właściciel |
+|---|---|
+| Trwały stan projektu, wątku, tury i prośby o zgodę | Silnik, osobno dla każdego identyfikatora |
+| Bieżący tekst pliku, rewizja i stan zapisu | Jeden dokument na plik w katalogu roboczym, współdzielony przez zakładki |
+| Kursor, zaznaczenie, przewinięcie i fokus | Lokalny stan każdego widoku |
+| Położenie paneli, lista kart i aktywna karta | Wersjonowany układ okna, ignorowanie niedostępnych paneli przy odtwarzaniu |
+| Akcje i skróty | Fabryka funkcji rejestruje akcje i konteksty. Menu, paleta i klawiatura wywołują tę samą akcję. |
+
+Czat i Kod to dwa układy. Zmiana układu zachowuje szkic, aktywną turę i niezapisane pliki. Akcję zamknięcia karty można wstrzymać na czas zapisu lub decyzji użytkownika. Przy zamykaniu ostatniego okna stosujemy zasady danego systemu i respektujemy aktywne sesje.
+
+**HTML jest opcjonalny.** Podstawowa kompilacja działa bez Wry i bibliotek WebKitGTK. `PreviewHost` wybiera tryb osadzony, osobne okno lub bezpieczny widok źródła z kopiowaniem. [GPUI WebView](https://github.com/longbridge/gpui-kit/tree/main/crates/webview) i [Wry](https://docs.rs/wry/latest/wry/) mają różne ograniczenia. W tej integracji na natywnym Waylandzie nie wymagamy osadzania HTML. Czat i podgląd zmian muszą działać również bez XWayland.
+
+- Nie tworzymy kontrolek przeglądarki podczas renderowania i obsługi strumienia. Testujemy koszt startu i ponowne wejście do pętli komunikatów. Dopiero pomiar uzasadnia pulę, a jej rozmiar jest ograniczony na okno.
+- HTML od agenta, przeglądarka użytkownika i MCP Apps mają oddzielne konteksty. Dla HTML domyślnie blokujemy połączenia, odczyt lokalnych plików, nawigację, pobieranie i okna potomne. CSP uzupełniamy ograniczeniami hosta. Brak egzekwowalnej izolacji oznacza widok źródła.
+- Most widoku dopuszcza wyłącznie określone wiadomości, np. zmianę rozmiaru z limitem i identyfikatorem generacji. Sekrety i wywołania silnika są niedostępne dla skryptów strony. Zewnętrzny adres HTTP(S) wymaga działania użytkownika. Zmiana motywu przekazuje tylko zatwierdzone tokeny.
+
+### 6.7 Ustawienia i zaufanie
+
+Kolejność od najsłabszej warstwy to wbudowane wartości → dozwolone pola `.better-code.json` → preferencje użytkownika → lokalne ustawienia użytkownika dla projektu. Import `t3.json` odbywa się jawnie, z podglądem różnic. Ustawienia pokazują źródło wybranej wartości i umożliwiają reset pojedynczego pola.
+
+Otwarcie obcego folderu pozwala oglądać pliki w trybie ograniczonym. Nie uruchamiamy automatycznie agentów, skryptów, serwerów MCP, poleceń Git zależnych od lokalnej konfiguracji ani narzędzi znalezionych w katalogu projektu. Konfiguracja repozytorium nie może wybrać binarki agenta, włączyć pełnego dostępu ani odczytać sekretów ze środowiska. Zmiana wykonywalnej konfiguracji wymaga ponownego zaufania do tej wersji.
+
+[Model zaufania ACP](https://agentclientprotocol.com/protocol/v1/security) pozostawia procesowi jego uprawnienia systemowe. Kontrola żądań klienta chroni operacje obsługiwane przez aplikację. Dla silniejszej izolacji trzeba dobrać ograniczenia procesu na konkretnym systemie lub osobne środowisko. Worktree oddziela zmiany w Git, ale sam nie ogranicza dostępu do plików.
+
+### 6.8 Dane, dokumenty i Git
+
+`AppPaths` rozwiązuje katalogi na podstawie systemu. Poniższe nazwy to proponowany układ aplikacji. Baza pozostaje lokalna, także gdy projekt znajduje się na dysku sieciowym.
+
+| Katalog | Windows | macOS | Linux według [XDG](https://specifications.freedesktop.org/basedir/latest/) |
+|---|---|---|---|
+| `config` | `%APPDATA%/BetterCode` | `~/Library/Application Support/BetterCode/config` | `$XDG_CONFIG_HOME/better-code` lub `~/.config/better-code` |
+| `data` | `%LOCALAPPDATA%/BetterCode/data` | `~/Library/Application Support/BetterCode/data` | `$XDG_DATA_HOME/better-code` lub `~/.local/share/better-code` |
+| `state` | `%LOCALAPPDATA%/BetterCode/state` | `~/Library/Application Support/BetterCode/state` | `$XDG_STATE_HOME/better-code` lub `~/.local/state/better-code` |
+| `cache` | `%LOCALAPPDATA%/BetterCode/cache` | `~/Library/Caches/BetterCode` | `$XDG_CACHE_HOME/better-code` lub `~/.cache/better-code` |
+
+`config` zawiera ustawienia, skróty, schematy i motywy. `data` zawiera `state.db`, duże załączniki, instalacje agentów, katalogi robocze i projekty tymczasowe. `state` przechowuje rotowane logi i informacje diagnostyczne. `cache` można usunąć bez utraty treści. Ścieżki systemowe powstają przez API systemu, z obsługą przekierowanych folderów i brakujących zmiennych.
+
+#### Minimalny model danych
+
+| Tabele | Reguła |
+|---|---|
+| `projects, repos, workspaces, workspace_roots` | Tożsamość w bazie jest niezależna od wyświetlanej nazwy. Zmiana lokalizacji wymaga ponownej weryfikacji zakresu. |
+| `threads, sessions, runs, runtime_requests` | Lokalny wątek może mieć wiele historycznych sesji. Tylko jedna tura jest aktywna. Prośba wygasa razem z sesją. |
+| `turn_items, messages, queued_messages, drafts` | Unikalne `(thread_id, seq)`, stałe `item_id` do aktualizacji, kolejka uporządkowana w obrębie wątku. Indeks po `(thread_id, seq)` obsługuje stronicowanie. |
+| `command_receipts, effects, changes` | Klucz komendy, skrót treści, wynik, status zadania, numer próby i wersja danych. Retencja dziennika jest niezależna od historii rozmów. |
+| `blobs, blob_refs, checkpoints, ui_state` | Plik zatwierdzamy przed utworzeniem referencji. Zbieranie nieużywanych danych uwzględnia otwarte operacje i okres ochronny. |
+
+[SQLite w trybie WAL](https://www.sqlite.org/wal.html) z kluczami obcymi na każdym połączeniu, ograniczonym czasem oczekiwania na blokady i krótkimi odczytami. Jedna instancja zapisująca na katalog danych. Przed migracją wykonujemy spójną kopię przez API SQLite, sprawdzamy wersję i testujemy powrót z kopii. Nowszy nieobsługiwany schemat blokuje zapis. Przy braku miejsca zachowujemy niezapisany tekst w widoku i proponujemy zapis ratunkowy.
+
+#### Wspólna ścieżka edycji
+
+1. `DocumentService` identyfikuje dokument przez katalog roboczy i zweryfikowaną ścieżkę. Odczyt zapamiętuje wersję dysku, kodowanie, BOM i EOL. Obsługę zaczynamy od UTF-8 z ochroną danych binarnych i nieobsługiwanych kodowań. Plików mieszanych nie normalizujemy bez decyzji.
+2. [Żądania plikowe ACP](https://agentclientprotocol.com/protocol/v1/file-system) przechodzą przez ten sam model co edycja. Sprawdzamy zakres, ścieżki absolutne, dowiązania, punkty ponownej analizy i możliwość zmiany celu w trakcie operacji. Poza zakresem zwracamy błąd. Odczyt otwartego bufora respektuje zgodę na udostępnienie niezapisanej treści.
+3. Zapis przy nieaktualnej wersji dysku lub kolizji z niezapisanym buforem trafia do porównania. Dane zapisujemy w tle do pliku obok celu, z zachowaniem wymaganych uprawnień i bezpieczną podmianą właściwą dla systemu. Błąd pozostawia bufor zmieniony. Wynik zapisu rewizji N nie czyści zmian N+1.
+4. Obserwator plików wykrywa zewnętrzne edycje, również z poleceń agenta. Zdarzenie jest wskazówką do odczytu. Po utracie zdarzeń wykonujemy ponowny skan. Na niedziałających systemach powiadomień stosujemy okresowe odświeżanie ograniczone do aktywnych katalogów.
+
+#### Git i punkty przywracania od M2
+
+- Git CLI otrzymuje tablicę argumentów, a operacje na ścieżkach korzystają z literalnych ścieżek i separatorów NUL, np. `git status --porcelain=v2 -z`. Odczytujemy właściwy katalog Git i katalog wspólny dla worktree. Normalizacja CRLF/LF dotyczy porównania tekstu. Unikamy zamiany wszystkich znaków `\` na `/`, bo na Unix ukośnik odwrotny może być częścią nazwy.
+- Punkt przywracania budujemy pod blokadą katalogu roboczego z unikalnym tymczasowym indeksem, na podstawie [`git read-tree`](https://git-scm.com/docs/git-read-tree) dla HEAD lub `--empty` przy braku pierwszego commita. Dodajemy tylko zatwierdzone ścieżki, uwzględniamy usunięcia. Sprawdzamy filtry, limity, pliki nieśledzone i wyłączenia. Nie zastępujemy indeksu użytkownika.
+- `write-tree` i `commit-tree` tworzą obiekt, a [`update-ref`](https://git-scm.com/docs/git-update-ref) z kontrolą poprzedniej wartości publikuje lokalną referencję. Zapamiętujemy identyfikator w SQLite. Operacje Git i bazy mogą zakończyć się osobno, dlatego przy starcie uzgadniamy brakujące wpisy. Referencje nie zapewniają poufności danych.
+- Przywrócenie wymaga podglądu zakresu i zabezpieczenia aktualnego stanu. Przy zmianach w indeksie, brudnym buforze lub konflikcie przerywamy do wyjaśnienia. Przed wspólnym cofnięciem wątku i plików sprawdzamy zdolność agenta do cofnięcia rozmowy. Jeśli jej brak, proponujemy osobny wątek z kopią kontekstu. Nie wykonujemy automatycznego `reset --hard` ani `clean`.
+
+### 6.9 Płynność i ograniczenia zasobów
+
+- Na wątku GPUI pozostają obsługa okna i krótkie aktualizacje widoków. Odczyty, skanowanie, kompresja, parsowanie, liczenie różnic i zapis trafiają do zadań w tle z limitami współbieżności.
+- Punkt wyjścia do pomiarów to 200 elementów na stronę historii oraz scalanie fragmentów tekstu co około 16 ms. Finalizacja, odmowa i błąd nie czekają na kolejną porcję. Nowa rewizja unieważnia wyłącznie powiązane wyniki.
+- Bufory terminala i strumienia wyjściowego mają limit bajtów. Przy utracie fragmentu pokazujemy oznaczenie przerwy. Nie usuwamy po cichu zgód, końców tur ani tekstu zapisanego przez użytkownika. Kolejka pełna oznacza kontrolowane wstrzymanie odczytu danych lub ponowną synchronizację.
+- Mierzymy p50 i p95 czasu otwarcia, opóźnienie wpisywania, klatki przekraczające budżet odświeżania, zużycie pamięci i liczbę procesów. Próby na tej samej maszynie w trybie release z zimnym i ciepłym startem. Osobno milion syntetycznych wierszy i duży rzeczywisty wątek z SQLite. Cele ustalamy po pierwszym pomiarze bazowym.
+
+### 6.10 Błędy, diagnostyka i prywatność
+
+Biblioteki zwracają typowane błędy z przyczyną. Widok wyświetla działanie naprawcze, np. porównanie plików po konflikcie albo ponowne logowanie. Nigdy nie pokazujemy sukcesu przed potwierdzeniem zapisu lub odpowiedzią zewnętrznej usługi.
+
+Logujemy identyfikatory operacji, czasy i klasy błędów. Pomijamy surowy protokół, treść wiadomości, środowisko procesu, nagłówki i sekrety. Diagnostyka na żądanie podlega filtrowaniu przed zapisem i podglądowi przed eksportem. Historia rozmów i załączniki zawierają dane użytkownika. Mają osobne zasady usuwania, a wyczyszczenie pamięci podręcznej nie usuwa rozmów.
+
+### 6.11 Rozbudowa bez zmiany całej aplikacji
+
+| Chcę dodać | Gdzie wprowadzam zmianę | Dowód poprawności |
+|---|---|---|
+| Czwartego agenta ACP | Manifest, profil i ewentualne mapowanie w `bc-agent/acp` | Te same testy otwarcia, odpowiedzi, Stop i utraty procesu. Brak warunku po nazwie w GPUI. |
+| Inny protokół | Implementacja `AgentDriver` i rejestracja w `bc-app` | Symulowany transport i testy kontraktu wspólnego z ACP. |
+| Narzędzie MCP, np. odczyt diffu | Istniejąca operacja silnika, schemat i zakres w rejestrze, opcjonalny renderer | Test odmowy dla innego projektu, limitu wyniku i ogólnego widoku bez renderera. |
+| Nowy panel | Fabryka, klucz układu, akcje i subskrypcje w module `bc-ui` | Otwarcie w dwóch oknach, zamknięcie zwalniające subskrypcję i odtworzenie układu. |
+| Nową regułę, np. odłożenie wątku | Decyzja w `bc-core`, komenda silnika i migracja, jeśli zmienia dane | Test stanu przed i po, duplikatu oraz restartu w trakcie operacji. |
+| Integrację z systemem | Wąski port i implementacja w `bc-platform`, natywne kontrolki w `bc-ui` | Test braku uprawnień, dostępności i działania zastępczego na trzech systemach. |
+
+Przy zmianie formatu danych najpierw dodajemy zgodny odczyt i migrację przykładu z poprzedniej wersji. Przy zmianie kontraktu agenta aktualizujemy transkrypty. Proponowane decyzje o nowym procesie, protokole lub trwałym formacie zapisujemy w repozytorium z przyczyną i sposobem wycofania.
+
+<a id="motywy"></a>
+
+### 6.12 Motywy i personalizacja
+
+**Dzień 0.** Użytkownik wybiera jasny, ciemny lub systemowy wygląd, wskazuje osobne palety jasną i ciemną, przegląda je strzałkami, akceptuje Enterem lub cofa podgląd klawiszem Esc. Opcja „Otwórz folder motywów” działa na każdym systemie. Do zmiany jednego koloru wystarczy wpis w `settings.json`.
+
+```json
+{
+  "theme_overrides": {
+    "primary.background": "#7051D5",
+    "app.git.modified": "#E8A64A"
+  }
+}
+```
+
+**Przykładowy plik `config/themes/śliwka.json`** w proponowanym formacie aplikacji, z własnym numerem wersji. Adapter tłumaczy go na `ThemeSet` biblioteki. Nie oczekujemy automatycznej obsługi pól `extends` i `app.*` przez GPUI Kit.
+
+```json
+{
+  "version": 1,
+  "id": "sliwka",
+  "name": "Śliwka",
+  "extends": "builtin.dark",
+  "tokens": {
+    "background": "#18151F",
+    "foreground": "#F0EBF6",
+    "primary.background": "#825ED6",
+    "app.chat.user.background": "#2C233C",
+    "app.git.added": "#71D4A1",
+    "app.diff.removed.background": "#462735"
+  },
+  "typography": {
+    "font.size": 15,
+    "mono_font.size": 14
+  }
+}
+```
+
+1. `bc-theme` sprawdza wersję, typy, zakresy, identyfikatory i dozwolone tokeny. Bazy wskazujemy po ID, bez pobierania plików z URL. Odrzucamy cykle, brakującą bazę i powtórzone ID. Wbudowane palety muszą pokrywać wszystkie wymagane tokeny.
+2. Nakładamy bazę, dziedziczone warianty i jawne nadpisania użytkownika. Generator z M2 tworzy edytowalną paletę wejściową. Przejściowy podgląd pozostaje w pamięci. Składnia, Git, diff, statusy narzędzi, zgody, sidebar i terminal mają osobne role, również dla zaznaczenia i fokusu.
+3. Obserwator katalogu rozpoznaje zapis przez podmianę pliku. Po poprawnej walidacji publikujemy całą paletę z numerem rewizji. Błędne pole daje komunikat z lokalizacją. Poprzednia paleta nadal działa. Po usunięciu aktywnego motywu proponujemy odpowiednią bazę.
+4. `bc-ui/theme` tworzy konfigurację GPUI Kit. W 0.13.0 klucze JSON to między innymi `font.family`, `mono_font.family`, `font.size`, `radius.lg`, `primary.background` i `accent.background`. Test sprawdza końcowy kolor kontrolki, nie tylko poprawność JSON. Wybrane tokeny udostępniamy również zatwierdzonym podglądom HTML.
+5. Paleta kontrolek GPUI Kit jest globalna. Późniejsze akcenty projektu przekazujemy przez stan okna. Przełączanie projektu w jednym oknie nie może zmieniać drugiego. Test obejmuje również brak wybranej czcionki, skalowanie, kontrast i rozróżnianie statusów przez ikonę lub tekst.
+6. W M2 dochodzą czcionki, gęstość, generator palety, edytor z próbnikiem koloru, eksport oraz reset pola. Import VS Code i pełne warianty projektowe pozostają dalszym rozszerzeniem.
+
+<a id="platformy"></a>
+
+### 6.13 Windows, macOS i Linux od pierwszego wydania
+
+**Proponowana minimalna macierz odbioru** obejmuje Windows 11 x86_64 MSVC, macOS na Apple Silicon i Linux x86_64 z glibc (Ubuntu 24.04 jako punkt odniesienia). Na Linuksie sprawdzamy osobno X11 oraz natywny Wayland. To pierwszy zestaw testowy. Dokładne minimalne wersje systemów, macOS Intel, Windows ARM64 i Linux ARM64 wymagają własnego wyniku budowy, uruchomienia oraz dostępności agentów przed deklaracją wsparcia.
+
+| Obszar | Windows | macOS | Linux |
+|---|---|---|---|
+| Budowanie aplikacji | Rust MSVC, Build Tools z C++ i Windows SDK | Rust, Xcode i odpowiedni SDK oraz narzędzia Metal | Rust, linker, pkg-config, zależności GPUI dla X11 i Wayland, działający stos graficzny |
+| Widok HTML jako opcja | WebView2, próba zasłaniania menu, fokus i skalowanie | WKWebView, skróty, fokus, Retina | WebKitGTK na X11/XWayland, widok źródła na natywnym Waylandzie i bez bibliotek |
+| Procesy i interaktywny terminal | [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects), ConPTY | Grupa procesów, PTY, środowisko aplikacji uruchomionej przez Finder | Grupa procesów, PTY, w razie dostępności usługa nadzorująca sesję |
+| Przechowywanie sekretów | Credential Manager | Keychain | Secret Service, przy braku usługi wyłącznie pamięć sesji |
+| Skróty i dane wejściowe | Ctrl, AltGr, IME, skala per monitor | Cmd, Option, menu systemowe, zamknięcie okna i zakończenie aplikacji | Ctrl, AltGr, IME, schowek, przeciąganie i okna dialogowe na obu backendach |
+| Instancja i IPC | Blokada danych i named pipe z kontrolą użytkownika | Blokada danych i prywatne gniazdo Unix | Blokada danych i gniazdo w prywatnym katalogu czasu wykonania |
+| Pierwsza dystrybucja | Instalator lub archiwum, weryfikacja podpisu | Pakiet `.app`, podpis i notaryzacja przy wydaniu | Najpierw paczka dla systemu referencyjnego, jawne zależności i test bez opcjonalnego WebKitGTK |
+
+**Reguły implementacji.**
+
+- `cfg(target_os)` i zależności Cargo właściwe dla platformy są przy konkretnym adapterze. Kod domenowy nie wybiera powłoki ani separatora ścieżek. Brak możliwości systemowej zwraca jawny stan niedostępności.
+- Wykrywanie procesu testujemy z ikony, bez uruchomionej powłoki użytkownika. Unikamy niejawnego uruchamiania skryptów profilu i wyszukiwania programów w aktualnie otwartym repozytorium. Wersje npm uruchamiamy bezpośrednio przez zweryfikowany Node i punkt wejścia, gdy dany pakiet na to pozwala. Uwzględniamy [odmienne zasady argumentów skryptów Windows](https://doc.rust-lang.org/std/process/struct.Command.html#method.arg).
+- Na Windows przypisujemy proces do Job Object przed uruchomieniem potomków i sprawdzamy błąd przypisania. Na Unix tworzymy osobną grupę, prosimy o zakończenie, czekamy ograniczony czas, zatrzymujemy pozostałe procesy i odbieramy status dziecka. Grupa nie gwarantuje sprzątania po awarii rodzica. Po awarii aplikacji odrębny nadzorca ma wykryć zamknięcie kanału rodzica i posprzątać grupę. Ten przypadek wymaga osobnego testu. Nie zabijamy procesu wyłącznie na podstawie starego PID.
+- Pliki i argumenty pozostają w `PathBuf` i `OsString` do granicy konkretnego protokołu. Lokalna reprezentacja ścieżki w bazie powinna być odwracalna (bajty na Unix, jednostki UTF-16 na Windows, oznaczenie formatu). Jeśli protokół nie przeniesie nazwy bezstratnie, wyjaśniamy ograniczenie. Testujemy Unicode, spacje, wielkość liter, długie ścieżki, symlinki, junctions, CRLF i LF.
+- Pakiet podstawowy i wariant z WebView budujemy oddzielnie. Umieszczenie zależności w `Option` w kodzie nie usuwa dynamicznego linkowania. Jeżeli jeden pakiet Linux ma startować przy braku WebKitGTK, wersja bazowa musi być od niego niezależna również w pliku wykonywalnym.
+
+## 7. Biblioteki i kryteria wyboru
+
+| Obszar | Kandydaci | Warunek przed włączeniem |
+|---|---|---|
+| Okna i edytor | [gpui-kit](https://docs.rs/crate/gpui-kit/0.13.0) z `gpui-pre`, komponenty i `syntect` | Pierwszy test na wersjach z PoC. Jeden zgodny zestaw GPUI, inicjalizacja i tekst na wszystkich platformach. |
+| ACP | `agent-client-protocol` | Jeden stabilny wariant protokołu w teście trzech profili. Funkcje eksperymentalne za oddzielną flagą. |
+| Silnik | `tokio`, ograniczone kanały, `thiserror`, `tracing` | Zatrzymanie procesu, przeciążenie kolejki i wyjście z programu bez blokowania GPUI. |
+| Dane | `rusqlite` z SQLite dołączonym do wydania, `serde`, `serde_json`, `schemars` | Test migracji i FTS5 z rzeczywiście zbudowaną biblioteką. |
+| Pliki i Git | `notify`, `similar`, Git CLI | Test zmiany nazwy, utraconych zdarzeń, zewnętrznego zapisu i repozytorium bez HEAD. |
+| System | `directories` lub natywne API, `keyring`, `windows`, `rustix`, `portable-pty` | Sprawdzone funkcje Cargo i brakujące usługi systemowe, PTY dopiero w M2. |
+| Motywy | `serde`, `schemars`, `palette` oraz adapter do `gpui-component` | Testy dziedziczenia, kluczy serializacji, zmiany palety i błędów. |
+| Rozszerzenia | `rmcp`, opcjonalne `gpui-webview` i `wry`, później `alacritty_terminal` | Izolacja zależności, zgodność protokołu i osobny test pakietu na czystym systemie. |
+
+Kandydaci w tabeli nie są deklaracją instalacji. Współdzielone wersje umieszczamy w `workspace.dependencies`, wersje przechodnie utrwalamy w `Cargo.lock`. Przed dystrybucją sprawdzamy licencje oraz warunki każdego faktycznie wybranego pakietu i archiwum agenta. Implementację Zeda traktujemy jako materiał porównawczy.
+
+<a id="poc"></a>
+
+## 8. Migracja z better-code-rust-poc
+
+| Plik w `src` prototypu | Co wykorzystać | Co zmienić przed migracją |
+|---|---|---|
+| `main.rs`, `assets.rs` | Inicjalizacja GPUI Kit, zasoby i ikony | `bc-app` składa usługi. `bc-ui` korzysta z motywu użytkownika. Obsługa zamykania uwzględnia ostatnie okno na macOS. |
+| `chat.rs` | Układ, wirtualizacja, obsługa wklejania | Rozdzielić `Workspace`, `ThreadView`, `Composer` i załączniki. Wyeliminować projekt z globalnego `current_dir` i symulację odpowiedzi w widoku. |
+| `data.rs` | Dane do testu miliona wiadomości | Przenieść do danych testowych i symulowanego sterownika. Do zwykłej pracy używać sesji przez ACP. |
+| `project.rs` | Leniwa lista, status Git, reguły prezentacji | `bc-platform` odpowiada za I/O. Zachować ścieżki bez strat, obserwować właściwe katalogi oraz scalać odświeżenia. |
+| `project_panel.rs` | Nawigacja klawiaturą i płaska lista | Zarejestrować panel, użyć akcji i niezależnych tokenów Git. |
+| `editor_pane.rs` | Karty, podświetlanie składni, różnice | Zastąpić synchroniczne `std::fs::write` w `save`. W `close` dodać Zapisz / Odrzuć / Anuluj. Chronić nowszy tekst po zapisie i wykrywać zmianę na dysku. |
+| `html_render.rs` | Pomiar wysokości i przekazywanie motywu | Odłączyć pulę WebView od startu czatu. Testy izolacji, nakładek, ponownego wejścia i braku silnika. |
+
+Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje niezależną aplikacją i punktem odniesienia do czasu potwierdzenia danej funkcji w nowym projekcie.
+
+<a id="plan"></a>
+
+## 9. Plan prac i definicja dnia 0
+
+| Etap | Zakres | Warunek zakończenia |
+|---|---|---|
+| M0a · próba techniczna | Rdzeń cyklu tury, testy w CI, minimalne okno, uruchamianie agentów, ACP i obserwacja zakończenia procesów | Okno otwiera się na trzech systemach bez WebView. Każdy profil przechodzi inicjalizację, rzeczywistą turę i test Stop. Wyniki w macierzy §10. |
+| M0b · pierwszy pełny przepływ | `bc-engine`, SQLite, projekt, wątek, powiązanie sesji, tekst, zgoda, przerwanie, zapis i ponowne otwarcie | Jedna ścieżka wysłania dla wszystkich profili. Awaria po wysłaniu nie powoduje powtórki. Odmowa i anulowanie działają podczas streamingu. |
+| M0c · przeniesienie podstaw PoC | Pliki, edytor, status Git, stronicowanie, ustawienia, motywy JSON i odświeżanie | Ten sam plik z edytora i ACP wykrywa konflikt. Zły motyw nie psuje okna. Dwa projekty nie mieszają danych. |
+| **M1 · pierwsze wydanie użytkowe** | Wszystkie P0, w tym instalacja i logowanie, opcje sesji, kolejka, załączniki, zgody, selektor motywu oraz diagnostyka | Pełny odbiór z §10. Brak wyniku na jednym systemie albo dla jednego agenta blokuje deklarację dnia 0. |
+| M2 · praca z kodem i personalizacja | Worktree, punkty przywracania, diff tury, terminal interaktywny, commit i push, generator palety i edytor motywów | Pełna ścieżka od promptu do przejrzenia i zatwierdzenia zmian. Zapisany motyw można przenieść między systemami. |
+| M3 · integracje agentów | Dodatkowe profile, konta, przenoszenie kontekstu, zużycie | Czwarty agent ACP dodany bez zmian w widoku rozmowy. Przeniesienie historii wymaga podglądu zakresu. |
+| M4 · narzędzia | Konfiguracja serwerów, własne MCP, `html_render`, delegowanie i bezpieczne prośby o wartości | Narzędzie przechodzi testy uprawnień, limitów, nieznanego wyniku i cofnięcia dostępu po zamknięciu sesji. |
+| M5–M6 · dalsze funkcje | Wyszukiwanie, organizacja wątków, kolejne okna, PR i CI, opcjonalne automatyzacje, głos | Osobne kryteria odbioru dla wybranych funkcji. |
+
+**Przypisanie 49 pozycji P0 do prób odbioru.** Zakresy uwzględniają oba końce. Pozycje warunkowe sprawdzamy w dwóch wariantach, z funkcją i bez niej.
+
+| Scenariusz | ID |
+|---|---|
+| Uruchomienie i sesja | AGT-01–05, AGT-07–12, AGT-14, AGT-22, AGT-26, AGT-29–31, DSK-05, DSK-10 |
+| Projekt i dokument | THR-01, GIT-01, GIT-11, PNL-01, PNL-05 |
+| Wysłanie i odbiór | CMP-01, CMP-04, CMP-06–07, TML-01–04, TML-06–10, TML-12 |
+| Wygląd i konfiguracja | SET-01–03, SET-08, SET-14–17, SET-19 |
+| Awaria i diagnostyka | DIA-01, DIA-04 |
+
+<a id="testy"></a>
+
+## 10. Weryfikacja wydania
+
+**Niezaznaczone pola oznaczają brak potwierdzenia.** To lista przyszłych prób nowej aplikacji. Budowanie biblioteki i odtwarzanie nagrań ACP nie zastępują rzeczywistej sesji agenta na danej platformie.
+
+| Środowisko | Claude Code ACP | Codex ACP | Kilo Code ACP | Pliki i Git | Motywy i okna |
+|---|---|---|---|---|---|
+| Windows 11 x86_64 | ☐ | ☐ | ☐ | ☐ | ☐ |
+| macOS arm64 | ☐ | ☐ | ☐ | ☐ | ☐ |
+| Linux x86_64 X11 | ☐ | ☐ | ☐ | ☐ | ☐ |
+| Linux x86_64 Wayland bez XWayland | ☐ | ☐ | ☐ | ☐ | ☐ |
+
+Dla każdej próby zapisujemy rewizję aplikacji, wersję systemu, CPU, backend okna, wersję adaptera i protokołu, wynik oraz link do raportu bez treści rozmów i poświadczeń.
+
+**Na każdej zmianie w CI.** Natywny runner każdego systemu buduje workspace z `--locked` i uruchamia testy. Formatowanie i Clippy są wymagane. Wraz z kolejnymi pakietami dochodzi kontrola grafu zależności z `cargo metadata`, osobna budowa z WebView i bez niego oraz poniższe testy bez kont:
+
+- Symulowana sesja, duplikat komendy, nieaktualna rewizja, spóźniona wiadomość, dwie zgody w różnych wątkach i Stop w oczekiwaniu na zgodę.
+- Awaria przed zatwierdzeniem, po zapisie zadania, po wysłaniu oraz podczas migracji. Ponowne otwarcie rzeczywistej bazy na dysku, brak podwójnego promptu i brak odtworzenia wygasłej zgody.
+- Agenci odtwarzani z transkryptów. Błędne JSON-RPC, zerwanie strumienia, pełna kolejka, brak opcjonalnej funkcji, nadmiar stderr i brak odpowiedzi na Stop.
+- Dwa projekty, repozytorium bez commita, worktree, nazwy ze spacjami i Unicode, zmiana na dysku przy niezapisanym buforze, usunięcie pliku i próba wyjścia poza katalog.
+- Zmiana pojedynczego tokenu, brakująca baza, cykliczne dziedziczenie, błędna paleta, cofnięcie podglądu oraz zapis przez zmianę nazwy pliku.
+
+**Przed wydaniem na natywnych pulpitach.** Uruchomienie z ikony na czystym profilu. Instalacja lub wskazanie agenta, logowanie i dwie tury we wspólnym kontekście. Zgoda, odmowa i anulowanie podczas pracy, zmiana pliku w testowym repo, sprawdzenie diffu, restart, odczyt historii oraz brak niechcianych potomków po zamknięciu. Próba z wyłączoną siecią i z niedostępnym magazynem sekretów. Brak funkcji opcjonalnej wymaga czytelnej informacji, bez udawania powodzenia.
+
+Na każdym pulpicie sprawdzamy jeszcze skróty, wpisywanie polskich znaków, IME, przeciąganie pliku, schowek, skalowanie, przejście między monitorami, podgląd motywu i odzyskanie wyglądu po błędzie. Próby z prawdziwymi agentami wykonujemy w kontrolowanym środowisku testowym z osobnymi kontami i limitem kosztów, poza publicznym zadaniem CI.
+
+<a id="zrodla"></a>
+
+## 11. Źródła i ślad weryfikacji
+
+- W [T3 Code 7b8f7bb9](https://github.com/pingdotgg/t3code/tree/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302) podstawą decyzji są [architektura](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/docs/internals/01_architecture.md), [ograniczenia wydajności](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/docs/internals/16_performance-regressions.md), [kontrakt providera](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/packages/provider-core/src/server/ProviderAdapter.ts) i [obsługa rejestru ACP](https://github.com/pingdotgg/t3code/tree/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/packages/provider-acp-registry/src/server).
+- Katalog oparto też na `apps/docs`, `apps/web`, `apps/desktop`, `packages/contracts/src/{orchestrationV2,keybindings}.ts`, `apps/server/src/orchestration-v2` i `apps/server/src/mcp/toolkits` tej samej rewizji. Przegląd dotyczy decyzji projektowych i zgodności katalogu. Nie obejmował uruchomienia każdej funkcji T3.
+- [Zed 002a87ba](https://github.com/zed-industries/zed/tree/002a87ba0982b2112a7afdd6afa9e3b03d25e83a/crates) dostarcza przykładów organizacji `workspace`, `project_panel`, `agent_servers`, `acp_thread`, `terminal`, `git` i `settings`.
+- Prototyp korzysta z `gpui-kit`, `gpui-component` i `gpui-webview` w wersji 0.13.0 oraz `gpui-pre` 0.3.16. Zweryfikowano lokalne manifesty, [format motywów](https://docs.rs/crate/gpui-component/0.13.0/source/src/theme/schema.rs), [rejestr](https://docs.rs/crate/gpui-component/0.13.0/source/src/theme/registry.rs) i README widoku przeglądarki. Po aktualizacji bibliotek ponawiamy testy zgodności.
+- Odnośniki do specyfikacji i rejestrów przy odpowiednich decyzjach są źródłami zmiennymi. Rejestr i przykłady nie zastępują manifestu przetestowanych wersji.
