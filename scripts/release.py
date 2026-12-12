@@ -10,6 +10,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    sys.exit("release.py needs Python 3.11+ (found %d.%d)" % sys.version_info[:2])
+
 import macos_release
 
 

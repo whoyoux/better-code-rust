@@ -211,6 +211,14 @@ async fn settings(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> 
             continue;
         };
         for wanted in [other.clone(), list.current.clone()] {
+            if options
+                .get(setting)
+                .is_some_and(|l| l.get(&wanted).is_none())
+            {
+                // Codex lists the model from its config.toml only until another is chosen.
+                println!("  WARN: {setting:?} {wanted} is no longer offered after the switch");
+                continue;
+            }
             session.set(setting, wanted.clone())?;
             loop {
                 match next(&mut session, &mut events).await? {
