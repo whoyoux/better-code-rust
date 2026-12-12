@@ -12,6 +12,7 @@ Stan kodu po `8561ffe`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakie
 | Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, ikony aplikacji `e0dd0fe`. Pasek tytułu używa [produkcyjnego znaku B3](../crates/bc-ui/src/logos/SOURCES.md) od `8561ffe`. Na Windows potwierdzono go w obu motywach i ponownie uruchomiono 48 testów, Clippy i kontrolę formatowania. | Zwijanie grup działa w obrębie uruchomienia. Na macOS sprawdzono B3 w oknie i Docku. Natywne ikony do sprawdzenia na X11, integracja z pulpitem Wayland do uzupełnienia. |
 | M0c · otwarte | Aplikacja zna katalog projektu. PoC zawiera przykłady edytora i drzewa plików. | Przenieść edytor, drzewo, status Git, stronicowanie oraz motywy JSON. Zadania poniżej. |
 | M0d · otwarte | Pakowanie `168179d` i publikacja z tagu `a7f2e2c`. | DSK-03 wymaga podpisanego manifestu, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
+| PRV-02…06 · warstwa bez UI | API w [`bc-engine/src/providers.rs`](../crates/bc-engine/src/providers.rs) (opis na początku pliku): włączanie dostawców (SQLite, schemat 7), stan z Node.js, wersją z `package.json`, poleceniem stanu dostawcy i ACP `initialize` (głęboko: `session/new`), instalacja `npm ci --ignore-scripts` do `agents/v2/<dostawca>` z wycofaniem do `agents/v1`, logowanie w terminalu systemowym lub przez ACP `authenticate`, wylogowanie przez ACP `logout` albo CLI. Sonda: `acp_probe -- all --providers`. | Ekran PRV-01 w `bc-ui` (zadanie niżej). Terminal sprawdzony tylko na Windows; macOS (Terminal.app) i Linux (lista emulatorów) do próby. Logowania i wylogowania nie wykonano na prawdziwych kontach. |
 | M1–M4 · plan | Część funkcji P0 działa w etapach M0. | Do odbioru M1 pozostają m.in. instalacja agentów z UI, logowanie, kolejka, załączniki, personalizacja i aktualizacje. Pozostałe warunki określają §9–10 planu. |
 
 ## Zadania do przekazania równolegle
@@ -23,6 +24,7 @@ Każdy wiersz można przekazać osobnemu agentowi na osobnej gałęzi z tej same
 | GIT-01 · status Git | `crates/bc-platform/src/git/`. Odczyt i parser `git status --porcelain=v2 -z --branch`, wynik dla wskazanego katalogu. | Testy w repozytorium tymczasowym obejmują nowy plik, zmiany w indeksie i poza nim, zmianę nazwy, spacje i Unicode oraz katalog poza repozytorium. |
 | SET-14–17 · motywy | Nowy pakiet `crates/bc-theme/`. Format, dziedziczenie i walidacja palety według §6.12. | Przykładowy motyw dziedziczy brakujące kolory. Testy wykrywają cykl, zły kolor i brak bazy. Błędne dane zachowują poprzednią paletę. |
 | PNL-05 / GIT-11 · pliki | `crates/bc-platform/src/files/`. Lista dzieci katalogu i odczyt dokumentu z identyfikatorem rewizji według §6.8. | Rozdzielone projekty, odrębne wyniki dla tekstu, pliku binarnego, zbyt dużego pliku i błędu dostępu. Zmiana na dysku wykrywana przed zapisem. |
+| PRV-01 · ekran Dostawcy | `crates/bc-ui`, wyłącznie przez metody `EngineHandle` opisane w `bc-engine/src/providers.rs`. Etykiety wg §6.15 zasady 7. | Lista z przełącznikiem, stanem i wersją. Instalacja z potwierdzeniem polecenia i dziennikiem, logowanie z pokazanym poleceniem, „Sprawdź ponownie” z czasem kontroli. Wyłączony dostawca znika z wyboru w composerze. |
 | M0a / M0b · testy systemowe | Oddzielne raporty w `docs/testy/` dla macOS, X11 i Wayland. Użyć tymczasowego profilu `BETTER_CODE_DATA_DIR`. | Zapisać rewizję, OS, CPU, backend, profil ACP, wynik wyboru modelu, odpowiedzi, Stop i wznowienia. Pominąć treści rozmów i poświadczenia. |
 
 Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/src/{lib,view}.rs` oraz uzgadnia zmiany w `Cargo.lock`. Panel plików może połączyć statusy Git i dokumenty po ustaleniu wspólnego sposobu identyfikowania ścieżek względem projektu. Prace nad DSK-03 można zacząć od lokalnych próbek manifestu i testowych kluczy zgodnie z §6.14.
@@ -49,6 +51,22 @@ Test GPUI wywoływał metody aplikacji. Bez uprawnień Dostępności nie sprawdz
 | Podpis paczki macOS | ✅ Naprawione w `cf4f026`–`60adc45`. Na `macos-15` w Actions: Developer ID z hardened runtime, notaryzacja zaakceptowana, bilet zszyty. Na kopii z końcowego ZIP-a: `codesign --verify --strict` z wymaganiem Developer ID, `stapler validate` i `spctl`: `accepted, source=Notarized Developer ID`. Do sprawdzenia: pobranie przez przeglądarkę i pierwsze otwarcie na Macu użytkownika. |
 | Sporadyczne zawieszenie próby Kilo | ✅ Zabezpieczone w `c1a4787`. Zmiana ustawienia ma limit 10 s, potem `$/cancel_request` i można ją ponowić. Powiadomienie agenta nie kończy oczekującej zmiany. Na MacBooku: sonda 10/10 (4,3–4,7 s) i wybór modelu w GUI 5/5. Pierwotnego zawieszenia nie odtworzono, limit potwierdzają testy. |
 | Codex usuwa model z `config.toml` po zmianie | Ograniczenie adaptera: po wybraniu innego modelu `gpt-5.6-sol` znika z listy. Sonda zgłasza to jako WARN (`effed9d`). |
+
+## Dostawcy · warstwa bez UI · 13 grudnia 2026
+
+Na Windows 11 x86_64 sprawdzono na żywo przypięte adaptery (Claude 0.117.1, Codex 2.14.1, Kilo 7.8.32):
+
+| Dostawca | Stan logowania (pasywnie) | Ogłaszane logowanie | Wylogowanie |
+|---|---|---|---|
+| Claude | `--cli auth status --json`, czytane jest tylko pole `loggedIn` | terminal: `claude-ai-login`, `console-login` (tylko gdy klient zgłosi `auth.terminal`) | ACP `logout` |
+| Codex | `codex login status` z pakietu adaptera, kod wyjścia | agent: `chat-gpt` (`authenticate`); `api-key` czeka na PRV-07 | ACP `logout` |
+| Kilo | `kilo auth list`, liczba poświadczeń i zmiennych | `kilo-login` bez typu, z `_meta.terminal-auth` (program `opencode`), uruchamiany jako `kilo auth login` | `kilo auth logout` w terminalu |
+
+Claude otwiera `session/new` także bez logowania, dlatego jednoznaczne „niezalogowano” z polecenia stanu ma pierwszeństwo przed udaną sesją. Kilo w świeżym profilu czasem pada, gdy dwa jego procesy startują naraz. Polecenie stanu i ACP biegną więc po kolei. Z pustymi `CLAUDE_CONFIG_DIR`, `CODEX_HOME` i katalogiem domowym Kilo wszystkie trzy dały „Niezalogowany”, a z kontami użytkownika „Gotowy” (tryb zwykły i głęboki).
+
+`npm ci --ignore-scripts` do osobnych katalogów `agents/v2/<dostawca>` dał działające adaptery: `acp_probe -- all` przeszło `initialize` i `session/new` dla każdego. Ponowna instalacja zastępuje katalog dopiero po sukcesie. Przy niedostępnym rejestrze aplikacja zgłasza brak połączenia i zostawia poprzednią instalację. Okno `cmd` z neutralnym poleceniem otworzyło się z przekazanymi zmiennymi i katalogiem. Testy: formatowanie, Clippy ze wszystkimi funkcjami, `cargo test --workspace` i `scripts/test_release.py`.
+
+Migracja do schematu 7 dodaje tabelę `provider_settings`. Starsze kompilacje nie otworzą tej bazy.
 
 ## Ostatnia kontrola wyboru modelu
 

@@ -71,15 +71,28 @@ Każda zawiera `README.txt`, instalator agentów `install_agents.py` i sumę kon
 Z kodu źródłowego:
 
 Wymaga Node.js 22+ z npm. Adaptery ACP instaluje się raz, w przypiętych wersjach,
-do katalogu danych użytkownika:
+do katalogu danych użytkownika. Każdy dostawca ma własny katalog `agents/v2/<claude|codex|kilo>`,
+więc można zainstalować tylko wybranych:
 
 ```sh
-python3 scripts/install_agents.py   # Windows: py -3 scripts/install_agents.py
+python3 scripts/install_agents.py        # Windows: py -3 scripts/install_agents.py
+python3 scripts/install_agents.py kilo   # tylko Kilo Code
 cargo run -p bc-app
 ```
 
+Skrypt wykonuje `npm ci --ignore-scripts --no-audit --no-fund` z lockfile'ów
+w `scripts/agents/<dostawca>/`. Aplikacja ma ten sam instalator wbudowany (ekran
+Ustawienia → Dostawcy jest w przygotowaniu). Wcześniejsza wspólna instalacja
+w `agents/v1` nadal działa dla dostawców, którzy nie mają jeszcze własnego katalogu.
+`BETTER_CODE_AGENTS_DIR` wskazuje inny katalog adapterów, np. do próbnej instalacji.
+
 Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
+Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code i nie odczytuje
+ich plików logowania.
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
+Stan dostawców (Node.js, wersja adaptera, zalogowanie, ogłaszane metody logowania),
+bez logowania i bez promptu: `--providers`, z próbnym otwarciem sesji: `--providers-deep`.
+Instalacja do `BETTER_CODE_AGENTS_DIR` (zmienna wymagana): `--install`.
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
 i pamięć poprzedniej tury: `--resume`. Model, rozumowanie i tryb (listy, przełączenie
