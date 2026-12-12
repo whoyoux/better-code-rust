@@ -298,7 +298,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | SET-01 | Warstwy ustawień globalnych oraz projektu | `SettingsStore` z listą dozwolonych pól i stałym priorytetem (§6.7). | `bc-engine/settings` | P0 |
 | SET-02 | Typowane sekcje + schemat JSON (autouzupełnianie w edytorze) | `serde` i `schemars`. Ścisły JSON dla ustawień i motywów, pole wersji oraz migracje. | `bc-engine/settings` | P0 |
 | SET-03 | Przeładowanie na żywo po edycji pliku | Obserwator katalogu z opóźnieniem scalającym zmiany. Przeładowanie atomowe także po podmianie pliku przez edytor. | `bc-engine/settings` | P0 |
-| SET-04 | UI ustawień (general, chat, providers, diffs, worktrees, appearance, keybindings, voice, storage, secrets…) | strony `SettingsPage` rejestrowane przez moduły | `bc-ui/settings` | P2 |
+| SET-04 | UI ustawień (general, chat, providers, diffs, worktrees, appearance, keybindings, voice, storage, secrets…) | Strony `SettingsPage` rejestrowane przez moduły. Strona **Dostawcy** ma priorytet P0, opis w §6.15 (PRV-01…10). | `bc-ui/settings` | P2 |
 | SET-05 | `keybindings.json` z kontekstami `when` | Akcje i konteksty GPUI. Jeden plik użytkownika `keybindings.json` z walidacją i domyślną mapą dla danego systemu. | `bc-ui/workspace` | P1 |
 | SET-06 | Edytor skrótów w UI | tabela akcji + nagrywanie skrótu | `bc-ui/settings` | P3 |
 | SET-07 | Fokus obszarów F6 / Shift+F6 | lista `FocusHandle` obszarów w Workspace | `bc-ui/workspace` | P1 |
@@ -751,6 +751,45 @@ Przed podmianą zachowujemy ostatnią działającą wersję, identyfikator prób
 Pierwszy start nowej wersji sprawdza migracje, bazę i inicjalizację okna przed przyjęciem nowych zapisów i uruchomieniem agentów. Brak sieci lub logowania do agenta nie oznacza awarii programu. Przy instalacji bez restartu kontrola następuje dopiero przy następnym uruchomieniu.
 
 Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI nie otworzy okna. Po potwierdzonej awarii wraca do ostatniej działającej wersji i zgodnego stanu danych, blokuje ponowną instalację wadliwego wydania oraz wyjaśnia problem. Nie przywraca automatycznie starej bazy, jeżeli powstały już nowsze dane użytkownika. W takiej sytuacji zachowuje oba stany i włącza tryb naprawy. Ten mechanizm wymaga własnego testu poza standardową instalacją Velopack.
+
+### 6.15 Ustawienia dostawców i zgodność z regulaminami (PRV)
+
+**Cel.** W **Ustawieniach → Dostawcy** użytkownik włącza Claude, Codex i Kilo Code. Dla każdego widzi, czy adapter jest zainstalowany, czy działa Node.js i czy jest zalogowany. Może zainstalować adapter, zalogować się i sprawdzić stan ponownie. Wzorem jest T3 Code (`apps/web/src/components/settings/ProviderSettingsPanel.tsx`, `ProviderInstanceCard.tsx`, `providerStatus.ts`; po stronie serwera `ClaudeAuth.ts`, `CodexCliAuth.ts`, `AcpRegistrySupport.ts`). Przegląd kodu T3 (`109a18ef`) i regulaminów: 13 grudnia 2026 r.
+
+**Zasady zgodności. Obowiązują każdą zmianę w tym obszarze.**
+
+1. **Nigdy nie dotykamy danych logowania dostawcy.** Nie czytamy, nie kopiujemy, nie przechowujemy i nie pośredniczymy w tokenach ani plikach `~/.claude/.credentials.json`, wpisach pęku kluczy Claude, `~/.codex/auth.json` ani `auth.json` Kilo. Nie wywołujemy prywatnych endpointów dostawców tokenem użytkownika i nie podszywamy się pod ich CLI (`user-agent`). T3 ma tu wyjątek, `claudeResetCredits.ts` (odczyt tokenu OAuth i wywołania `api.anthropic.com/api/oauth/*`), którego **nie kopiujemy**. Źródła: [Claude Code – legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) („developers may not collect, store, or intermediate Claude.ai credentials or session tokens”), [Codex auth](https://learn.chatgpt.com/docs/auth) („Treat `~/.codex/auth.json` like a password”).
+2. **Logowanie wykonuje oficjalne narzędzie dostawcy, przez jego własny przepływ.** Metody bierzemy z `initialize.authMethods` adaptera ACP.
+   - Metoda `terminal` (Claude: `--cli auth login --claudeai` / `--console`; Kilo: `kilo auth login`): uruchamiamy ją w widocznym terminalu systemowym. Przed startem pokazujemy dokładne polecenie, argumenty i zmienne. Zgodnie z [ACP authentication](https://agentclientprotocol.com/protocol/v1/authentication) nie wysyłamy dla niej `authenticate`.
+   - Metoda `agent` (Codex: `chat-gpt`, `chat-gpt-device-code`): wysyłamy `authenticate`, a przeglądarkę otwiera i tokeny zapisuje sam Codex.
+   - Nie osadzamy stron logowania claude.ai ani OpenAI we własnym widoku i nie odbieramy callbacków OAuth.
+   - Nie używamy `claude setup-token` ani `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Wylogowanie tylko przez CLI albo metodę `logout`, jeśli adapter ją ogłasza.
+3. **Stan logowania sprawdzamy pasywnie.** Najpierw obecność Node.js i adaptera oraz wersja z jego `package.json`. Potem ACP `initialize` (i `session/new` tylko na wyraźne „Sprawdź”) albo polecenie statusu CLI (`--cli auth status`, `codex login status`, `kilo auth list`). Kontrola w tle nie może otwierać logowania, uruchamiać hooków ani serwerów MCP. Pól `name`, `email` i `organization` nie zapisujemy w logach ani nigdzie nie wysyłamy. Pokazujemy stan („Zalogowano”), nie dane konta.
+4. **Własny sekret to tylko wklejony przez użytkownika klucz API** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`/`CODEX_API_KEY`, klucz Kilo). Trzymamy go w pęku kluczy systemu (Windows Credential Manager, Keychain, Secret Service), przekazujemy wyłącznie procesowi danego adaptera, nigdy nie wyświetlamy ponownie i nie logujemy. To etap PRV-07.
+5. **Instalacja tylko na kliknięcie, z potwierdzeniem i dokładnym poleceniem.** Adaptery w przypiętych wersjach (`scripts/agents/package-lock.json`) instalujemy przez `npm ci` do katalogu danych aplikacji. Nie modyfikujemy ich i nie dołączamy plików Claude ani Codex do naszych paczek. Gdy brak Node.js 22+, pokazujemy komunikat z linkiem do nodejs.org i nie instalujemy Node.js sami. Przed instalacją pokazujemy linki do licencji i regulaminu dostawcy.
+6. **Tylko lokalnie i jedno konto użytkownika na instancję.** Bez przekaźnika, trybu hostowanego, współdzielenia kont ani automatycznego przełączania lub rotacji kont. T3 celowo tego nie robi: „to avoid risking provider TOS bans”. Kilka kont wolno obsłużyć tylko jako osobne instancje z udokumentowanym `CLAUDE_CONFIG_DIR` / `CODEX_HOME` (AGT-06).
+7. **Nazwy i oznaczenia.** Dostawcę Anthropic pokazujemy jako **„Claude”**. Opis to „uruchamia Claude Code zainstalowany lokalnie”. Etykieta „Claude Code” jest niedozwolona dla produktów na Agent SDK. Bez „Claude”, „Codex” ani „GPT” w nazwie naszej aplikacji. W ustawieniach i README: „Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code”. Identyfikatory profili zapisane w bazie (`Claude Code`, `Codex`, `Kilo Code`) się nie zmieniają, zmienia się tylko etykieta.
+8. **Prywatność.** Prompty trafiają bezpośrednio do dostawcy na jego warunkach i mówimy to w ustawieniach. Własna telemetria tylko po włączeniu, bez promptów i kodu. Wyłączniki telemetrii dostawców są etapem PRV-08: Claude `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`; Codex `analytics.enabled=false`; Kilo `KILO_TELEMETRY_LEVEL=off`.
+
+**Obszar szary, decyzja właściciela projektu.** [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) mówi, że bez zgody Anthropic zewnętrzne produkty nie mogą „offer claude.ai login”. Strona legal dopuszcza z kolei, by użytkownik logował się własną subskrypcją do niezmodyfikowanego Claude Code przez przepływ Anthropic. Pokazujemy metody, które ogłasza sam adapter, i uruchamiamy oficjalne CLI, tak jak T3. Zalecamy pisemne potwierdzenie od Anthropic. Awaryjnie adapter ma tryb tylko z kluczem API.
+
+| ID | Funkcja | Rozwiązanie | Moduł | Priorytet |
+|---|---|---|---|---|
+| PRV-01 | Ekran **Ustawienia → Dostawcy**: lista z przełącznikiem włączenia, wersją i stanem. Szczegóły po wybraniu dostawcy. | Stany jak w T3 `providerStatus.ts`: Sprawdzanie / Wyłączony / Nie zainstalowano / Brak Node.js / Niezalogowany / Wymaga uwagi / Gotowy · wersja. Przycisk „Sprawdź ponownie” z czasem ostatniej kontroli. | `bc-ui/settings` | P0 |
+| PRV-02 | Włączanie i wyłączanie | Zapis w ustawieniach aplikacji. Wyłączony dostawca nie jest sprawdzany, znika z wyboru w composerze i nie przyjmuje nowych tur. Historia zostaje. | `bc-engine/settings` | P0 |
+| PRV-03 | Wykrywanie instalacji | Node.js 22+ (z obsługą PATH z Findera), adapter w katalogu danych, wersja z `package.json`. Wynik z czasem kontroli. | `bc-platform/providers` | P0 |
+| PRV-04 | Instalacja i naprawa | `npm ci` z przypiętym lockfile do `agents/v<n>`, po potwierdzeniu i z widocznym poleceniem, postępem i błędem. Zastępuje `install_agents.py` dla użytkowników. | `bc-platform/providers` | P0 |
+| PRV-05 | Stan logowania | Pasywny status z adaptera lub CLI (zasada 3). „Niezalogowany” tylko przy jednoznacznym sygnale, w innym razie „Wymaga uwagi”. | `bc-agent/auth` | P0 |
+| PRV-06 | Logowanie i wylogowanie | Metody `terminal` w terminalu systemowym, `agent` przez `authenticate` (zasada 2), potem ponowne sprawdzenie. | `bc-agent/auth` | P0 |
+| PRV-07 | Klucze API | Pole „Klucz API” na dostawcę, pęk kluczy systemu, zmienna tylko dla procesu adaptera | `bc-platform/secrets` | P1 |
+| PRV-08 | Prywatność i telemetria dostawców | Notatka o przepływie danych i przełączniki telemetrii dostawców (zasada 8) | `bc-ui/settings` | P1 |
+| PRV-09 | Aktualizacje adapterów | Porada „Dostępna wersja X” z manifestu. Aktualizacja jak instalacja, z możliwością powrotu do poprzedniej wersji (AGT-22). | `bc-platform/providers` | P1 |
+| PRV-10 | Własna ścieżka CLI i katalog konfiguracji | `CLAUDE_CODE_EXECUTABLE`, `CODEX_PATH`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` na instancję (AGT-06) | `bc-engine/settings` | P2 |
+
+### 6.16 Narzędzia projektu bez Pythona
+
+Python obsługuje dziś dwie rzeczy: narzędzia wydania (`release.py`, `macos_release.py`, `test_release.py`) i instalator adapterów dla użytkowników (`install_agents.py`). **Użytkownik końcowy nie powinien potrzebować Pythona.** PRV-04 przenosi instalację adapterów do aplikacji, a `install_agents.py` zostaje tylko dla deweloperów. Narzędzia wydania przenosimy do wzorca [`cargo xtask`](https://github.com/matklad/cargo-xtask). To osobny pakiet `xtask` w workspace, wywoływany przez `cargo xtask release|sign-macos|test-release`. Jedyną zależnością zostaje wtedy Cargo, a CI nie potrzebuje `setup-python`. Migracja jest osobnym zadaniem i zachowuje dokładnie obecne kontrole podpisu i notaryzacji (§10).
 
 ## 7. Biblioteki i kryteria wyboru
 
