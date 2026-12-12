@@ -32,6 +32,9 @@ jobs:
         with:
           python-version: "3.13"
       - run: rustup toolchain install stable --profile minimal
+      - name: Install native GPUI dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/install-linux-deps.sh
       - name: Test release packaging
         run: python scripts/test_release.py -v
       - name: Build native archive

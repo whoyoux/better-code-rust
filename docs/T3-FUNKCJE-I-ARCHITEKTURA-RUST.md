@@ -6,7 +6,7 @@ Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo
 
 **Status dokumentu.** To projekt rozwiązania i lista warunków odbioru. Oznaczenie „PoC” odnosi się do osobnego repozytorium `better-code-rust-poc`. W tym repozytorium bieżący stan kodu opisuje [README](../README.md). Żadna pozycja w katalogu nie jest sama w sobie dowodem wdrożenia ani pomyślnego testu.
 
-[Decyzje](#decyzje) · [Katalog](#katalog) · [Architektura](#architektura) · [Systemy](#platformy) · [ACP](#acp) · [Motywy](#motywy) · [Migracja PoC](#poc) · [Plan prac](#plan) · [Testy](#testy) · [Źródła](#zrodla)
+[Decyzje](#decyzje) · [Katalog](#katalog) · [Architektura](#architektura) · [Systemy](#platformy) · [Aktualizacje](#aktualizacje) · [ACP](#acp) · [Motywy](#motywy) · [Migracja PoC](#poc) · [Plan prac](#plan) · [Testy](#testy) · [Źródła](#zrodla)
 
 ## 0. Jak korzystać z planu
 
@@ -28,6 +28,7 @@ Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo
 | Trzy profile i jeden adapter ACP v1 | Dostępne funkcje wynikają z negocjacji, konfiguracji sesji i lokalnej polityki. Wersję v2 Preview sprawdzamy osobno. Wspólny interfejs nie obiecuje identycznych funkcji u każdego agenta. |
 | Jeden model otwartego dokumentu dla edytora, narzędzi i obserwatora plików | Zapis wykrywa konflikt z dyskiem, chroni niezapisane zmiany i zachowuje końce linii. Zmiany niezależnych procesów wykrywamy również poza ACP. |
 | Warstwa systemowa, testy natywne i opcjonalny WebView | Czat, zgody, pliki, Git i motywy działają bez komponentu przeglądarki. Na natywnym Waylandzie wymagamy użytecznego widoku zastępczego HTML. |
+| Aktualizacje aplikacji z GitHub Releases od pierwszego wydania | Klient pobiera pakiet w tle. Instalator podmienia program po bezpiecznym wyjściu. Pierwsza publiczna wersja musi już umieć odebrać następną. |
 | Motyw jako wersjonowane dane, oddzielone od renderowania | Użytkownik może wybrać bazę i zmienić jeden kolor. Aplikacja zachowuje ostatni prawidłowy wygląd po błędzie pliku. |
 | Rozszerzenia rejestrowane w kodzie | Panele, akcje, narzędzia MCP i widoki wyników mają własne rejestry. Zewnętrzni agenci i serwery używają protokołów. Nie utrzymujemy ABI wtyczek Rust. |
 
@@ -70,13 +71,13 @@ Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo
 | L. Głos | VOI | 3 | 0 | 0 | 0 | 3 | 0 |
 | M. Automatyzacje | AUT | 4 | 0 | 0 | 1 | 3 | 0 |
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
-| O. Powłoka desktop | DSK | 10 | 2 | 2 | 4 | 2 | 0 |
+| O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **215** | **49** | **57** | **61** | **47** | **1** |
+| **Razem w katalogu** | | **215** | **50** | **57** | **60** | **47** | **1** |
 
-**214 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 106 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**214 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 107 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
-**Proponowana korekta P0 z 44 do 49.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). To wymagania potrzebne do odbioru dnia 0. Nie dodano nowych identyfikatorów. Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
+**Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
 ## 4. Funkcje szczegółowo
 
@@ -355,7 +356,7 @@ Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo
 |---|---|---|---|---|
 | DSK-01 | Przywracanie okna i układu paneli po restarcie | `WindowBounds` + `workspace_state` w SQLite | `bc-app` | P1 |
 | DSK-02 | Pojedyncza instancja + aktywacja istniejącego okna | Blokada katalogu danych od M0. Aktywacja przez lokalny kanał IPC z weryfikacją użytkownika i ograniczonym zestawem komend. | `bc-app` | P2 |
-| DSK-03 | Automatyczne aktualizacje (kanały, release notes) | Podpisane wydania dla platform z §6.13. Aktualizacje według sposobu instalacji, np. przez menedżer pakietów. | `bc-app` | P2 |
+| DSK-03 | Automatyczna aktualizacja aplikacji z GitHub Releases | Domyślnie kanał stabilny, pobieranie w tle, opis zmian, weryfikacja podpisu, instalacja po wyjściu lub na żądanie i przywracanie poprzedniej wersji (§6.14). | `bc-engine/updates` | P0 |
 | DSK-04 | Shim CLI (`bc .` otwiera projekt) | Polecenie `better-code .` z jawną ścieżką. Zachowujemy istniejące systemowe polecenie `bc`. | `bc-app` | P2 |
 | DSK-05 | Wykrywanie agentów po starcie z ikony | Ścieżka ustawiona przez użytkownika, katalog instalatora i bezpieczna lista lokalizacji. Import środowiska powłoki po wyborze użytkownika (§6.13). | `bc-platform/process` | P0 |
 | DSK-06 | Menu aplikacji, menu kontekstowe | Natywne menu, gdy jest obsługiwane, i menu kontekstowe GPUI Kit. Źródłem operacji jest wspólny rejestr akcji. | `bc-ui` | P1 |
@@ -499,6 +500,13 @@ Podstawą jest [ACP v1](https://agentclientprotocol.com/protocol/v1/initializati
 | Kilo Code · `kilo` | `kilo.exe` z argumentem `acp` | `kilo` z argumentem `acp` | Sprawdzić sumę archiwum, format ZIP lub tar.gz, prawo wykonania oraz dostępność modelu. |
 
 **Instalacja.** Dopuszczamy jawnie wybraną lokalną instalację lub manifest zatwierdzonych dystrybucji z wersją, platformą i sumą. Rejestr jest katalogiem do wyszukiwania. Aktualizacja katalogu sama nie uruchamia nowego kodu. Pokazujemy źródło i wersję przed instalacją. Dla archiwów weryfikujemy zaufany skrót, rozmiar i ścieżki, odrzucamy wyjścia poza katalog oraz podejrzane dowiązania. Instalujemy w osobnym katalogu wersji. Aktywny profil zmieniamy po udanym teście połączenia, zachowując poprzednią wersję.
+
+**Znane obejścia dla Kilo Code (7.8.32, sprawdzone 12 grudnia 2026 r.).** Profil Kilo w `bc-agent` ma dwa ustawienia, które usuwają zawieszanie się `session/prompt`:
+
+- `KILO_CLIENT=acp` w środowisku procesu agenta (tylko gdy użytkownik nie ustawił własnej wartości). Bez tego Kilo udostępnia modelowi własne narzędzie pytań i czeka na odpowiedź, której ACP nie przekaże. Tak samo robi T3 Code ([pingdotgg/t3code#40123](https://github.com/pingdotgg/t3code/pull/40123)).
+- **Keepalive stdin na Windows.** Przy każdym kroku modelu Kilo uruchamia `git config --get remote.origin.url` z odziedziczonym potokiem stdin ACP. Na synchronicznym potoku Windows proces `git` czeka, aż oczekujący odczyt Kilo się zakończy, czyli do następnej linii od klienta ([Kilo-Org/kilocode#10768](https://github.com/Kilo-Org/kilocode/issues/10768), poprawka upstream w [#15374](https://github.com/Kilo-Org/kilocode/pull/15374) jeszcze nie wydana). Podczas aktywnej tury co 300 ms wysyłamy pustą linię. Pustą linię odczytuje Kilo i ją ignoruje. Wszystkie zapisy do stdin przechodzą przez jeden wątek, który przyjmuje tylko kompletne linie, więc keepalive nie może wejść w środek wiadomości JSON-RPC (test `keepalive_never_splits_a_message`). Obejście `.kilo/config.json` z `project.id` też działa, ale zapisuje plik w repozytorium użytkownika, a `KILO_CONFIG` ani `KILO_CONFIG_CONTENT` nie pomagają. Usuniemy keepalive, gdy przypięta wersja Kilo będzie zawierać poprawkę.
+- Gdy Kilo przywróci jako domyślny model do obrazów (`kilo/google/gemini-3-pro-image`), wybieramy `kilo/kilo-auto/free`. Darmowy model potrzebuje około 45 s na krok, co mieści się w 120-sekundowym limicie bezczynności.
+
 
 Dla npm sprawdzamy Node i obsługiwaną wersję, instalujemy w prywatnym katalogu z przypiętym drzewem zależności i kontrolą integralności. Start z już zainstalowanego pakietu nie pobiera `latest` i nie szuka modułów w repozytorium projektu. Błąd jednego profilu nie blokuje pozostałych. Bez internetu użytkownik nadal otworzy historię i pliki. Dostęp do modelu zależy od wybranej usługi.
 
@@ -687,7 +695,7 @@ Przy zmianie formatu danych najpierw dodajemy zgodny odczyt i migrację przykła
 | Przechowywanie sekretów | Credential Manager | Keychain | Secret Service, przy braku usługi wyłącznie pamięć sesji |
 | Skróty i dane wejściowe | Ctrl, AltGr, IME, skala per monitor | Cmd, Option, menu systemowe, zamknięcie okna i zakończenie aplikacji | Ctrl, AltGr, IME, schowek, przeciąganie i okna dialogowe na obu backendach |
 | Instancja i IPC | Blokada danych i named pipe z kontrolą użytkownika | Blokada danych i prywatne gniazdo Unix | Blokada danych i gniazdo w prywatnym katalogu czasu wykonania |
-| Pierwsza dystrybucja | Instalator lub archiwum, weryfikacja podpisu | Pakiet `.app`, podpis i notaryzacja przy wydaniu | Najpierw paczka dla systemu referencyjnego, jawne zależności i test bez opcjonalnego WebKitGTK |
+| Pierwsza dystrybucja z aktualizacjami | Podpisany instalator użytkownika | Podpisana i notaryzowana aplikacja `.app` z instalatora `.pkg` | AppImage w katalogu użytkownika, test bez opcjonalnego WebKitGTK |
 
 **Reguły implementacji.**
 
@@ -696,6 +704,51 @@ Przy zmianie formatu danych najpierw dodajemy zgodny odczyt i migrację przykła
 - Na Windows przypisujemy proces do Job Object przed uruchomieniem potomków i sprawdzamy błąd przypisania. Na Unix tworzymy osobną grupę, prosimy o zakończenie, czekamy ograniczony czas, zatrzymujemy pozostałe procesy i odbieramy status dziecka. Grupa nie gwarantuje sprzątania po awarii rodzica. Po awarii aplikacji odrębny nadzorca ma wykryć zamknięcie kanału rodzica i posprzątać grupę. Ten przypadek wymaga osobnego testu. Nie zabijamy procesu wyłącznie na podstawie starego PID.
 - Pliki i argumenty pozostają w `PathBuf` i `OsString` do granicy konkretnego protokołu. Lokalna reprezentacja ścieżki w bazie powinna być odwracalna (bajty na Unix, jednostki UTF-16 na Windows, oznaczenie formatu). Jeśli protokół nie przeniesie nazwy bezstratnie, wyjaśniamy ograniczenie. Testujemy Unicode, spacje, wielkość liter, długie ścieżki, symlinki, junctions, CRLF i LF.
 - Pakiet podstawowy i wariant z WebView budujemy oddzielnie. Umieszczenie zależności w `Option` w kodzie nie usuwa dynamicznego linkowania. Jeżeli jeden pakiet Linux ma startować przy braku WebKitGTK, wersja bazowa musi być od niego niezależna również w pliku wykonywalnym.
+
+<a id="aktualizacje"></a>
+
+### 6.14 Automatyczne aktualizacje z GitHub Releases (DSK-03)
+
+**Oczekiwane zachowanie.** Po jednorazowej instalacji użytkownik otrzymuje następne stabilne wersje bez ręcznego pobierania i rozpakowywania plików. Przykładowo podczas pracy na 0.1.0 pojawia się wydanie 0.1.1. Aplikacja pobiera je w tle i wyświetla „Wersja 0.1.1 gotowa” z opcjami **Co nowego**, **Uruchom ponownie teraz** i **Przy wyjściu**. Jeśli użytkownik nic nie wybierze, instalacja nastąpi po następnym bezpiecznym zakończeniu programu. Nie otwieramy ponownie aplikacji, którą użytkownik zamknął.
+
+W [T3 Code](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/apps/desktop/src/updates/DesktopUpdates.ts#L1186-L1205) sprawdzanie działa po uruchomieniu, cyklicznie i po wybudzeniu. [Panel boczny T3](https://github.com/pingdotgg/t3code/blob/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302/apps/web/src/components/sidebar/SidebarUpdatePill.tsx#L322-L352) rozróżnia pobieranie i instalację. W Better Code domyślnie automatyzujemy oba kroki. Aktualizowanie agentów ACP ma osobne ustawienia i przebieg (AGT-22).
+
+#### Zachowanie klienta
+
+1. Po pierwszym wyświetleniu okna odczekaj około 15 sekund. Sprawdzaj co godzinę i po wybudzeniu, jeśli minął termin. Łącz równoczesne żądania ze wszystkich okien. Awaria sieci nie blokuje startu. Po błędzie zwiększaj odstęp między próbami, uwzględniając ograniczenia GitHuba.
+2. Sprawdź [ostatnie stabilne wydanie](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) przez `GET /repos/whoyoux/better-code-rust/releases/latest`. Publiczny klient działa bez tokenu. Pomijaj szkice, wersje testowe i wersje nieprzewyższające zainstalowanej według [SemVer](https://semver.org/). Dobieraj plik do systemu, architektury, ABI i rodzaju instalacji. Brak odpowiedniej paczki pozostawia obecną wersję.
+3. Pobierz i sprawdź podpisany manifest. Wyświetl wersję docelową, rozmiar i postęp. Pobieraj do prywatnego pliku tymczasowego z limitem rozmiaru. Niepełny plik nie może przejść do instalacji. Po wznowieniu lub restarcie sprawdź go ponownie. Zweryfikowany pakiet oznacz jako gotowy do instalacji.
+4. Przy wyjściu albo po wybraniu restartu sprawdź wszystkie okna i sesje. Wstrzymaj przyjmowanie nowych zadań. Aktywny agent, oczekująca zgoda, zapis pliku lub operacja Git odraczają automatyczną instalację. Pokaż przeszkodę, pozwól poczekać albo anulować restart. Nie kończ tury za użytkownika. Przy niezapisanych plikach obowiązuje zwykły dialog zapisu. Anulowanie wyjścia przywraca działanie kolejki.
+5. Zapisz szkice i układ okien, zamknij sesje, opróżnij kolejkę zapisu i zamknij bazę. Przekaż gotowy pakiet instalatorowi, który poczeka na zakończenie procesu i podmieni program. Na macOS samo zamknięcie okna nie oznacza zakończenia procesu. Awaria, uśpienie i wymuszone ubicie procesu nie są zgodą na instalację.
+
+W **Ustawieniach → Aktualizacje** pokazujemy bieżącą wersję, ostatnie sprawdzenie, opis zmian, przycisk „Sprawdź teraz” oraz tryby „Automatycznie”, „Tylko powiadamiaj” i „Ręcznie”. W M1 obsługujemy kanał stabilny. Kanał beta można dodać później jako świadomy wybór użytkownika. Projekt, agent i narzędzia MCP nie mogą zmienić źródła, kluczy ani polityki instalacji.
+
+#### Podział odpowiedzialności
+
+| Moduł | Zadanie |
+|---|---|
+| `bc-engine/updates` | Jeden koordynator na proces. Zarządza harmonogramem i stanami `Idle → Checking → Downloading → Verifying → Ready → Applying`. W trybie powiadomień czeka w `Available`. Przechowuje powód odroczenia i umożliwia ponowienie po błędzie. |
+| `bc-platform/updates` | Implementuje porty `UpdateSource` i `UpdateInstaller`. Pobiera wydania, sprawdza pakiety i współpracuje z instalatorem systemowym. Wersja deweloperska z Cargo nie nadpisuje plików z kompilacji. Instalację zarządzaną przez menedżer pakietów aktualizuje jej właściciel. |
+| `bc-ui` | Jeden stan widoczny w pasku bocznym i ustawieniach. Opis zmian wyświetlany bez wykonywania kodu z treści wydania. |
+| `bc-app` i `bc-store` | Inicjalizacja instalatora, koordynacja zamknięcia okien, bezpieczna migracja danych i potwierdzenie prawidłowego startu. |
+
+Pierwszym kandydatem do próby na trzech systemach jest [Velopack dla Rust](https://docs.velopack.io/getting-started/rust). Sprawdzamy uruchomienie `VelopackApp` przed GPUI, przekazanie zweryfikowanego zestawu plików przez [FileSource](https://docs.rs/velopack/latest/velopack/sources/struct.FileSource.html) oraz [instalację po wyjściu z opcjonalnym restartem](https://docs.rs/velopack/latest/velopack/struct.UpdateManager.html#method.wait_exit_then_apply_updates). W M1 używamy pełnych paczek. Próba ma wykazać, że instalator używa dokładnie zweryfikowanej wersji, bez ponownego wybierania pakietu z sieci.
+
+#### Od tagu do instalacji
+
+- **Dziś** [workflow release.yml](../.github/workflows/release.yml) i [skrypt pakowania](../scripts/release.py) tworzą archiwa testowe oraz sumy SHA-256. Są dostępne jako artefakty Actions. Nie publikują wydań ani paczek do samoczynnej instalacji.
+- **Docelowo** zatwierdzony tag `vX.Y.Z` musi odpowiadać wersji `bc-app`. Osobne zadanie wydaniowe po testach buduje [instalatory i pełne paczki aktualizacji](https://docs.velopack.io/distributing/overview) dla trzech platform. Dla Velopack oznacza to także pliki `*-full.nupkg` oraz indeksy `releases.{channel}.json` z osobnymi nazwami dla każdej platformy. Zwykłe kompilacje i PR-y nie mają dostępu do kluczy ani do publikacji.
+- **Podpisy** obejmują końcowe pliki po podpisaniu kodu na Windows i po podpisaniu oraz notaryzacji na macOS. Dla wszystkich systemów tworzymy `update-v1.json` z identyfikatorem produktu, wersją schematu, wersją aplikacji, kanałem, tagiem, platformami, nazwami, rozmiarami i skrótami SHA-256 plików. Podpisujemy dokładne bajty manifestu, np. przy użyciu [Minisign](https://docs.rs/minisign-verify/latest/minisign_verify/). Klucz publiczny trafia do aplikacji. Przed zmianą klucza wydajemy wersję przejściową ufającą obu kluczom.
+- **Publikacja** następuje dopiero po dołączeniu kompletu paczek, manifestu, podpisu i opisu zmian do [szkicu GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Wydanie stabilne oznaczamy jako najnowsze po sprawdzeniu kompletności. Zalecane są niezmienne wydania. Poprawkę dostarczamy pod wyższym numerem.
+- **Weryfikacja** wiąże manifest, podpis, indeks i paczkę z tym samym wydaniem. Klient odrzuca błędny podpis, niezgodność produktu, wersji lub kanału, obce ścieżki, starszą wersję i niezgodne skróty. Suma pobrana obok pliku bez uwierzytelnionego manifestu nie wystarcza. Przed przekazaniem do instalatora sprawdzamy ponownie pliki i uprawnienia katalogu.
+
+#### Odzyskiwanie po błędzie
+
+Przed podmianą zachowujemy ostatnią działającą wersję, identyfikator próby i zgodną kopię danych potrzebnych do migracji, w tym [spójną kopię SQLite](https://www.sqlite.org/backup.html). Informacja o aktualizacji i dane użytkownika znajdują się poza katalogiem instalacji. Brak miejsca lub błąd kopii zatrzymuje podmianę.
+
+Pierwszy start nowej wersji sprawdza migracje, bazę i inicjalizację okna przed przyjęciem nowych zapisów i uruchomieniem agentów. Brak sieci lub logowania do agenta nie oznacza awarii programu. Przy instalacji bez restartu kontrola następuje dopiero przy następnym uruchomieniu.
+
+Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI nie otworzy okna. Po potwierdzonej awarii wraca do ostatniej działającej wersji i zgodnego stanu danych, blokuje ponowną instalację wadliwego wydania oraz wyjaśnia problem. Nie przywraca automatycznie starej bazy, jeżeli powstały już nowsze dane użytkownika. W takiej sytuacji zachowuje oba stany i włącza tryb naprawy. Ten mechanizm wymaga własnego testu poza standardową instalacją Velopack.
 
 ## 7. Biblioteki i kryteria wyboru
 
@@ -708,6 +761,7 @@ Przy zmianie formatu danych najpierw dodajemy zgodny odczyt i migrację przykła
 | Pliki i Git | `notify`, `similar`, Git CLI | Test zmiany nazwy, utraconych zdarzeń, zewnętrznego zapisu i repozytorium bez HEAD. |
 | System | `directories` lub natywne API, `keyring`, `windows`, `rustix`, `portable-pty` | Sprawdzone funkcje Cargo i brakujące usługi systemowe, PTY dopiero w M2. |
 | Motywy | `serde`, `schemars`, `palette` oraz adapter do `gpui-component` | Testy dziedziczenia, kluczy serializacji, zmiany palety i błędów. |
+| Aktualizacje aplikacji | `velopack` i `vpk`, `semver`, `minisign-verify`, `sha2` | Próba instalacji wersji N, aktualizacji do N+1 i powrotu po błędzie na każdym systemie (§6.14). |
 | Rozszerzenia | `rmcp`, opcjonalne `gpui-webview` i `wry`, później `alacritty_terminal` | Izolacja zależności, zgodność protokołu i osobny test pakietu na czystym systemie. |
 
 Kandydaci w tabeli nie są deklaracją instalacji. Współdzielone wersje umieszczamy w `workspace.dependencies`, wersje przechodnie utrwalamy w `Cargo.lock`. Przed dystrybucją sprawdzamy licencje oraz warunki każdego faktycznie wybranego pakietu i archiwum agenta. Implementację Zeda traktujemy jako materiał porównawczy.
@@ -737,13 +791,14 @@ Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje nie
 | M0a · próba techniczna | Rdzeń cyklu tury, testy w CI, minimalne okno, uruchamianie agentów, ACP i obserwacja zakończenia procesów | Okno otwiera się na trzech systemach bez WebView. Każdy profil przechodzi inicjalizację, rzeczywistą turę i test Stop. Wyniki w macierzy §10. |
 | M0b · pierwszy pełny przepływ | `bc-engine`, SQLite, projekt, wątek, powiązanie sesji, tekst, zgoda, przerwanie, zapis i ponowne otwarcie | Jedna ścieżka wysłania dla wszystkich profili. Awaria po wysłaniu nie powoduje powtórki. Odmowa i anulowanie działają podczas streamingu. |
 | M0c · przeniesienie podstaw PoC | Pliki, edytor, status Git, stronicowanie, ustawienia, motywy JSON i odświeżanie | Ten sam plik z edytora i ACP wykrywa konflikt. Zły motyw nie psuje okna. Dwa projekty nie mieszają danych. |
-| **M1 · pierwsze wydanie użytkowe** | Wszystkie P0, w tym instalacja i logowanie, opcje sesji, kolejka, załączniki, zgody, selektor motywu oraz diagnostyka | Pełny odbiór z §10. Brak wyniku na jednym systemie albo dla jednego agenta blokuje deklarację dnia 0. |
+| M0d · próba aktualizacji | Dwie wersje minimalnego `bc-app`, testowe klucze i odseparowane wydania próbne. Sprawdzić pakowanie i instalację z §6.14, zanim wybierzemy instalator na stałe. | Na Windows, macOS i Linuksie wersja N pobiera N+1, aktualizuje się po wyjściu i potrafi wrócić po nieudanym starcie. |
+| **M1 · pierwsze wydanie użytkowe** | Wszystkie P0, w tym instalacja i logowanie, opcje sesji, kolejka, załączniki, zgody, selektor motywu, aktualizacje z GitHub Releases oraz diagnostyka | Pełny odbiór z §10. Pierwsza publiczna instalacja zawiera mechanizm aktualizacji i klucz weryfikacyjny. Brak wyniku na jednym systemie albo dla jednego agenta blokuje deklarację dnia 0. |
 | M2 · praca z kodem i personalizacja | Worktree, punkty przywracania, diff tury, terminal interaktywny, commit i push, generator palety i edytor motywów | Pełna ścieżka od promptu do przejrzenia i zatwierdzenia zmian. Zapisany motyw można przenieść między systemami. |
 | M3 · integracje agentów | Dodatkowe profile, konta, przenoszenie kontekstu, zużycie | Czwarty agent ACP dodany bez zmian w widoku rozmowy. Przeniesienie historii wymaga podglądu zakresu. |
 | M4 · narzędzia | Konfiguracja serwerów, własne MCP, `html_render`, delegowanie i bezpieczne prośby o wartości | Narzędzie przechodzi testy uprawnień, limitów, nieznanego wyniku i cofnięcia dostępu po zamknięciu sesji. |
 | M5–M6 · dalsze funkcje | Wyszukiwanie, organizacja wątków, kolejne okna, PR i CI, opcjonalne automatyzacje, głos | Osobne kryteria odbioru dla wybranych funkcji. |
 
-**Przypisanie 49 pozycji P0 do prób odbioru.** Zakresy uwzględniają oba końce. Pozycje warunkowe sprawdzamy w dwóch wariantach, z funkcją i bez niej.
+**Przypisanie 50 pozycji P0 do prób odbioru.** Zakresy uwzględniają oba końce. Pozycje warunkowe sprawdzamy w dwóch wariantach, z funkcją i bez niej.
 
 | Scenariusz | ID |
 |---|---|
@@ -752,6 +807,7 @@ Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje nie
 | Wysłanie i odbiór | CMP-01, CMP-04, CMP-06–07, TML-01–04, TML-06–10, TML-12 |
 | Wygląd i konfiguracja | SET-01–03, SET-08, SET-14–17, SET-19 |
 | Awaria i diagnostyka | DIA-01, DIA-04 |
+| Aktualizacja i powrót do poprzedniej wersji | DSK-03 |
 
 <a id="testy"></a>
 
@@ -759,12 +815,22 @@ Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje nie
 
 **Niezaznaczone pola oznaczają brak potwierdzenia.** To lista przyszłych prób nowej aplikacji. Budowanie biblioteki i odtwarzanie nagrań ACP nie zastępują rzeczywistej sesji agenta na danej platformie.
 
-| Środowisko | Claude Code ACP | Codex ACP | Kilo Code ACP | Pliki i Git | Motywy i okna |
-|---|---|---|---|---|---|
-| Windows 11 x86_64 | ☐ | ☐ | ☐ | ☐ | ☐ |
-| macOS arm64 | ☐ | ☐ | ☐ | ☐ | ☐ |
-| Linux x86_64 X11 | ☐ | ☐ | ☐ | ☐ | ☐ |
-| Linux x86_64 Wayland bez XWayland | ☐ | ☐ | ☐ | ☐ | ☐ |
+| Środowisko | Claude Code ACP | Codex ACP | Kilo Code ACP | Pliki i Git | Motywy i okna | Aktualizacja i powrót |
+|---|---|---|---|---|---|---|
+| Windows 11 x86_64 | ☐ | ☐ | ☐ | ☐ | ☐ | ☐ |
+| macOS arm64 | ☐ | ☐ | ☐ | ☐ | ☐ | ☐ |
+| Linux x86_64 X11 | ☐ | ☐ | ☐ | ☐ | ☐ | ☐ |
+| Linux x86_64 Wayland bez XWayland | ☐ | ☐ | ☐ | ☐ | ☐ | ☐ |
+
+**Próba M0a, Windows 11 x86_64, 12 grudnia 2026 r.** (`cargo run -p bc-app --example acp_probe -- all --live`, katalogi tymczasowe, bez narzędzi). To nie jest pełny odbiór z macierzy powyżej, tylko potwierdzenie ścieżki ACP:
+
+| Profil | initialize + session/new | Tura z odpowiedzią (`end_turn`) | Stop (`cancelled`) |
+|---|---|---|---|
+| Claude Code (`claude-agent-acp` 0.117.1) | ✅ | ✅ | ✅ |
+| Codex (`codex-acp` 2.14.1) | ✅ | ✅ we wcześniejszej próbie; ponownie zablokowane limitem konta ChatGPT do 22:28 | ✅ we wcześniejszej próbie |
+| Kilo Code (7.8.32, `kilo/kilo-auto/free`) | ✅ | ✅ po obejściach z §ACP, także tura z narzędziem `glob` | ✅ |
+
+Okno GPUI (rozmowy, odpowiedź markdown, composer z wyborem agenta) renderuje się na Windows przez `--features bc-ui/visual-test`. macOS i Linux: na razie tylko kompilacja krzyżowa `bc-core`, `bc-engine`, `bc-agent`, `bc-platform` z testami.
 
 Dla każdej próby zapisujemy rewizję aplikacji, wersję systemu, CPU, backend okna, wersję adaptera i protokołu, wynik oraz link do raportu bez treści rozmów i poświadczeń.
 
@@ -775,10 +841,18 @@ Dla każdej próby zapisujemy rewizję aplikacji, wersję systemu, CPU, backend 
 - Agenci odtwarzani z transkryptów. Błędne JSON-RPC, zerwanie strumienia, pełna kolejka, brak opcjonalnej funkcji, nadmiar stderr i brak odpowiedzi na Stop.
 - Dwa projekty, repozytorium bez commita, worktree, nazwy ze spacjami i Unicode, zmiana na dysku przy niezapisanym buforze, usunięcie pliku i próba wyjścia poza katalog.
 - Zmiana pojedynczego tokenu, brakująca baza, cykliczne dziedziczenie, błędna paleta, cofnięcie podglądu oraz zapis przez zmianę nazwy pliku.
+- DSK-03 na lokalnych danych testowych. Brak wydania, `0.10.0` po `0.9.9`, wersja testowa na kanale stabilnym, zły system lub CPU, podrobiony manifest, uszkodzony plik, zerwanie pobierania i próba instalacji starszej wersji.
 
 **Przed wydaniem na natywnych pulpitach.** Uruchomienie z ikony na czystym profilu. Instalacja lub wskazanie agenta, logowanie i dwie tury we wspólnym kontekście. Zgoda, odmowa i anulowanie podczas pracy, zmiana pliku w testowym repo, sprawdzenie diffu, restart, odczyt historii oraz brak niechcianych potomków po zamknięciu. Próba z wyłączoną siecią i z niedostępnym magazynem sekretów. Brak funkcji opcjonalnej wymaga czytelnej informacji, bez udawania powodzenia.
 
 Na każdym pulpicie sprawdzamy jeszcze skróty, wpisywanie polskich znaków, IME, przeciąganie pliku, schowek, skalowanie, przejście między monitorami, podgląd motywu i odzyskanie wyglądu po błędzie. Próby z prawdziwymi agentami wykonujemy w kontrolowanym środowisku testowym z osobnymi kontami i limitem kosztów, poza publicznym zadaniem CI.
+
+**Próba DSK-03 na każdym pulpicie.** Zainstalować wersję N z testowego instalatora. Przygotować wątek, szkic i własny motyw. Opublikować N+1 w odizolowanym repozytorium testowym. Poniższe scenariusze muszą przejść na każdym systemie.
+
+1. Aktualizacja pobiera się bez ręcznego otwierania przeglądarki. Utrata sieci lub brak miejsca pozostawia działającą wersję N.
+2. Aktywna tura, zgoda, niezapisany plik i anulowanie zamknięcia nie powodują wymuszonego restartu. Dwa okna inicjują tylko jedno pobranie.
+3. „Uruchom ponownie teraz” otwiera N+1. W oddzielnej próbie zwykłe wyjście kończy aplikację i dopiero następne uruchomienie otwiera N+1. Historia, szkic i motyw pozostają dostępne. Żaden prompt nie jest wysłany powtórnie.
+4. Wariant z kontrolowaną awarią migracji lub startu przed otwarciem okna przywraca działającą wersję N. Po ponownym uruchomieniu klient nie wpada w pętlę instalacji.
 
 <a id="zrodla"></a>
 

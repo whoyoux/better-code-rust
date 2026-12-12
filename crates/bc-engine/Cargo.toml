@@ -1,0 +1,14 @@
+[package]
+name = "bc-engine"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bc-core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+
+[lints]
+workspace = true

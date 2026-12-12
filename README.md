@@ -9,18 +9,40 @@ motywy z podglądem na żywo.
 - [Podział pakietów i przepływ danych](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#architektura)
 - [Integracja ACP](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#acp) i [motywy](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#motywy)
 - [Różnice między systemami](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#platformy)
+- [Plan automatycznych aktualizacji z GitHub Releases](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#aktualizacje)
 - [Etapy](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan) i [warunki odbioru](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)
 
 ## Stan projektu
 
-Początek M0a. Workspace Cargo zawiera [bc-core](crates/bc-core/src/run.rs),
-pierwsze reguły cyklu tury agenta. Rdzeń rozróżnia żądanie zatrzymania,
-potwierdzony wynik i utratę procesu. Ignoruje spóźnione zdarzenia innych tur.
+M0a (próba techniczna), większość zrobiona:
 
-Projekt nie ma jeszcze pliku wykonywalnego, GUI, SQLite ani połączeń z agentami.
-Działający prototyp z symulowanym czatem pozostaje w osobnym repozytorium
-`better-code-rust-poc`. Kolejny krok M0a to uruchomienie minimalnego okna
-bez WebView i test rzeczywistych sesji na trzech systemach.
+| Pakiet | Zawartość |
+|---|---|
+| [bc-core](crates/bc-core/src/run.rs) | reguły cyklu tury: Stop, wynik agenta, utrata procesu, spóźnione zdarzenia |
+| [bc-engine](crates/bc-engine/src/lib.rs) | sesja z jedną aktywną turą, granica między UI a agentem |
+| [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, Stop |
+| [bc-platform](crates/bc-platform/src/lib.rs) | uruchamianie adapterów w Job Object / grupie procesów, sprzątanie |
+| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, composer z wyborem agenta, jasny/ciemny motyw |
+
+Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
+([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
+Jeszcze brak: SQLite, zgód na narzędzia (prośby są na razie odrzucane),
+prób na natywnym macOS i Linuksie.
+
+### Uruchomienie
+
+Wymaga Node.js 22+ z npm. Adaptery ACP instaluje się raz, w przypiętych wersjach,
+do katalogu danych użytkownika:
+
+```sh
+python3 scripts/install_agents.py   # Windows: py -3 scripts/install_agents.py
+cargo run -p bc-app
+```
+
+Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
+Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
+Pełna tura i Stop: dodaj `--live`. Model wybierzesz zmiennymi
+`BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
 
 ## Sprawdzenie
 
@@ -85,6 +107,11 @@ kontrolnymi pozostają dostępne przez 14 dni.
 Tag wymaga obecności `bc-app` i dokładnej zgodności z `v<wersja pakietu>`.
 Taką samą kontrolę można wymusić lokalnie opcją `--tag v0.1.0`.
 Workflow nie tworzy tagów ani publicznych wydań w GitHub Releases.
+
+**Plan na pierwsze wydanie aplikacji.** Po zainstalowaniu Better Code program
+ma pobierać podpisane aktualizacje w tle i instalować je po bezpiecznym
+zakończeniu pracy. Użytkownik będzie mógł też wybrać „Uruchom ponownie teraz”.
+Obecne paczki testowe z Actions nie są źródłem aktualizacji.
 
 Testy pakowania uruchomisz poleceniem `python3 scripts/test_release.py -v`
 lub `py -3 scripts/test_release.py -v` na Windows. Korzystają z tymczasowych
