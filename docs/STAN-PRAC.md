@@ -43,9 +43,12 @@ Test GPUI wywoływał metody aplikacji. Bez uprawnień Dostępności nie sprawdz
 
 | Otwarte problemy | Odtworzenie i kryterium sprawdzenia |
 |---|---|
-| Node.js poza ścieżką aplikacji graficznej | Przy `PATH=/usr/bin:/bin:/usr/sbin:/sbin` adapter nie znajduje Node.js z Vite+. Odtworzono przez ustawienie zmiennej w procesie testowym. Po poprawce sprawdzić ładowanie modeli po starcie z Findera i Docka. |
-| Podpis paczki macOS | `codesign --verify` zgłosił błąd zasobów. Po podpisaniu lokalnej kopii ad hoc weryfikacja przeszła. Sprawdzić podpis gotowej paczki po rozpakowaniu oraz osobno zachowanie Gatekeepera przy pobraniu z przeglądarki. |
-| Sporadyczne zawieszenie próby Kilo | Pierwsza próba wyboru modelu nie zakończyła się przez 150 s. Trzy powtórzenia przeszły. Przy kolejnym wystąpieniu zapisać przebieg zdarzeń ACP i renderowania GPUI. Przyczyna pozostaje nieznana. |
+| Problem (12–13 grudnia 2026 r.) | Stan |
+|---|---|
+| Node.js poza ścieżką aplikacji graficznej | ✅ Naprawione w `c1a4787`. Launcher macOS szuka też w Vite+, Volta, nvm i Homebrew. Na MacBooku Air paczka uruchomiona przez `open` z `PATH=/usr/bin:/bin:/usr/sbin:/sbin` znalazła `~/.vite-plus/bin/node`. Claude Code (14), Kilo Code (413) i Codex (10) zwróciły modele. Nie sprawdzono Volta, samego nvm ani Homebrew na żywo. |
+| Podpis paczki macOS | ✅ Naprawione w `cf4f026`–`60adc45`. Na `macos-15` w Actions: Developer ID z hardened runtime, notaryzacja zaakceptowana, bilet zszyty. Na kopii z końcowego ZIP-a: `codesign --verify --strict` z wymaganiem Developer ID, `stapler validate` i `spctl`: `accepted, source=Notarized Developer ID`. Do sprawdzenia: pobranie przez przeglądarkę i pierwsze otwarcie na Macu użytkownika. |
+| Sporadyczne zawieszenie próby Kilo | ✅ Zabezpieczone w `c1a4787`. Zmiana ustawienia ma limit 10 s, potem `$/cancel_request` i można ją ponowić. Powiadomienie agenta nie kończy oczekującej zmiany. Na MacBooku: sonda 10/10 (4,3–4,7 s) i wybór modelu w GUI 5/5. Pierwotnego zawieszenia nie odtworzono, limit potwierdzają testy. |
+| Codex usuwa model z `config.toml` po zmianie | Ograniczenie adaptera: po wybraniu innego modelu `gpt-5.6-sol` znika z listy. Sonda zgłasza to jako WARN (`effed9d`). |
 
 ## Ostatnia kontrola wyboru modelu
 

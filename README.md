@@ -65,7 +65,8 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 ### Uruchomienie
 
 Gotowe paczki dla Windows, macOS i Linuksa są w
-[Releases](https://github.com/whoyoux/better-code-rust/releases) (wersje testowe, niepodpisane).
+[Releases](https://github.com/whoyoux/better-code-rust/releases) (wersje testowe; aplikacja macOS
+z podpisem Developer ID i notaryzacją Apple, Windows i Linux bez podpisu wydawcy).
 Każda zawiera `README.txt`, instalator agentów `install_agents.py` i sumę kontrolną `.sha256`.
 Z kodu źródłowego:
 
@@ -134,10 +135,21 @@ Skrypt pakuje program z `bc-app`, instrukcję i instalator adapterów ACP.
 | Platforma | Paczka aplikacji |
 |---|---|
 | Windows x64 | ZIP z `better-code.exe` |
-| macOS arm64 | tar.gz z `Better Code.app` |
+| macOS arm64 | ZIP z `Better Code.app` (podpis Developer ID, notaryzacja przy tagach) |
 | Linux x64 | tar.gz z `better-code` |
 
-Paczki testowe są niepodpisane. Adaptery ACP pobiera się osobno za pomocą instalatora.
+Adaptery ACP pobiera się osobno za pomocą instalatora. Windows i Linux nie mają
+jeszcze podpisu wydawcy.
+
+**Podpis macOS.** [`scripts/macos_release.py`](scripts/macos_release.py) importuje
+certyfikat Developer ID Application do tymczasowego pęku kluczy na runnerze, podpisuje
+aplikację z hardened runtime, wysyła ją do notaryzacji, zszywa bilet i sprawdza podpis,
+`stapler validate` oraz Gatekeepera (`spctl`) na kopii rozpakowanej z końcowego ZIP-a.
+Tag wymaga notaryzacji. Ręczne uruchomienie na `main` pozwala wybrać `adhoc`,
+`developer-id` albo `notarized`. Sekrety repozytorium: `CSC_LINK` (P12 w base64),
+`CSC_KEY_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
+Lokalnie na Macu: `python3 scripts/release.py --macos-sign` (pęk kluczy logowania)
+albo `--notary-profile <profil notarytool>`.
 
 ### GitHub Actions
 
