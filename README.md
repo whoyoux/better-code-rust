@@ -14,6 +14,9 @@ motywy z podglądem na żywo.
 
 ## Stan projektu
 
+**[Stan etapów i zadania do przekazania](docs/STAN-PRAC.md)** zawiera rewizje,
+wyniki prób i podział prac między agentów.
+
 M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w toku:
 
 | Pakiet | Zawartość |
@@ -34,8 +37,19 @@ jest oznaczona i nigdy nie jest wysyłana drugi raz. Rozmowa może pracować w f
 projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w danych
 aplikacji. Po ponownym połączeniu aplikacja wznawia sesję agenta przez `session/load`,
 więc agent pamięta wcześniejsze tury; gdy agent tego nie potrafi, UI mówi, że zaczyna
-od zera. Chipy w composerze wybierają model (z logo dostawcy i wyszukiwarką przy
-długich listach, np. ponad 400 modeli w Kilo), poziom rozumowania i tryb agenta
+od zera.
+
+### Wybór modelu przed pierwszą wiadomością
+
+Kliknij logo lub nazwę Claude Code, Codex albo Kilo Code w polu wiadomości.
+Możesz też kliknąć **Wybierz model** lub nazwę bieżącego modelu. Aplikacja otworzy
+sesję ACP i pokaże modele dostępne dla tego agenta. Tekst pozostaje szkicem
+do wysłania. W istniejącej rozmowie model można zmieniać między turami.
+Ta funkcja powstała po wydaniu `v0.1.0`. Aby ją sprawdzić, uruchom aktualny kod
+poleceniem `cargo run -p bc-app --locked`.
+
+Przy długich listach pojawia się wyszukiwarka. Obok modelu można wybrać
+dostępny poziom rozumowania i tryb agenta
 (np. Manual / Accept edits / Auto w Claude Code, Read-only / Full access w Codex,
 code / ask / plan w Kilo). Listy, nazwy i opisy pochodzą od agenta; nowy model może
 przynieść inne poziomy rozumowania. Wybór jest zapamiętany dla wątku, a nowe rozmowy
@@ -109,20 +123,15 @@ Skrypt uruchamia testy i kompilację całego workspace z `--release --locked`
 dla architektury lokalnego kompilatora. W katalogu `dist/` zapisuje archiwum
 oraz plik `.sha256`. Nazwa zawiera wersję pakietu i docelową platformę Rust.
 
-**Na obecnym etapie** paczka `bc-core` zawiera bibliotekę `.rlib` i informacje
-o wersji kompilatora. Do uruchomienia aplikacji potrzebny będzie pakiet `bc-app`.
-Gdy dołączy do workspace, skrypt automatycznie wybierze jego program
-wykonywalny. Przy kilku programach ustaw `package.default-run` w manifeście
-`bc-app`.
+Skrypt pakuje program z `bc-app`, instrukcję i instalator adapterów ACP.
 
-| Platforma | Przyszła paczka aplikacji |
+| Platforma | Paczka aplikacji |
 |---|---|
 | Windows x64 | ZIP z `better-code.exe` |
 | macOS arm64 | tar.gz z `Better Code.app` |
 | Linux x64 | tar.gz z `better-code` |
 
-Paczki służą do testowania. Skrypt nie podpisuje aplikacji, nie wykonuje
-notaryzacji i nie dołącza zewnętrznych bibliotek ani zasobów.
+Paczki testowe są niepodpisane. Adaptery ACP pobiera się osobno za pomocą instalatora.
 
 ### GitHub Actions
 
@@ -134,7 +143,8 @@ kontrolnymi pozostają dostępne przez 14 dni.
 
 Tag wymaga obecności `bc-app` i dokładnej zgodności z `v<wersja pakietu>`.
 Taką samą kontrolę można wymusić lokalnie opcją `--tag v0.1.0`.
-Workflow nie tworzy tagów ani publicznych wydań w GitHub Releases.
+Po poprawnym zbudowaniu trzech paczek dla tagu zadanie `publish` publikuje
+wersję testową (pre-release) z archiwami i sumami SHA-256 w GitHub Releases.
 
 **Plan na pierwsze wydanie aplikacji.** Po zainstalowaniu Better Code program
 ma pobierać podpisane aktualizacje w tle i instalować je po bezpiecznym

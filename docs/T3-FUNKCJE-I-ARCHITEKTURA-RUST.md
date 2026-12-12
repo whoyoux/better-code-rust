@@ -10,6 +10,8 @@ Pierwsze wydanie ma pozwalać na codzienną pracę z **Claude Code, Codex i Kilo
 
 ## 0. Jak korzystać z planu
 
+Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równoległej](STAN-PRAC.md).
+
 - Przy projektowaniu zacznij od §1, §6 i §9. Przy zadaniu wybierz stały identyfikator z §4 i scenariusz odbioru z §10.
 - Katalog powstał na podstawie [T3 Code w rewizji 7b8f7bb9](https://github.com/pingdotgg/t3code/tree/7b8f7bb9a39d253039b16cc0f9410ccc8bddf302), prototypu oraz własnych wymagań. Obejmuje również elementy techniczne i rozszerzenia, np. dziedziczenie motywów. To nie jest oficjalny licznik funkcji T3.
 - **P0** oznacza zakres wymagany najpóźniej w M1. **P1** obejmuje kolejne usprawnienia codziennej pracy, **P2** dalszy rozwój, **P3** pomysły do oceny. **N/D** wyłącza pozycję z realizacji. Gdy wiersz obejmuje kilka etapów, obowiązuje podany w nim zakres minimalny i kryterium z §9.
