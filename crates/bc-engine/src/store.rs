@@ -97,6 +97,11 @@ pub enum Change {
         setting: crate::Setting,
         value: String,
     },
+    /// Switches a provider on or off by profile name (PRV-02).
+    EnableProvider {
+        profile: String,
+        enabled: bool,
+    },
 }
 
 pub trait StateStore: Send + Sync {
@@ -106,6 +111,8 @@ pub trait StateStore: Send + Sync {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
     /// All runs of a thread, oldest first.
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
+    /// Profile names switched off by the user, sorted. Others are enabled.
+    fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -114,11 +121,12 @@ pub struct MemoryStore {
     state: Arc<Mutex<Memory>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Memory {
     default_model: Option<ModelPreference>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
+    disabled: Vec<String>,
     fail: bool,
 }
 
@@ -150,12 +158,7 @@ impl StateStore for MemoryStore {
                 bail!("Zapis wyłączony w teście.");
             }
             // Apply to a copy so a failing batch leaves no trace, like a transaction.
-            let mut memory = Memory {
-                default_model: guard.default_model.clone(),
-                threads: guard.threads.clone(),
-                runs: guard.runs.clone(),
-                fail: false,
-            };
+            let mut memory = guard.clone();
             for change in changes {
                 match change {
                     Change::StartRun {
@@ -219,6 +222,13 @@ impl StateStore for MemoryStore {
                         }
                     }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
+                    Change::EnableProvider { profile, enabled } => {
+                        memory.disabled.retain(|p| *p != profile);
+                        if !enabled {
+                            memory.disabled.push(profile);
+                            memory.disabled.sort();
+                        }
+                    }
                     Change::ArchiveThread(id) => {
                         if let Some((_, archived)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == id)
@@ -228,8 +238,7 @@ impl StateStore for MemoryStore {
                     }
                 }
             }
-            guard.threads = memory.threads;
-            guard.runs = memory.runs;
+            *guard = memory;
             Ok(())
         })
     }
@@ -247,6 +256,11 @@ impl StateStore for MemoryStore {
             threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
             Ok(threads)
         })
+    }
+
+    fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().disabled.clone()) })
     }
 
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {

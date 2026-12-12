@@ -1,11 +1,12 @@
 //! Native launch policy, separate from ACP and the UI.
 use anyhow::{Context, Result, ensure};
 use bc_engine::{Launcher, Process, Profile, Workdir};
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::process::Stdio;
 
 #[cfg(any(target_os = "macos", test))]
 mod macos_node;
+pub mod providers;
 
 pub struct LocalLauncher;
 
@@ -58,28 +59,16 @@ fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
 impl Launcher for LocalLauncher {
     fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process> {
         let directory = working_directory(workdir)?;
-        let base = directories::BaseDirs::new().context("Brak katalogu danych użytkownika.")?;
-        let script = base
-            .data_local_dir()
-            .join("BetterCode/agents/v1/node_modules")
-            .join(profile.entry);
-        ensure!(
-            script.is_file(),
-            "Brak adaptera {}. Uruchom install_agents.py z paczki wydania (w repozytorium: scripts/install_agents.py).",
-            profile.name
-        );
-        #[cfg(target_os = "macos")]
-        let (node, path) = macos_node::resolve(
-            base.home_dir(),
-            &std::env::var_os("PATH").unwrap_or_default(),
-            |candidate| which::which(candidate).is_ok(),
-        )?;
-        #[cfg(not(target_os = "macos"))]
-        let node = which::which("node").context("Nie znaleziono Node.js w PATH.")?;
-        let mut command = CommandWrap::with_new(node, |cmd| {
-            #[cfg(target_os = "macos")]
-            cmd.env("PATH", path);
-            cmd.arg(script)
+        let node = providers::find_node().map_err(providers::node_error)?;
+        let adapter = providers::find_adapter(profile)?.with_context(|| {
+            format!(
+                "Brak adaptera {}. Zainstaluj go w Ustawieniach → Dostawcy albo uruchom install_agents.py z paczki wydania (w repozytorium: scripts/install_agents.py).",
+                profile.name
+            )
+        })?;
+        let mut command = CommandWrap::with_new(&node.program, |cmd| {
+            node.apply_path(cmd);
+            cmd.arg(adapter.script(profile.entry))
                 .args(profile.args)
                 // Defaults only: a value the user exported wins.
                 .envs(
@@ -94,17 +83,7 @@ impl Launcher for LocalLauncher {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
         });
-        command.wrap(KillOnDrop);
-        #[cfg(windows)]
-        {
-            use process_wrap::tokio::{CreationFlags, JobObject};
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command
-                .wrap(CreationFlags(CREATE_NO_WINDOW))
-                .wrap(JobObject);
-        }
-        #[cfg(unix)]
-        command.wrap(process_wrap::tokio::ProcessGroup::leader());
+        providers::hidden(&mut command);
 
         let mut child = ChildGuard(
             command

@@ -11,6 +11,11 @@ which.workspace = true
 tokio.workspace = true
 process-wrap.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

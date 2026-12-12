@@ -17,12 +17,14 @@ bc-ui.workspace = true
 bc-store.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
+futures.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"

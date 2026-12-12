@@ -1,4 +1,5 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
+pub mod providers;
 mod pump;
 pub mod store;
 
@@ -18,6 +19,10 @@ use tokio::{
     task::JoinHandle,
 };
 
+pub use providers::{
+    AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
+    Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
+};
 pub use store::{
     Change, MemoryStore, Millis, ModelPreference, StateStore, StoredPermission, StoredRun,
     ThreadInfo,
@@ -65,14 +70,25 @@ impl Picks {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
+    /// Stored with every thread; never renamed. The UI shows its own label.
     pub name: &'static str,
+    /// Folder name of its own adapter install (`agents/v2/<id>`).
+    pub id: &'static str,
+    /// npm package of the adapter, whose `package.json` gives the version.
+    pub package: &'static str,
     pub model_env: &'static str,
+    /// Script under `node_modules` that serves ACP.
     pub entry: &'static str,
     pub args: &'static [&'static str],
     /// Extra environment for this agent's process only.
     pub env: &'static [(&'static str, &'static str)],
     /// Write blank keepalive lines to stdin during a turn (Windows pipe workaround).
     pub stdin_keepalive: bool,
+    /// The provider's own passive sign-in status command.
+    pub sign_in: SignInCheck,
+    /// Arguments to `entry` that sign out in a terminal, when the adapter
+    /// offers no ACP `logout`. Empty: none.
+    pub cli_logout: &'static [&'static str],
 }
 
 /// Where an agent works. Scratch directories are owned by the application and
@@ -306,6 +322,7 @@ pub struct EngineHandle {
     runtime: Handle,
     driver: Arc<dyn AgentDriver>,
     store: Arc<dyn StateStore>,
+    providers: Option<Arc<dyn Providers>>,
 }
 
 impl EngineHandle {
@@ -314,7 +331,20 @@ impl EngineHandle {
             runtime,
             driver,
             store,
+            providers: None,
         }
+    }
+
+    /// Adds provider status, installation and sign-in (see [`providers`]).
+    pub fn with_providers(mut self, providers: Arc<dyn Providers>) -> Self {
+        self.providers = Some(providers);
+        self
+    }
+
+    fn provider_ops(&self) -> Result<Arc<dyn Providers>> {
+        self.providers
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Ta kompilacja nie obsługuje ustawień dostawców."))
     }
 
     pub fn new_thread_id() -> ThreadId {
@@ -343,6 +373,103 @@ impl EngineHandle {
         self.on_runtime(self.store.commit(vec![Change::DefaultModel(model)]))
     }
 
+    /// Profile names the user switched off (PRV-02). All others are enabled.
+    pub fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
+        self.on_runtime(self.store.disabled_providers())
+    }
+
+    pub fn set_provider_enabled(
+        &self,
+        profile: &str,
+        enabled: bool,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::EnableProvider {
+            profile: profile.to_owned(),
+            enabled,
+        }]))
+    }
+
+    /// The provider's state. A disabled one is reported as such without any
+    /// probe. `deep` also opens an ACP session in an empty temporary folder.
+    pub fn provider_status(
+        &self,
+        profile: Profile,
+        deep: bool,
+    ) -> BoxFuture<'static, Result<ProviderStatus>> {
+        let store = self.store.clone();
+        let providers = self.provider_ops();
+        self.on_runtime(Box::pin(async move {
+            if store
+                .disabled_providers()
+                .await?
+                .iter()
+                .any(|p| p == profile.name)
+            {
+                return Ok(ProviderStatus::new(profile.name, ProviderState::Disabled));
+            }
+            Ok(providers?.status(profile, deep).await)
+        }))
+    }
+
+    /// The exact command [`install`](Self::install) will run, to confirm first.
+    pub fn install_plan(&self, profile: Profile) -> Result<InstallPlan> {
+        self.provider_ops()?.install_plan(profile)
+    }
+
+    /// Runs the plan in the background. Keep the returned value while it runs:
+    /// dropping it cancels the installation.
+    pub fn install(&self, plan: InstallPlan) -> Installation {
+        let (events, receiver) = mpsc::channel(256);
+        let (cancel, cancelled) = oneshot::channel();
+        let providers = self.provider_ops();
+        self.runtime.spawn(async move {
+            let (lines, mut output) = mpsc::channel(256);
+            let result = match providers {
+                Ok(providers) => {
+                    let run = providers.install(plan, lines, cancelled);
+                    tokio::pin!(run);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            Some(line) = output.recv() => {
+                                let _ = events.send(InstallEvent::Output(line)).await;
+                            }
+                            result = &mut run => break result,
+                        }
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            while let Ok(line) = output.try_recv() {
+                let _ = events.send(InstallEvent::Output(line)).await;
+            }
+            let _ = events
+                .send(InstallEvent::Finished(result.map_err(|e| format!("{e:#}"))))
+                .await;
+        });
+        Installation {
+            events: receiver,
+            cancel: Some(cancel),
+        }
+    }
+
+    /// Starts one of the advertised sign-in methods (PRV-06).
+    pub fn login(
+        &self,
+        profile: Profile,
+        method: AuthMethod,
+    ) -> BoxFuture<'static, Result<LoginOutcome>> {
+        let providers = self.provider_ops();
+        self.on_runtime(Box::pin(
+            async move { providers?.login(profile, method).await },
+        ))
+    }
+
+    pub fn logout(&self, profile: Profile) -> BoxFuture<'static, Result<LogoutOutcome>> {
+        let providers = self.provider_ops();
+        self.on_runtime(Box::pin(async move { providers?.logout(profile).await }))
+    }
+
     /// Hides the thread from the list. Its turns stay stored.
     pub fn archive(&self, thread: ThreadId) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::ArchiveThread(thread)]))
@@ -362,6 +489,24 @@ impl EngineHandle {
         let driver = self.driver.clone();
         let store = self.store.clone();
         let task = self.runtime.spawn(async move {
+            // A new session for a disabled provider is refused; its history stays.
+            match store.disabled_providers().await {
+                Ok(disabled) if disabled.iter().any(|p| p == profile.name) => {
+                    let _ = events
+                        .send(Event::Disconnected(providers::DISABLED.into()))
+                        .await;
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = events
+                        .send(Event::Disconnected(format!(
+                            "Nie udało się odczytać ustawień dostawców: {error:#}"
+                        )))
+                        .await;
+                    return;
+                }
+            }
             let (to_driver, driver_commands) = mpsc::channel(1);
             let (driver_events, from_driver) = mpsc::channel(128);
             let project = match &plan.workdir {

@@ -327,3 +327,24 @@ fn version_1_is_backed_up_and_migrated() {
         .unwrap();
     assert_eq!(old, 1);
 }
+
+#[test]
+fn provider_switches_survive_restart_and_default_to_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert!(block(store.disabled_providers()).unwrap().is_empty());
+    let switch = |profile: &str, enabled| Change::EnableProvider {
+        profile: profile.into(),
+        enabled,
+    };
+    block(store.commit(vec![
+        switch("Kilo Code", false),
+        switch("Codex", false),
+        switch("Claude Code", true),
+    ]))
+    .unwrap();
+    block(store.commit(vec![switch("Codex", true)])).unwrap();
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.disabled_providers()).unwrap(), ["Kilo Code"]);
+}

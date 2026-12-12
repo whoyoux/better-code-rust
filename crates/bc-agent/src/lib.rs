@@ -29,7 +29,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Command, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest,
-    Picks, Profile, Ready, SessionOptions, SessionPlan, Setting,
+    Picks, Profile, Ready, SessionOptions, SessionPlan, Setting, SignInCheck, SignInReply,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -41,22 +41,44 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 pub const PROFILES: [Profile; 3] = [
     Profile {
         name: "Claude Code",
+        id: "claude",
+        package: "@agentclientprotocol/claude-agent-acp",
         model_env: "BETTER_CODE_CLAUDE_MODEL",
         entry: "@agentclientprotocol/claude-agent-acp/dist/index.js",
         args: &[],
         env: &[],
         stdin_keepalive: false,
+        // `claude auth status --json` through the adapter's own Claude Code.
+        sign_in: SignInCheck {
+            script: "@agentclientprotocol/claude-agent-acp/dist/index.js",
+            args: &["--cli", "auth", "status", "--json"],
+            reply: SignInReply::JsonLoggedIn,
+        },
+        cli_logout: &[],
     },
     Profile {
         name: "Codex",
+        id: "codex",
+        package: "@agentclientprotocol/codex-acp",
         model_env: "BETTER_CODE_CODEX_MODEL",
         entry: "@agentclientprotocol/codex-acp/dist/index.js",
         args: &[],
         env: &[],
         stdin_keepalive: false,
+        // The Codex CLI the adapter depends on.
+        sign_in: SignInCheck {
+            script: "@openai/codex/bin/codex.js",
+            args: &["login", "status"],
+            reply: SignInReply::ExitCode {
+                signed_out: "Not logged in",
+            },
+        },
+        cli_logout: &[],
     },
     Profile {
         name: "Kilo Code",
+        id: "kilo",
+        package: "@kilocode/cli",
         model_env: "BETTER_CODE_KILO_MODEL",
         entry: "@kilocode/cli/bin/kilo",
         args: &["acp", "--pure"],
@@ -66,9 +88,17 @@ pub const PROFILES: [Profile; 3] = [
         // On Windows each Kilo LLM step spawns `git config` with the ACP stdin pipe
         // inherited; the child blocks until the next stdin line (Kilo-Org/kilocode#10768).
         stdin_keepalive: true,
+        sign_in: SignInCheck {
+            script: "@kilocode/cli/bin/kilo",
+            args: &["auth", "list"],
+            reply: SignInReply::CredentialCount,
+        },
+        // Kilo advertises no ACP `logout`; its CLI asks which provider to sign out.
+        cli_logout: &["auth", "logout"],
     },
 ];
 
+pub mod auth;
 mod keepalive;
 mod options;
 use options::Controls;
@@ -299,7 +329,7 @@ impl AgentDriver for AcpDriver {
     }
 }
 
-fn explain(error: acp::Error) -> anyhow::Error {
+pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
     // Show the agent's human-readable message (e.g. "usage limit reached"), but never
     // the raw `data` payload, and mask anything that looks like a credential.
     let message: String = error

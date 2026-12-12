@@ -1,12 +1,16 @@
-use bc_engine::{EngineHandle, MemoryStore, StateStore};
+use bc_engine::{EngineHandle, Launcher, MemoryStore, StateStore};
 use std::sync::Arc;
 
+pub mod providers;
+
 pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> EngineHandle {
+    let launcher: Arc<dyn Launcher> = Arc::new(bc_platform::LocalLauncher);
     EngineHandle::new(
         runtime.handle().clone(),
-        Arc::new(bc_agent::AcpDriver(Arc::new(bc_platform::LocalLauncher))),
+        Arc::new(bc_agent::AcpDriver(launcher.clone())),
         store,
     )
+    .with_providers(Arc::new(providers::LocalProviders(launcher)))
 }
 
 /// The user's database, or an in-memory store with a warning to show when it

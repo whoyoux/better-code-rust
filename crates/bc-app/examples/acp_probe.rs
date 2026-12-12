@@ -5,11 +5,16 @@
 //! `--resume`: one turn, reconnect with `session/load`, check the agent remembers it.
 //! `--settings` (or `--modes`): list the agent's modes, models and effort levels,
 //! switch each and back, then open a session with other ones. No prompt.
+//! `--providers`: Node.js, adapter version, sign-in state and the advertised sign-in
+//! methods. `--providers-deep` also opens a session. Neither signs in nor prompts.
+//! `--install`: install the pinned adapter with npm into `BETTER_CODE_AGENTS_DIR`
+//! (required, so the user's adapters are never replaced by a probe).
 //! Agents work in a temporary project folder, never in the user's data directory.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
 use bc_engine::{
-    EngineHandle, Event, Picks, Profile, Ready, Session, SessionPlan, Setting, Workdir,
+    AuthKind, EngineHandle, Event, InstallEvent, Logout, Picks, Profile, ProviderState, Ready,
+    Session, SessionPlan, Setting, Workdir,
 };
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -33,10 +38,23 @@ fn main() -> Result<()> {
         matches!(
             mode.as_deref(),
             None | Some(
-                "--live" | "--cancel" | "--permission" | "--resume" | "--modes" | "--settings"
+                "--live"
+                    | "--cancel"
+                    | "--permission"
+                    | "--resume"
+                    | "--modes"
+                    | "--settings"
+                    | "--providers"
+                    | "--providers-deep"
+                    | "--install"
             )
         ),
-        "Expected --live, --cancel, --permission, --resume or --settings"
+        "Expected --live, --cancel, --permission, --resume, --settings, --providers(-deep) or --install"
+    );
+    ensure!(
+        mode.as_deref() != Some("--install")
+            || std::env::var_os("BETTER_CODE_AGENTS_DIR").is_some(),
+        "--install needs BETTER_CODE_AGENTS_DIR"
     );
     let profiles = bc_agent::PROFILES
         .into_iter()
@@ -49,12 +67,21 @@ fn main() -> Result<()> {
             tokio::time::timeout(
                 Duration::from_secs(match mode.as_deref() {
                     Some("--permission" | "--resume") => 300,
+                    Some("--install") => 900,
                     _ => 120,
                 }),
                 async {
                     let folder = tempfile::tempdir()?;
                     let workdir = Workdir::Project(folder.path().canonicalize()?);
-                    if mode.as_deref() == Some("--resume") {
+                    if mode.as_deref() == Some("--install") {
+                        install(&engine, profile).await
+                    } else if let Some(deep) = mode.as_deref().and_then(|m| match m {
+                        "--providers" => Some(false),
+                        "--providers-deep" => Some(true),
+                        _ => None,
+                    }) {
+                        providers(&engine, profile, deep).await
+                    } else if mode.as_deref() == Some("--resume") {
                         resume(&engine, profile, workdir).await
                     } else if matches!(mode.as_deref(), Some("--modes" | "--settings")) {
                         settings(&engine, profile, workdir).await
@@ -80,6 +107,66 @@ fn main() -> Result<()> {
     ensure!(
         passed > 0 && failed == 0,
         "{passed} passed, {failed} failed"
+    );
+    Ok(())
+}
+
+async fn install(engine: &EngineHandle, profile: Profile) -> Result<()> {
+    let plan = engine.install_plan(profile)?;
+    println!(
+        "  {} (in {})",
+        plan.command.display(),
+        plan.target.display()
+    );
+    let mut installation = engine.install(plan);
+    while let Some(event) = installation.events.recv().await {
+        match event {
+            InstallEvent::Output(line) => println!("  | {line}"),
+            InstallEvent::Finished(result) => {
+                return result.map_err(anyhow::Error::msg);
+            }
+        }
+    }
+    bail!("Lost install events")
+}
+
+async fn providers(engine: &EngineHandle, profile: Profile, deep: bool) -> Result<()> {
+    let status = engine.provider_status(profile, deep).await?;
+    println!("  state: {:?}", status.state);
+    println!(
+        "  adapter {} · Node.js {} · {}{}",
+        status.adapter_version.as_deref().unwrap_or("-"),
+        status.node_version.as_deref().unwrap_or("-"),
+        status
+            .install_dir
+            .as_deref()
+            .map_or("-".into(), |dir| dir.display().to_string()),
+        if status.legacy_install { " (v1)" } else { "" },
+    );
+    for method in &status.auth_methods {
+        let how = match &method.kind {
+            AuthKind::Terminal(command) => format!("terminal: {}", command.display()),
+            AuthKind::Agent => "agent (ACP authenticate)".into(),
+            AuthKind::ApiKey => "api key".into(),
+            AuthKind::EnvVar(vars) => format!("env: {}", vars.join(", ")),
+        };
+        println!("  sign-in {} \"{}\": {how}", method.id, method.name);
+    }
+    println!(
+        "  sign-out: {}",
+        match &status.logout {
+            Logout::Acp => "ACP logout".into(),
+            Logout::Terminal(command) => format!("terminal: {}", command.display()),
+            Logout::Unsupported => "-".into(),
+        }
+    );
+    ensure!(
+        matches!(
+            status.state,
+            ProviderState::Ready | ProviderState::NotSignedIn
+        ),
+        "{:?}",
+        status.state
     );
     Ok(())
 }

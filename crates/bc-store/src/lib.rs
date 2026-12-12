@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 6;
+const SCHEMA: i32 = 7;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -71,6 +71,12 @@ CREATE TABLE default_model (
     model TEXT NOT NULL,
     label TEXT NOT NULL
 );
+"#,
+    r#"
+CREATE TABLE provider_settings (
+    profile TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+) STRICT;
 "#,
 ];
 
@@ -283,6 +289,13 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![model.profile, model.id, model.label],
             )?;
         }
+        Change::EnableProvider { profile, enabled } => {
+            tx.execute(
+                "INSERT INTO provider_settings (profile, enabled) VALUES (?1, ?2)
+                 ON CONFLICT (profile) DO UPDATE SET enabled = ?2",
+                params![profile, enabled],
+            )?;
+        }
         Change::ArchiveThread(thread) => {
             tx.execute(
                 "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
@@ -344,6 +357,16 @@ impl StateStore for SqliteStore {
                     },
                 })
             })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
+        self.call(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT profile FROM provider_settings WHERE enabled = 0 ORDER BY profile",
+            )?;
+            let rows = query.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }

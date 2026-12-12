@@ -723,6 +723,8 @@ dependencies = [
  "bc-store",
  "bc-ui",
  "embed-resource",
+ "futures",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
@@ -750,6 +752,8 @@ dependencies = [
  "bc-engine",
  "directories",
  "process-wrap",
+ "serde_json",
+ "tempfile",
  "tokio",
  "which",
 ]
