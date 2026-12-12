@@ -12,6 +12,89 @@ use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 
 const WIDTH: f32 = 710.;
 
+/// One tool-permission question with a button per option offered by the agent.
+fn permission_card(
+    asked: &Asked,
+    place: (usize, usize, usize),
+    view: WeakEntity<Workspace>,
+    cx: &App,
+) -> AnyElement {
+    let t = cx.theme();
+    let (key, turn, card) = place;
+    let request = &asked.request;
+    let chosen = asked.choice.and_then(|i| request.options.get(i));
+    let (icon, color, status) = match (chosen, asked.done) {
+        (None, false) => (
+            Glyph::CircleAlert,
+            t.warning,
+            "Agent prosi o zgodę".to_owned(),
+        ),
+        (None, true) => (Glyph::Ban, t.muted_foreground, "Anulowano".to_owned()),
+        (Some(option), done) => (
+            if option.kind.allows() {
+                Glyph::CircleCheck
+            } else {
+                Glyph::Ban
+            },
+            if option.kind.allows() {
+                t.success
+            } else {
+                t.muted_foreground
+            },
+            format!(
+                "{}: {}",
+                if done { "Wybrano" } else { "Wysyłanie" },
+                option.label
+            ),
+        ),
+    };
+    let buttons = request.options.iter().enumerate().map(|(i, option)| {
+        let view = view.clone();
+        let button = Button::new(("permission", (key * 1_000 + turn) * 1_000 + card * 50 + i))
+            .small()
+            .label(option.label.clone())
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) {
+                        chat.answer(turn, card, i, cx);
+                        cx.notify();
+                    }
+                });
+            });
+        if option.kind == bc_engine::PermissionKind::AllowOnce {
+            button.primary()
+        } else {
+            button.outline()
+        }
+    });
+    v_flex()
+        .w_full()
+        .gap_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(if asked.waiting() { t.warning } else { t.border })
+        .bg(t.secondary)
+        .p_3()
+        .child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(color)
+                .child(Icon::new(icon).small())
+                .child(status),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(request.title.clone()),
+        )
+        .when(asked.waiting(), |s| {
+            s.child(h_flex().flex_wrap().gap_2().children(buttons))
+        })
+        .into_any_element()
+}
+
 fn logo(size: f32, cx: &App) -> impl IntoElement {
     svg()
         .path("brand.svg")
@@ -275,28 +358,84 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let key = chat.key;
         let view = cx.weak_entity();
-        MessageScroller::new(("turns",key), chat.scroll.clone(), move |ix, _, cx| {
-            let Some(view) = view.upgrade() else { return div().into_any_element() };
-            let Some(chat) = view.read(cx).chats.iter().find(|c| c.key == key) else { return div().into_any_element() };
-            let Some(turn) = chat.turns.get(ix) else { return div().into_any_element() };
+        MessageScroller::new(("turns", key), chat.scroll.clone(), move |ix, _, cx| {
+            let Some(view) = view.upgrade() else {
+                return div().into_any_element();
+            };
+            let Some(chat) = view.read(cx).chats.iter().find(|c| c.key == key) else {
+                return div().into_any_element();
+            };
+            let Some(turn) = chat.turns.get(ix) else {
+                return div().into_any_element();
+            };
             let t = cx.theme();
             let plain = turn.plain.clone();
             let pending = chat.busy() && ix + 1 == chat.turns.len() && plain.is_empty();
-            div().w_full().flex().justify_center()
-                .child(v_flex().w_full().max_w(px(WIDTH)).px_6().py_4().gap_3()
-                    .child(v_flex().self_end().max_w(relative(0.9)).rounded_lg().bg(t.secondary).py_2().px_3()
-                        .child(TextView::markdown(("question", ix), turn.question.clone()).selectable(true)))
-                    .child(h_flex().gap_2().child(logo(19., cx))
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(chat.profile.name))
-                        .when(!plain.is_empty(), |s| s.child(Button::new(("copy", ix)).ghost().xsmall()
-                            .icon(Icon::new(Glyph::Copy)).tooltip("Kopiuj odpowiedź")
-                            .on_click(move |_,_,cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()))))))
-                    .when(pending, |s| s.child(div().text_color(t.muted_foreground).child(chat.status())))
-                    .child(TextView::new(&turn.answer).stream_fade(true))
-                    .when(turn.denied, |s| s.child(div().text_sm().text_color(t.muted_foreground).child("Odrzucono prośbę o uprawnienia. Ta wersja nie obsługuje zatwierdzania narzędzi.")))
-                    .when_some(turn.notice.clone(), |s, text| s.child(div().text_sm().text_color(t.muted_foreground).child(text))))
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(WIDTH))
+                        .px_6()
+                        .py_4()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .self_end()
+                                .max_w(relative(0.9))
+                                .rounded_lg()
+                                .bg(t.secondary)
+                                .py_2()
+                                .px_3()
+                                .child(
+                                    TextView::markdown(("question", ix), turn.question.clone())
+                                        .selectable(true),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(logo(19., cx))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(chat.profile.name),
+                                )
+                                .when(!plain.is_empty(), |s| {
+                                    s.child(
+                                        Button::new(("copy", ix))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(Glyph::Copy))
+                                            .tooltip("Kopiuj odpowiedź")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    plain.clone(),
+                                                ))
+                                            }),
+                                    )
+                                }),
+                        )
+                        .when(pending, |s| {
+                            s.child(div().text_color(t.muted_foreground).child(chat.status()))
+                        })
+                        .child(TextView::new(&turn.answer).stream_fade(true))
+                        .children(turn.permissions.iter().enumerate().map(|(card, asked)| {
+                            permission_card(asked, (key, ix, card), view.downgrade(), cx)
+                        }))
+                        .when_some(turn.notice.clone(), |s, text| {
+                            s.child(div().text_sm().text_color(t.muted_foreground).child(text))
+                        }),
+                )
                 .into_any_element()
-        }).with_jump_button_label("Na dół").size_full().into_any_element()
+        })
+        .with_jump_button_label("Na dół")
+        .size_full()
+        .into_any_element()
     }
 }
 

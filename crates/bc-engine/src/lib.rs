@@ -2,7 +2,12 @@
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus};
 use futures::future::BoxFuture;
-use std::{path::PathBuf, process::ExitStatus, sync::Arc};
+use std::{
+    fmt,
+    path::PathBuf,
+    process::ExitStatus,
+    sync::{Arc, Mutex},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     runtime::Handle,
@@ -40,12 +45,82 @@ pub struct Prompt {
     pub cancel: oneshot::Receiver<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+    Other,
+}
+
+impl PermissionKind {
+    pub fn allows(self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AllowAlways)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub id: String,
+    pub label: String,
+    pub kind: PermissionKind,
+}
+
+/// A tool call waiting for the user's decision. Clones share one reply slot,
+/// so only the first answer reaches the agent.
+#[derive(Clone)]
+pub struct PermissionRequest {
+    pub id: u64,
+    pub title: String,
+    pub options: Vec<PermissionOption>,
+    reply: Arc<Mutex<Option<oneshot::Sender<String>>>>,
+}
+
+impl PermissionRequest {
+    pub fn new(
+        id: u64,
+        title: String,
+        options: Vec<PermissionOption>,
+    ) -> (Self, oneshot::Receiver<String>) {
+        let (reply, answer) = oneshot::channel();
+        let request = Self {
+            id,
+            title,
+            options,
+            reply: Arc::new(Mutex::new(Some(reply))),
+        };
+        (request, answer)
+    }
+
+    /// Sends the chosen option. False if it is unknown, already answered or expired.
+    pub fn answer(&self, option: &str) -> bool {
+        if !self.options.iter().any(|o| o.id == option) {
+            return false;
+        }
+        let reply = self.reply.lock().ok().and_then(|mut slot| slot.take());
+        reply.is_some_and(|reply| reply.send(option.to_owned()).is_ok())
+    }
+}
+
+impl fmt::Debug for PermissionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PermissionRequest")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum Event {
     Ready(Option<String>),
     Started(RunId),
     Text(RunId, String),
-    PermissionDenied(RunId),
+    PermissionRequested(RunId, PermissionRequest),
+    /// The agent got an answer (the user's choice, or cancellation) for this request id.
+    PermissionResolved(RunId, u64),
     Finished(RunId, AgentOutcome),
     Disconnected(String),
 }
@@ -171,7 +246,10 @@ impl Session {
                     let _ = self.sender.try_send(prompt);
                 }
             }
-            Event::Started(id) | Event::Text(id, _) | Event::PermissionDenied(id) => {
+            Event::Started(id)
+            | Event::Text(id, _)
+            | Event::PermissionRequested(id, _)
+            | Event::PermissionResolved(id, _) => {
                 return self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
             Event::Finished(id, outcome) => {

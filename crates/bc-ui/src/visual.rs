@@ -18,13 +18,20 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                 assert_eq!(workspace.input.read(cx).value().as_ref(), draft);
                 let chat = &mut workspace.chats[0];
                 let answer = "W katalogu projektu uruchom **cargo test**.\n\n```sh\ncargo test --workspace --locked\n```";
-                chat.turns.push(Turn {
-                    question: "Jak sprawdzić wszystkie pakiety w workspace?".into(),
-                    answer: cx.new(|cx| TextViewState::markdown(answer, cx).selectable(true)),
-                    plain: answer.into(),
-                    denied: false,
-                    notice: None,
-                });
+                let mut turn = Turn::new("Jak sprawdzić wszystkie pakiety w workspace?".into(), cx);
+                turn.answer = cx.new(|cx| TextViewState::markdown(answer, cx).selectable(true));
+                turn.plain = answer.into();
+                let options = || {
+                    use bc_engine::{PermissionKind::*, PermissionOption};
+                    [("allow", "Zezwól", AllowOnce), ("always", "Zawsze zezwalaj", AllowAlways), ("reject", "Odrzuć", RejectOnce)]
+                        .map(|(id, label, kind)| PermissionOption { id: id.into(), label: label.into(), kind })
+                        .to_vec()
+                };
+                for (id, title, choice, done) in [(1, "cargo fmt --check", Some(0), true), (2, "cargo test --workspace --locked", None, false)] {
+                    let (request, _) = PermissionRequest::new(id, title.into(), options());
+                    turn.permissions.push(Asked { request, choice, done });
+                }
+                chat.turns.push(turn);
                 chat.scroll.update(cx, |s,cx| s.reset(1,cx));
                 cx.notify();
             });

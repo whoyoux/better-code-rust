@@ -5,7 +5,7 @@ mod view;
 mod visual;
 
 use bc_core::{AgentOutcome, RunStatus};
-use bc_engine::{EngineHandle, Event, Profile, Session};
+use bc_engine::{EngineHandle, Event, PermissionRequest, Profile, Session};
 use gpui_kit::component::{
     TitleBar,
     input::{InputEvent, TextareaState},
@@ -65,8 +65,41 @@ struct Turn {
     question: String,
     answer: Entity<TextViewState>,
     plain: String,
-    denied: bool,
+    permissions: Vec<Asked>,
     notice: Option<String>,
+}
+
+/// A permission card. Buttons stay active until the user picks an option or the
+/// agent's request ends (answered, cancelled by Stop, or the turn finished).
+struct Asked {
+    request: PermissionRequest,
+    /// Index of the option the user picked.
+    choice: Option<usize>,
+    done: bool,
+}
+
+impl Asked {
+    fn waiting(&self) -> bool {
+        !self.done && self.choice.is_none()
+    }
+}
+
+impl Turn {
+    fn new(question: String, cx: &mut App) -> Self {
+        Self {
+            question,
+            answer: cx.new(|cx| TextViewState::markdown("", cx).selectable(true)),
+            plain: String::new(),
+            permissions: Vec::new(),
+            notice: None,
+        }
+    }
+
+    fn close_permissions(&mut self) {
+        for asked in &mut self.permissions {
+            asked.done = true;
+        }
+    }
 }
 
 struct Chat {
@@ -131,11 +164,43 @@ impl Chat {
         {
             return "Zatrzymywanie…";
         }
-        if self.busy() {
+        if self.waiting_for_user() {
+            "Czeka na Twoją decyzję"
+        } else if self.busy() {
             "Odpowiada…"
         } else {
             "Połączono"
         }
+    }
+
+    /// Forwards the user's choice for one permission card.
+    fn answer(&mut self, turn: usize, card: usize, option: usize, cx: &mut App) {
+        let Some(asked) = self
+            .turns
+            .get_mut(turn)
+            .and_then(|turn| turn.permissions.get_mut(card))
+            .filter(|asked| asked.waiting())
+        else {
+            return;
+        };
+        let Some(id) = asked.request.options.get(option).map(|o| o.id.clone()) else {
+            return;
+        };
+        if asked.request.answer(&id) {
+            asked.choice = Some(option);
+        } else {
+            asked.done = true;
+        }
+        self.scroll
+            .update(cx, |s, cx| s.remeasure_items(turn..turn + 1, cx));
+    }
+
+    fn waiting_for_user(&self) -> bool {
+        self.busy()
+            && self
+                .turns
+                .last()
+                .is_some_and(|turn| turn.permissions.iter().any(Asked::waiting))
     }
 
     fn stop(&mut self, cx: &mut App) {
@@ -166,9 +231,22 @@ impl Chat {
                 turn.plain.push_str(&text);
                 turn.answer.update(cx, |s, cx| s.push_str(&text, cx));
             }
-            Event::PermissionDenied(_) => turn.denied = true,
-            Event::Disconnected(reason) => self.error = Some(reason),
+            Event::PermissionRequested(_, request) => turn.permissions.push(Asked {
+                request,
+                choice: None,
+                done: false,
+            }),
+            Event::PermissionResolved(_, id) => {
+                if let Some(asked) = turn.permissions.iter_mut().find(|a| a.request.id == id) {
+                    asked.done = true;
+                }
+            }
+            Event::Disconnected(reason) => {
+                turn.close_permissions();
+                self.error = Some(reason);
+            }
             Event::Finished(_, outcome) => {
+                turn.close_permissions();
                 turn.notice = match outcome {
                     AgentOutcome::Completed if turn.plain.is_empty() => {
                         Some("Agent zakończył turę bez tekstu.".into())
@@ -319,13 +397,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        chat.turns.push(Turn {
-            question: text,
-            answer: cx.new(|cx| TextViewState::markdown("", cx).selectable(true)),
-            plain: String::new(),
-            notice: None,
-            denied: false,
-        });
+        chat.turns.push(Turn::new(text, cx));
         chat.scroll.update(cx, |s, cx| {
             s.append(1, cx);
             s.scroll_to_end(cx);

@@ -20,13 +20,14 @@ M0a (próba techniczna), większość zrobiona:
 |---|---|
 | [bc-core](crates/bc-core/src/run.rs) | reguły cyklu tury: Stop, wynik agenta, utrata procesu, spóźnione zdarzenia |
 | [bc-engine](crates/bc-engine/src/lib.rs) | sesja z jedną aktywną turą, granica między UI a agentem |
-| [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, Stop |
+| [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, zgody na narzędzia, Stop |
 | [bc-platform](crates/bc-platform/src/lib.rs) | uruchamianie adapterów w Job Object / grupie procesów, sprzątanie |
-| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, composer z wyborem agenta, jasny/ciemny motyw |
+| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, jasny/ciemny motyw |
 
 Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 ([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
-Jeszcze brak: SQLite, zgód na narzędzia (prośby są na razie odrzucane),
+Prośby o zgodę na narzędzie pokazują się w rozmowie jako karta z opcjami agenta;
+Stop anuluje oczekującą prośbę. Jeszcze brak: SQLite, wyboru trybu uprawnień (AGT-09),
 prób na natywnym macOS i Linuksie.
 
 ### Uruchomienie
@@ -41,7 +42,8 @@ cargo run -p bc-app
 
 Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
-Pełna tura i Stop: dodaj `--live`. Model wybierzesz zmiennymi
+Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
+sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Model wybierzesz zmiennymi
 `BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
 
 ## Sprawdzenie

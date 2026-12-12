@@ -830,7 +830,9 @@ Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje nie
 | Codex (`codex-acp` 2.14.1) | ✅ | ✅ we wcześniejszej próbie; ponownie zablokowane limitem konta ChatGPT do 22:28 | ✅ we wcześniejszej próbie |
 | Kilo Code (7.8.32, `kilo/kilo-auto/free`) | ✅ | ✅ po obejściach z §ACP, także tura z narzędziem `glob` | ✅ |
 
-Okno GPUI (rozmowy, odpowiedź markdown, composer z wyborem agenta) renderuje się na Windows przez `--features bc-ui/visual-test`. macOS i Linux: na razie tylko kompilacja krzyżowa `bc-core`, `bc-engine`, `bc-agent`, `bc-platform` z testami.
+Zgoda na narzędzie (`acp_probe -- "<profil>" --permission`, odczyt pliku spoza katalogu sesji, wybór pierwszej opcji typu `allow`): Claude Code ✅ (opcje „Yes”/„No”), Kilo Code ✅ (`external_directory`, opcje „Allow once”/„Always allow”/„Reject”), Codex do powtórzenia po odblokowaniu limitu. Uwaga: `claude-agent-acp` bez `permissions.defaultMode` startuje w trybie `auto`, a Kilo domyślnie zezwala na edycje w katalogu projektu, więc zwykły zapis pliku w katalogu sesji nie wywołuje prośby. Stop w trakcie oczekiwania, odrzucenie, prośba spoza tury i brak alarmu bezczynności podczas oczekiwania na użytkownika są sprawdzane testami bez kont.
+
+Okno GPUI (rozmowy, odpowiedź markdown, karty zgód, composer z wyborem agenta) renderuje się na Windows przez `--features bc-ui/visual-test`. macOS i Linux: na razie tylko kompilacja krzyżowa `bc-core`, `bc-engine`, `bc-agent`, `bc-platform` z testami.
 
 Dla każdej próby zapisujemy rewizję aplikacji, wersję systemu, CPU, backend okna, wersję adaptera i protokołu, wynik oraz link do raportu bez treści rozmów i poświadczeń.
 

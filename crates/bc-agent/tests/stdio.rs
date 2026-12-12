@@ -7,7 +7,7 @@ use std::{
 use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunStatus};
-use bc_engine::{EngineHandle, Event, Launcher, Process, Profile, Session};
+use bc_engine::{EngineHandle, Event, Launcher, PermissionRequest, Process, Profile, Session};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream},
@@ -165,41 +165,153 @@ async fn first_turn_can_be_stopped_before_connection_and_replaced() {
     assert!(!chat.session.apply(&Event::Text(second, "late".into())));
 }
 
-#[tokio::test]
-async fn stream_permission_and_cancel_wait_for_confirmation() {
-    let mut chat = TestChat::new();
+async fn ask_permission(chat: &mut TestChat, rpc: u64, session: &str) {
+    chat.send(
+        json!({"jsonrpc":"2.0","id":rpc,"method":"session/request_permission","params":{
+            "sessionId":session,"toolCall":{"toolCallId":"tool","title":"Run `cargo test`"},
+            "options":[
+                {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                {"optionId":"reject","name":"Reject","kind":"reject_once"}
+            ]
+        }}),
+    )
+    .await;
+}
+
+async fn requested(chat: &mut TestChat) -> PermissionRequest {
+    match chat.event().await {
+        Event::PermissionRequested(_, request) => request,
+        other => panic!("expected permission request, got {other:?}"),
+    }
+}
+
+/// Starts a turn and returns the JSON-RPC id of its `session/prompt`.
+async fn start_turn(chat: &mut TestChat) -> Value {
     chat.initialize().await;
     chat.session.send("first".into()).unwrap();
     let message = chat.read().await;
     assert_eq!(message["method"], "session/prompt");
     assert!(matches!(chat.event().await, Event::Started(_)));
+    message["id"].clone()
+}
+
+async fn finish_turn(chat: &mut TestChat, prompt: &Value, reason: &str, outcome: AgentOutcome) {
+    chat.send(json!({"jsonrpc":"2.0","id":prompt,"result":{"stopReason":reason}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Finished(_, o) if o == outcome));
+    assert!(!chat.session.busy());
+}
+
+#[tokio::test]
+async fn chunks_from_other_sessions_are_ignored() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
     for session in ["not-this-chat", "chat"] {
         chat.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,
             "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":session}}
         }})).await;
     }
     assert!(matches!(chat.event().await,Event::Text(_, text) if text == "chat"));
-    chat.send(json!({"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{
-        "sessionId":"chat","toolCall":{"toolCallId":"tool"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
-    }})).await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn approved_permission_reaches_the_agent_once() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    ask_permission(&mut chat, 99, "chat").await;
+    let request = requested(&mut chat).await;
+    assert_eq!(request.title, "Run `cargo test`");
+    assert_eq!(request.options.len(), 2);
+    assert!(request.options[0].kind.allows() && !request.options[1].kind.allows());
+    assert!(!request.answer("not-an-option"));
+    assert!(request.clone().answer("allow"));
+    assert!(!request.answer("reject"), "second answer must be ignored");
+    let reply = chat.read().await;
+    assert_eq!(reply["id"], 99);
+    assert_eq!(
+        reply["result"]["outcome"],
+        json!({"outcome":"selected","optionId":"allow"})
+    );
+    assert!(matches!(chat.event().await, Event::PermissionResolved(_, id) if id == request.id));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn rejected_permission_is_sent_as_selected_option() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    ask_permission(&mut chat, 7, "chat").await;
+    assert!(requested(&mut chat).await.answer("reject"));
+    assert_eq!(chat.read().await["result"]["outcome"]["optionId"], "reject");
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn permission_outside_the_turn_is_cancelled_without_asking() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    ask_permission(&mut chat, 5, "not-this-chat").await;
+    let reply = chat.read().await;
+    assert_eq!(reply["id"], 5);
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert!(
+        chat.events.try_recv().is_err(),
+        "the user must not be asked"
+    );
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn stop_cancels_a_pending_permission_and_waits_for_confirmation() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    ask_permission(&mut chat, 99, "chat").await;
+    let request = requested(&mut chat).await;
+    chat.session.stop();
+    chat.session.stop();
+    // `session/cancel` and the cancelled permission answer may arrive in any order.
+    let (mut cancel, mut reply) = (None, None);
+    for _ in 0..2 {
+        let message = chat.read().await;
+        if message["method"] == "session/cancel" {
+            cancel = Some(message);
+        } else {
+            reply = Some(message);
+        }
+    }
+    assert_eq!(cancel.unwrap()["params"]["sessionId"], "chat");
+    let reply = reply.unwrap();
+    assert_eq!(reply["id"], 99);
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    assert!(
+        !request.answer("allow"),
+        "a late click must not reach the agent"
+    );
+    assert!(chat.session.busy());
+    ask_permission(&mut chat, 100, "chat").await;
     assert_eq!(
         chat.read().await["result"]["outcome"]["outcome"],
-        "cancelled"
+        "cancelled",
+        "requests after stop are cancelled at once"
     );
-    assert!(matches!(chat.event().await, Event::PermissionDenied(_)));
-    chat.session.stop();
-    chat.session.stop();
-    let stop = chat.read().await;
-    assert_eq!(stop["method"], "session/cancel");
-    assert_eq!(stop["params"]["sessionId"], "chat");
-    assert!(chat.session.busy());
-    chat.send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"cancelled"}}))
-        .await;
-    assert!(matches!(
-        chat.event().await,
-        Event::Finished(_, AgentOutcome::Cancelled)
-    ));
-    assert!(!chat.session.busy());
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_watchdog_waits_for_the_user() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    ask_permission(&mut chat, 99, "chat").await;
+    let request = requested(&mut chat).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(chat.events.try_recv().is_err(), "nothing may end the turn");
+    assert!(request.answer("allow"));
+    assert_eq!(chat.read().await["id"], 99);
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
 }
 
 #[tokio::test]

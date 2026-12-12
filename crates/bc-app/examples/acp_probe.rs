@@ -1,4 +1,6 @@
 //! Explicit live test. No prompt or paid inference by default.
+//! `--live`: prompt, then stop a second prompt. `--cancel`: stop the first prompt.
+//! `--permission`: read a file outside the session directory, approving the first "allow" option.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
 use bc_engine::{EngineHandle, Event, Profile};
@@ -11,8 +13,11 @@ fn main() -> Result<()> {
     let filter = args.next().unwrap_or_else(|| "all".to_owned());
     let mode = args.next();
     ensure!(
-        matches!(mode.as_deref(), None | Some("--live" | "--cancel")),
-        "Expected --live or --cancel"
+        matches!(
+            mode.as_deref(),
+            None | Some("--live" | "--cancel" | "--permission")
+        ),
+        "Expected --live, --cancel or --permission"
     );
     let profiles = bc_agent::PROFILES
         .into_iter()
@@ -23,7 +28,11 @@ fn main() -> Result<()> {
         println!("{} ...", profile.name);
         let result = runtime.block_on(async {
             tokio::time::timeout(
-                Duration::from_secs(120),
+                Duration::from_secs(if mode.as_deref() == Some("--permission") {
+                    300
+                } else {
+                    120
+                }),
                 check(&engine, profile, mode.as_deref()),
             )
             .await
@@ -51,6 +60,8 @@ async fn check(engine: &EngineHandle, profile: Profile, mode: Option<&str>) -> R
     let (mut session, mut events) = engine.connect(profile);
     let mut received_text = false;
     let mut stopping = mode == Some("--cancel");
+    let permission = mode == Some("--permission");
+    let (mut asked, mut resolved) = (0, 0);
     while let Some(event) = events.recv().await {
         if !session.apply(&event) {
             continue;
@@ -64,13 +75,50 @@ async fn check(engine: &EngineHandle, profile: Profile, mode: Option<&str>) -> R
                 if mode.is_none() {
                     return Ok(());
                 }
-                session.send("Reply with just OK. Do not call tools.".into())?;
+                session.send(if permission {
+                    // Outside the session directory, so agents ask before reading it.
+                    let readme = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../README.md")
+                        .canonicalize()?;
+                    format!(
+                        "Use your file read tool to read {} and reply with just its first \
+                         heading.",
+                        readme.display()
+                    )
+                } else {
+                    "Reply with just OK. Do not call tools.".into()
+                })?;
+            }
+            Event::PermissionRequested(_, request) => {
+                asked += 1;
+                let labels: Vec<_> = request.options.iter().map(|o| o.label.as_str()).collect();
+                println!("  Permission: {} {labels:?}", request.title);
+                let allow = request.options.iter().find(|o| o.kind.allows());
+                ensure!(
+                    allow.is_some_and(|o| request.answer(&o.id)),
+                    "No allow option"
+                );
+            }
+            Event::PermissionResolved(..) => resolved += 1,
+            Event::Finished(_, AgentOutcome::Completed) if permission => {
+                if asked == 0 {
+                    println!("  WARN: agent did not ask for permission (auto-approved)");
+                } else {
+                    ensure!(asked == resolved, "{asked} asked, {resolved} resolved");
+                    println!("  session/request_permission + allow + end_turn OK");
+                }
+                return Ok(());
             }
             Event::Started(_) if stopping => {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 session.stop();
             }
-            Event::Text(_, text) => received_text |= !text.trim().is_empty(),
+            Event::Text(_, text) => {
+                if permission {
+                    print!("{text}");
+                }
+                received_text |= !text.trim().is_empty();
+            }
             Event::Finished(_, AgentOutcome::Completed) if !stopping => {
                 ensure!(received_text, "No response text");
                 println!("  session/prompt + text + end_turn OK");

@@ -1,5 +1,12 @@
 //! ACP v1 over a private stdio connection. One connection per conversation.
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use acp::schema::ProtocolVersion;
 use agent_client_protocol::{
@@ -7,15 +14,19 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
+            PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionId, SessionNotification, SessionUpdate, StopReason, TextContent,
         },
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
-use bc_engine::{AgentDriver, Event, Launcher, Profile, Prompt};
+use bc_engine::{
+    AgentDriver, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest, Profile,
+    Prompt,
+};
 use futures::future::BoxFuture;
 use tokio::{
     sync::{mpsc, watch},
@@ -65,13 +76,87 @@ impl Drop for AbortOnDrop {
     }
 }
 
-type Active = watch::Sender<Option<(SessionId, RunId)>>;
+const IDLE: Duration = Duration::from_secs(120);
+
+/// The turn in flight. Every change (including a no-op `send_modify`) counts as
+/// agent activity for the idle watchdog.
+#[derive(Clone)]
+struct Turn {
+    session: SessionId,
+    run: RunId,
+    cancelled: bool,
+}
+
+type Active = watch::Sender<Option<Turn>>;
 fn current(active: &Active, session: &SessionId) -> Option<RunId> {
     active
         .borrow()
         .as_ref()
-        .filter(|(sid, _)| sid == session)
-        .map(|(_, run)| *run)
+        .filter(|turn| turn.session == *session)
+        .map(|turn| turn.run)
+}
+
+/// Shared by the permission handler and the turn loop.
+#[derive(Clone)]
+struct Permissions {
+    active: Active,
+    events: mpsc::Sender<Event>,
+    /// Requests waiting for the user; the idle watchdog sleeps while this is non-zero.
+    waiting: Arc<AtomicUsize>,
+    next: Arc<AtomicU64>,
+}
+
+struct Waiting(Arc<AtomicUsize>);
+impl Waiting {
+    fn enter(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count.clone())
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn permission_options(request: &RequestPermissionRequest) -> Vec<PermissionOption> {
+    request
+        .options
+        .iter()
+        .map(|option| PermissionOption {
+            id: option.option_id.0.to_string(),
+            label: option.name.clone(),
+            kind: match option.kind {
+                PermissionOptionKind::AllowOnce => PermissionKind::AllowOnce,
+                PermissionOptionKind::AllowAlways => PermissionKind::AllowAlways,
+                PermissionOptionKind::RejectOnce => PermissionKind::RejectOnce,
+                PermissionOptionKind::RejectAlways => PermissionKind::RejectAlways,
+                _ => PermissionKind::Other,
+            },
+        })
+        .collect()
+}
+
+/// Waits for the user's choice. Stop or the end of the turn answers `Cancelled`,
+/// as ACP requires for every pending request after `session/cancel`.
+async fn decide(
+    answer: tokio::sync::oneshot::Receiver<String>,
+    mut turn: watch::Receiver<Option<Turn>>,
+    run: RunId,
+) -> RequestPermissionOutcome {
+    let over = turn.wait_for(|turn| {
+        !turn
+            .as_ref()
+            .is_some_and(|turn| turn.run == run && !turn.cancelled)
+    });
+    tokio::select! {
+        biased;
+        _ = over => RequestPermissionOutcome::Cancelled,
+        answer = answer => match answer {
+            Ok(option) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)),
+            Err(_) => RequestPermissionOutcome::Cancelled,
+        },
+    }
 }
 
 impl AgentDriver for AcpDriver {
@@ -95,7 +180,13 @@ impl AgentDriver for AcpDriver {
                 )))
             });
             let chunks = (active.clone(), events.clone());
-            let permissions = (active.clone(), events.clone());
+            let permissions = Permissions {
+                active: active.clone(),
+                events: events.clone(),
+                waiting: Arc::default(),
+                next: Arc::new(AtomicU64::new(1)),
+            };
+            let waiting = permissions.waiting.clone();
             let client = acp::Client
                 .v1()
                 .on_receive_notification(
@@ -114,19 +205,48 @@ impl AgentDriver for AcpDriver {
                     acp::on_receive_notification!(),
                 )
                 .on_receive_request(
-                    async move |req: RequestPermissionRequest, responder, _cx| {
-                        responder.respond(RequestPermissionResponse::new(
-                            RequestPermissionOutcome::Cancelled,
-                        ))?;
-                        if let Some(id) = current(&permissions.0, &req.session_id) {
-                            let _ = permissions.1.send(Event::PermissionDenied(id)).await;
-                        }
-                        Ok(())
+                    async move |req: RequestPermissionRequest, responder, cx| {
+                        let live = permissions.active.borrow().as_ref().and_then(|turn| {
+                            (turn.session == req.session_id && !turn.cancelled).then_some(turn.run)
+                        });
+                        let Some(run) = live else {
+                            return responder.respond(RequestPermissionResponse::new(
+                                RequestPermissionOutcome::Cancelled,
+                            ));
+                        };
+                        let id = permissions.next.fetch_add(1, Ordering::Relaxed);
+                        let title = req
+                            .tool_call
+                            .fields
+                            .title
+                            .clone()
+                            .filter(|title| !title.trim().is_empty())
+                            .unwrap_or_else(|| "Użycie narzędzia".to_owned());
+                        let (request, answer) =
+                            PermissionRequest::new(id, title, permission_options(&req));
+                        let waiting = Waiting::enter(&permissions.waiting);
+                        let _ = permissions
+                            .events
+                            .send(Event::PermissionRequested(run, request))
+                            .await;
+                        // Handlers run on the connection's event loop: never wait for the
+                        // user here, or no further messages (cancel, chunks) get through.
+                        let permissions = permissions.clone();
+                        cx.spawn(async move {
+                            let outcome = decide(answer, permissions.active.subscribe(), run).await;
+                            let _ = permissions
+                                .events
+                                .send(Event::PermissionResolved(run, id))
+                                .await;
+                            drop(waiting);
+                            permissions.active.send_modify(|_| {});
+                            responder.respond(RequestPermissionResponse::new(outcome))
+                        })
                     },
                     acp::on_receive_request!(),
                 )
                 .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
-                    Ok(conversation(cx, cwd, active, prompts, events, profile).await)
+                    Ok(conversation(cx, cwd, active, waiting, prompts, events, profile).await)
                 });
             tokio::select! {
                 status = process.exit => bail!("Proces {} zakończył pracę ({}).", profile.name, status?),
@@ -231,6 +351,7 @@ async fn conversation(
     cx: ConnectionTo<Agent>,
     cwd: PathBuf,
     active: Active,
+    waiting: Arc<AtomicUsize>,
     mut prompts: mpsc::Receiver<Prompt>,
     events: mpsc::Sender<Event>,
     profile: Profile,
@@ -266,7 +387,11 @@ async fn conversation(
     events.send(Event::Ready(model)).await?;
     while let Some(prompt) = prompts.recv().await {
         let id = prompt.id;
-        active.send_replace(Some((session.clone(), id)));
+        active.send_replace(Some(Turn {
+            session: session.clone(),
+            run: id,
+            cancelled: false,
+        }));
         let response = cx
             .send_request(PromptRequest::new(
                 session.clone(),
@@ -277,13 +402,25 @@ async fn conversation(
         events.send(Event::Started(id)).await?;
         let mut activity = active.subscribe();
         let idle = async {
-            while let Ok(Ok(())) = timeout(Duration::from_secs(120), activity.changed()).await {}
+            loop {
+                match timeout(IDLE, activity.changed()).await {
+                    Ok(Ok(())) => {}
+                    // A question to the user may wait as long as the user does.
+                    Err(_) if waiting.load(Ordering::Acquire) > 0 => {}
+                    _ => break,
+                }
+            }
         };
         let result = tokio::select! {
             biased;
             response = &mut response => response,
             _ = idle => bail!("Brak aktywności agenta przez 120 s. Zamknięto połączenie bez ponawiania wiadomości."),
             _ = prompt.cancel => {
+                active.send_modify(|turn| {
+                    if let Some(turn) = turn {
+                        turn.cancelled = true;
+                    }
+                });
                 cx.send_notification(CancelNotification::new(session.clone())).map_err(explain)?;
                 timeout(Duration::from_secs(10), response).await
                     .context("Agent nie potwierdził zatrzymania. Zamknięto połączenie.")?
