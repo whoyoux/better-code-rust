@@ -1,6 +1,6 @@
 # Better Code Rust · stan prac
 
-Stan kodu po `96f6e0c`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
+Stan kodu po `c624518`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
 
 ## Stan etapów
 
@@ -8,7 +8,7 @@ Stan kodu po `96f6e0c`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakie
 |---|---|---|
 | M0a · częściowy odbiór | Cykl tury `449949e`, okno GPUI i trzy profile ACP `946c7d7`. Na Windows potwierdzono odpowiedź oraz Stop dla każdego agenta. | Natywne okno, odpowiedź i Stop na macOS arm64, Linuksie X11 i Wayland. [Wyniki i kryteria](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy). |
 | M0b · w toku | Zgody `58387d2`, historia SQLite i obsługa przerwania `f6396ed`, projekty i wznowienie `d64263e`. | Powtórzyć wznowienie Codex na żywo. Sprawdzić zamknięcie aplikacji podczas oczekiwania na zgodę oraz odtworzenie wątku po restarcie na każdym systemie. |
-| Opcje sesji · działa na Windows | Tryb `4a014d1`, model i rozumowanie `795bb5d`, wybór modelu z logo przed pierwszym promptem `96f6e0c`. Ustawienia zapisują się w wątku od pierwszej wiadomości. | Sprawdzić interakcję myszą i klawiaturą na pozostałych platformach. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
+| Opcje sesji · działa na Windows | Tryb `4a014d1`, model i rozumowanie `795bb5d`, katalog ACP przed pierwszym promptem `96f6e0c`. Od `c624518` jeden przycisk otwiera menu dostawców i modeli. Ostatni wybór dla nowych rozmów zapisuje się niezależnie od historii. | Sprawdzić interakcję myszą i klawiaturą na pozostałych platformach. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
 | Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, znak aplikacji `e0dd0fe`. | Zwijanie grup działa w obrębie uruchomienia. Natywne ikony do sprawdzenia na macOS i X11, integracja z pulpitem Wayland do uzupełnienia. |
 | M0c · otwarte | Aplikacja zna katalog projektu. PoC zawiera przykłady edytora i drzewa plików. | Przenieść edytor, drzewo, status Git, stronicowanie oraz motywy JSON. Zadania poniżej. |
 | M0d · otwarte | Pakowanie `168179d` i publikacja z tagu `a7f2e2c`. | DSK-03 wymaga podpisanego manifestu, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
@@ -29,11 +29,15 @@ Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/sr
 
 ## Ostatnia kontrola wyboru modelu
 
-Na Windows 11 x86_64 przeszło 45 testów Rust, formatowanie i Clippy. Sonda `cargo run -p bc-app --example acp_probe --locked -- all --settings` potwierdziła przełączenie modelu i otwarcie kolejnej sesji z wybranymi opcjami dla wszystkich trzech agentów.
+Na Windows 11 x86_64 przeszło 48 testów Rust, formatowanie, Clippy ze wszystkimi funkcjami i kompilacja `bc-app`. Wcześniejsza sonda `cargo run -p bc-app --example acp_probe --locked -- all --settings` potwierdziła przełączenie modelu i otwarcie kolejnej sesji z wybranymi opcjami dla wszystkich trzech agentów.
 
-Próba GPUI uruchomiła obsługę wyboru z pustej rozmowy i zachowała szkic. W tym środowisku Claude Code zwrócił 14 modeli, Codex 9, a Kilo Code 413. Test potwierdził też wybór Sonnet w polu wiadomości. Liczby zależą od konta i wersji adaptera.
+W próbie GPUI Claude Code zwrócił 14 modeli, Codex 9, a Kilo Code 413. Liczby zależą od konta i wersji adaptera. Symulowane kliknięcia w oknie GPUI otworzyły menu, przełączyły kartę na Kilo Code, zamknęły menu bez wyboru i po ponownym otwarciu wybrały model Codexa. Osobne próby potwierdziły zachowanie szkicu, wyszukiwanie DeepSeek, wybór modelu innego dostawcy z przykładowej rozmowy oraz odtworzenie nazwy i ikony Opus 5.5 i DeepSeek V3 po restarcie.
+
+Migracja SQLite do schematu 6 dodaje tabelę `default_model`. Przed migracją istniejącej bazy aplikacja zapisuje kopię `state-v<wersja>-<czas>.db`. Starsze kompilacje nie otworzą bazy w schemacie 6.
 
 Do powtórzenia próby ustaw `BETTER_CODE_DATA_DIR` na osobny katalog, `BC_UI_CAPTURE` na ścieżkę PNG, a `BC_UI_AGENT` na `Claude Code`, `Codex` lub `Kilo Code`. Opcjonalne `BC_UI_PICK` przyjmuje identyfikator z katalogu agenta. Polecenie `cargo run --locked -p bc-app --features bc-ui/visual-test` otwiera sesję ACP, zapisuje klatkę i zamyka okno bez wysyłania promptu.
+
+Do sprawdzenia wyszukiwania użyj `BC_UI_FILTER=deepseek` z Kilo Code. W osobnej próbie ustaw `BC_UI_DISMISS=1` bez `BC_UI_PICK`, aby sprawdzić anulowanie. `BC_UI_EXISTING=1` z innym dostawcą i jego `BC_UI_PICK` sprawdza przeniesienie szkicu i zachowanie pierwotnego wątku. Aby sprawdzić restart, uruchom aplikację ponownie w tym samym katalogu danych z samym `BC_UI_CAPTURE`.
 
 ## Po zakończeniu zadania
 

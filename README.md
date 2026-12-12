@@ -41,20 +41,26 @@ od zera.
 
 ### Wybór modelu przed pierwszą wiadomością
 
-Kliknij logo lub nazwę Claude Code, Codex albo Kilo Code w polu wiadomości.
-Możesz też kliknąć **Wybierz model** lub nazwę bieżącego modelu. Aplikacja otworzy
-sesję ACP i pokaże modele dostępne dla tego agenta. Tekst pozostaje szkicem
-do wysłania. W istniejącej rozmowie model można zmieniać między turami.
+Kliknij **Claude Code** lub logo i nazwę wybranego modelu pod polem wiadomości.
+W jednym menu wybierz najpierw **Claude Code**, **Codex** albo **Kilo Code**,
+a potem model z listy pobranej przez ACP. Kliknięcie modelu zamyka menu.
+Przycisk pokazuje nazwę modelu i logo jego producenta, np. DeepSeek V3 przez Kilo Code.
+Zamknięcie menu bez wyboru zachowuje dotychczasowe ustawienia i szkic.
+
+Między turami możesz zmienić model w ramach jednego dostawcy. Jeśli wybierzesz
+model innego dostawcy, aplikacja przeniesie szkic do nowej rozmowy w tym samym
+projekcie. Historia pozostanie w poprzedniej rozmowie.
+Ostatni wybór jest zapisywany w SQLite także przed wysłaniem pierwszej wiadomości.
+Nowe rozmowy korzystają z niego również po ponownym uruchomieniu aplikacji.
+
 Ta funkcja powstała po wydaniu `v0.1.0`. Aby ją sprawdzić, uruchom aktualny kod
 poleceniem `cargo run -p bc-app --locked`.
 
 Przy długich listach pojawia się wyszukiwarka. Obok modelu można wybrać
 dostępny poziom rozumowania i tryb agenta
 (np. Manual / Accept edits / Auto w Claude Code, Read-only / Full access w Codex,
-code / ask / plan w Kilo). Listy, nazwy i opisy pochodzą od agenta; nowy model może
-przynieść inne poziomy rozumowania. Wybór jest zapamiętany dla wątku, a nowe rozmowy
-zaczynają z ostatnim wyborem dla danego agenta. Jeszcze brak: prób na natywnym macOS
-i Linuksie.
+code / ask / plan w Kilo). Listy, nazwy i opisy pochodzą od agenta.
+Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie pozostają otwarte.
 
 ### Uruchomienie
 
