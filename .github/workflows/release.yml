@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Not evaluated for tag pushes, so releases always build.
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE*"]
   pull_request:
     paths:
       - ".github/workflows/release.yml"
@@ -12,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build:
@@ -35,6 +41,9 @@ jobs:
       - name: Install native GPUI dependencies
         if: runner.os == 'Linux'
         run: bash scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release packaging
         run: python scripts/test_release.py -v
       - name: Build native archive

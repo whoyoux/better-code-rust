@@ -1,9 +1,22 @@
 name: Rust
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE*"]
+  pull_request:
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE*"]
 
 permissions:
   contents: read
+
+# A newer push to the same branch or PR makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   workspace:
@@ -19,7 +32,13 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/install-linux-deps.sh
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo +stable build --workspace --locked
-      - run: cargo +stable test --workspace --locked
+      - run: rustup default stable
+      - run: cargo fmt --all -- --check
+      # Compiled dependencies (GPUI is most of the build). Only main writes the
+      # cache, so branches and PRs reuse it without evicting each other.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # `cargo test` also builds every binary and example, so no separate build step.
+      - run: cargo test --workspace --locked
