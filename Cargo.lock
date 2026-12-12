@@ -722,6 +722,7 @@ dependencies = [
  "bc-platform",
  "bc-store",
  "bc-ui",
+ "tempfile",
  "tokio",
 ]
 
@@ -748,7 +749,6 @@ dependencies = [
  "bc-engine",
  "directories",
  "process-wrap",
- "tempfile",
  "tokio",
  "which",
 ]

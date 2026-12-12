@@ -2,10 +2,13 @@
 //! `--live`: prompt, then stop a second prompt. `--cancel`: stop the first prompt.
 //! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
 //! `--permission`: read a file outside the session directory, approving the first "allow" option.
+//! `--resume`: one turn, reconnect with `session/load`, check the agent remembers it.
+//! Agents work in a temporary project folder, never in the user's data directory.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
-use bc_engine::{EngineHandle, Event, Profile};
+use bc_engine::{EngineHandle, Event, Profile, Ready, Session, SessionPlan, Workdir};
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
@@ -25,9 +28,9 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             mode.as_deref(),
-            None | Some("--live" | "--cancel" | "--permission")
+            None | Some("--live" | "--cancel" | "--permission" | "--resume")
         ),
-        "Expected --live, --cancel or --permission"
+        "Expected --live, --cancel, --permission or --resume"
     );
     let profiles = bc_agent::PROFILES
         .into_iter()
@@ -38,12 +41,19 @@ fn main() -> Result<()> {
         println!("{} ...", profile.name);
         let result = runtime.block_on(async {
             tokio::time::timeout(
-                Duration::from_secs(if mode.as_deref() == Some("--permission") {
-                    300
-                } else {
-                    120
+                Duration::from_secs(match mode.as_deref() {
+                    Some("--permission" | "--resume") => 300,
+                    _ => 120,
                 }),
-                check(&engine, profile, mode.as_deref()),
+                async {
+                    let folder = tempfile::tempdir()?;
+                    let workdir = Workdir::Project(folder.path().canonicalize()?);
+                    if mode.as_deref() == Some("--resume") {
+                        resume(&engine, profile, workdir).await
+                    } else {
+                        check(&engine, profile, workdir, mode.as_deref()).await
+                    }
+                },
             )
             .await
         });
@@ -66,8 +76,80 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-async fn check(engine: &EngineHandle, profile: Profile, mode: Option<&str>) -> Result<()> {
-    let (mut session, mut events) = engine.connect(EngineHandle::new_thread_id(), profile);
+/// Sends one prompt and returns the session info and the full answer.
+async fn turn(
+    session: &mut Session,
+    events: &mut mpsc::Receiver<Event>,
+    text: &str,
+) -> Result<(Ready, String)> {
+    let mut ready = None;
+    let mut answer = String::new();
+    while let Some(event) = events.recv().await {
+        if !session.apply(&event) {
+            continue;
+        }
+        match event {
+            Event::Ready(info) => {
+                ready = Some(info);
+                session.send(text.into())?;
+            }
+            Event::Text(_, chunk) => answer.push_str(&chunk),
+            Event::Finished(_, AgentOutcome::Completed) => {
+                return Ok((ready.unwrap(), answer));
+            }
+            Event::Finished(_, outcome) => bail!("Unexpected stop reason {outcome:?}"),
+            Event::Disconnected(reason) => bail!("{reason}"),
+            _ => {}
+        }
+    }
+    bail!("Lost event stream")
+}
+
+async fn resume(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Result<()> {
+    let thread = EngineHandle::new_thread_id();
+    let plan = |resume| SessionPlan {
+        workdir: workdir.clone(),
+        resume,
+    };
+    let (mut first, mut events) = engine.connect(thread, profile, plan(None));
+    let (ready, _) = turn(
+        &mut first,
+        &mut events,
+        "Remember the code word PINEAPPLE-42. Reply with just OK. Do not call tools.",
+    )
+    .await?;
+    println!("  first session {} OK", ready.session);
+    drop(first);
+    let (mut second, mut events) = engine.connect(thread, profile, plan(Some(ready.session)));
+    let (ready, answer) = turn(
+        &mut second,
+        &mut events,
+        "What code word did I ask you to remember? Reply with just the word. Do not call tools.",
+    )
+    .await?;
+    ensure!(
+        ready.resumed,
+        "Agent opened a new session instead of loading"
+    );
+    ensure!(
+        answer.contains("PINEAPPLE-42"),
+        "Agent lost the context: {answer:?}"
+    );
+    println!("  session/load + earlier context OK");
+    Ok(())
+}
+
+async fn check(
+    engine: &EngineHandle,
+    profile: Profile,
+    workdir: Workdir,
+    mode: Option<&str>,
+) -> Result<()> {
+    let plan = SessionPlan {
+        workdir,
+        resume: None,
+    };
+    let (mut session, mut events) = engine.connect(EngineHandle::new_thread_id(), profile, plan);
     let mut received_text = false;
     let mut stopping = mode == Some("--cancel");
     let permission = mode == Some("--permission");
@@ -77,7 +159,7 @@ async fn check(engine: &EngineHandle, profile: Profile, mode: Option<&str>) -> R
             continue;
         }
         match event {
-            Event::Ready(model) => {
+            Event::Ready(Ready { model, .. }) => {
                 if let Some(model) = model {
                     println!("  Model: {model}");
                 }

@@ -14,8 +14,8 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
-            PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest,
+            NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
             RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionId, SessionNotification, SessionUpdate, StopReason, TextContent,
         },
@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest, Profile,
-    Prompt,
+    Prompt, Ready, SessionPlan,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -163,12 +163,13 @@ impl AgentDriver for AcpDriver {
     fn run(
         &self,
         profile: Profile,
+        plan: SessionPlan,
         prompts: mpsc::Receiver<Prompt>,
         events: mpsc::Sender<Event>,
     ) -> BoxFuture<'static, Result<()>> {
         let launcher = self.0.clone();
         Box::pin(async move {
-            let process = launcher.launch_temporary(profile)?;
+            let process = launcher.launch(profile, &plan.workdir)?;
             let cwd = process.directory;
             let (input, keepalive_lines) = keepalive::LineWriter::spawn(process.input);
             let transport = acp::ByteStreams::new(input.compat_write(), process.output.compat());
@@ -252,7 +253,11 @@ impl AgentDriver for AcpDriver {
                     acp::on_receive_request!(),
                 )
                 .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
-                    Ok(conversation(cx, cwd, active, waiting, prompts, events, profile).await)
+                    let resume = plan.resume;
+                    Ok(
+                        conversation(cx, cwd, resume, active, waiting, prompts, events, profile)
+                            .await,
+                    )
                 });
             tokio::select! {
                 status = process.exit => bail!("Proces {} zakończył pracę ({}).", profile.name, status?),
@@ -353,9 +358,32 @@ async fn select_model(
     Ok(Some(target.to_owned()))
 }
 
+/// Loads the saved agent session if the agent supports it. Any failure falls
+/// back to a new session; the UI tells the user the agent lost the context.
+async fn load(
+    cx: &ConnectionTo<Agent>,
+    cwd: &std::path::Path,
+    session: String,
+) -> Option<(SessionId, Vec<acp::v1::schema::SessionConfigOption>)> {
+    let session = SessionId::new(session);
+    let request = LoadSessionRequest::new(session.clone(), cwd.to_path_buf());
+    // Replayed history arrives as session updates while no turn is active, so
+    // the notification handler drops it: the transcript comes from our store.
+    let loaded = timeout(
+        Duration::from_secs(45),
+        cx.send_request(request).block_task(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    Some((session, loaded.config_options.unwrap_or_default()))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn conversation(
     cx: ConnectionTo<Agent>,
     cwd: PathBuf,
+    resume: Option<String>,
     active: Active,
     waiting: Arc<AtomicUsize>,
     mut prompts: mpsc::Receiver<Prompt>,
@@ -374,23 +402,36 @@ async fn conversation(
         init.protocol_version == ProtocolVersion::V1,
         "Nieobsługiwana wersja ACP."
     );
-    let session = timeout(
-        Duration::from_secs(45),
-        cx.send_request(NewSessionRequest::new(cwd)).block_task(),
-    )
-    .await
-    .context("Agent nie otworzył sesji w ciągu 45 s.")?
-    .map_err(explain)?;
+    let loaded = match resume {
+        Some(saved) if init.agent_capabilities.load_session => load(&cx, &cwd, saved).await,
+        _ => None,
+    };
+    let resumed = loaded.is_some();
+    let (session, configs) = match loaded {
+        Some(loaded) => loaded,
+        None => {
+            let created = timeout(
+                Duration::from_secs(45),
+                cx.send_request(NewSessionRequest::new(cwd)).block_task(),
+            )
+            .await
+            .context("Agent nie otworzył sesji w ciągu 45 s.")?
+            .map_err(explain)?;
+            (
+                created.session_id,
+                created.config_options.unwrap_or_default(),
+            )
+        }
+    };
     let requested = std::env::var(profile.model_env).ok();
-    let model = select_model(
-        &cx,
-        &session.session_id,
-        session.config_options.unwrap_or_default(),
-        requested.as_deref(),
-    )
-    .await?;
-    let session = session.session_id;
-    events.send(Event::Ready(model)).await?;
+    let model = select_model(&cx, &session, configs, requested.as_deref()).await?;
+    events
+        .send(Event::Ready(Ready {
+            model,
+            session: session.0.to_string(),
+            resumed,
+        }))
+        .await?;
     while let Some(prompt) = prompts.recv().await {
         let id = prompt.id;
         active.send_replace(Some(Turn {

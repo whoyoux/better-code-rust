@@ -15,6 +15,7 @@ pub(crate) struct Pump {
     pub store: Arc<dyn StateStore>,
     pub thread: ThreadId,
     pub profile: &'static str,
+    pub project: Option<std::path::PathBuf>,
     pub ui: mpsc::Sender<Event>,
     pub to_driver: mpsc::Sender<Prompt>,
 }
@@ -80,23 +81,29 @@ impl Pump {
         let mut active: Option<RunId> = None;
         let mut text = String::new();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
+        // The agent session to remember; repeated with the first stored prompt
+        // because a new thread only exists from then on.
+        let mut bind: Option<Change> = None;
         let mut flush = tokio::time::interval(FLUSH);
         flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 prompt = prompts.recv(), if active.is_none() => {
                     let Some(prompt) = prompt else { return Ok(()) };
-                    self.commit(vec![Change::StartRun {
+                    let mut changes = vec![Change::StartRun {
                         thread: ThreadInfo {
                             id: self.thread,
                             profile: self.profile.to_owned(),
                             title: title(&prompt.text),
                             updated_at: now(),
+                            project: self.project.clone(),
+                            agent_session: None,
                         },
                         run: prompt.id,
                         prompt: prompt.text.clone(),
-                    }])
-                    .await?;
+                    }];
+                    changes.extend(bind.take());
+                    self.commit(changes).await?;
                     active = Some(prompt.id);
                     if ready {
                         self.forward(prompt).await?;
@@ -127,7 +134,13 @@ impl Pump {
                     };
                     let current = |run: &RunId| active == Some(*run);
                     match &event {
-                        Event::Ready(_) => {
+                        Event::Ready(info) => {
+                            let change = Change::BindSession {
+                                thread: self.thread,
+                                session: info.session.clone(),
+                            };
+                            self.commit(vec![change.clone()]).await?;
+                            bind = Some(change);
                             ready = true;
                             if let Some(prompt) = held.take() {
                                 self.forward(prompt).await?;

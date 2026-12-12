@@ -1,6 +1,6 @@
 //! Native launch policy, separate from ACP and the UI.
 use anyhow::{Context, Result, ensure};
-use bc_engine::{Launcher, Process, Profile};
+use bc_engine::{Launcher, Process, Profile, Workdir};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::process::Stdio;
 
@@ -21,32 +21,40 @@ pub fn data_dir() -> Result<std::path::PathBuf> {
     })
 }
 
-struct ChildGuard(Box<dyn ChildWrapper>, tempfile::TempDir);
+struct ChildGuard(Box<dyn ChildWrapper>);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.start_kill();
-        // Windows keeps a process's working directory locked briefly after job termination.
-        // Retry only sharing violations. TempDir handles nonempty directories at drop.
-        #[cfg(windows)]
-        for _ in 0..50 {
-            match std::fs::remove_dir(self.1.path()) {
-                Ok(()) => {
-                    self.1.disable_cleanup(true);
-                    break;
-                }
-                Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
+    }
+}
+
+/// The agent's working directory: the chosen project folder, or the thread's
+/// own directory under `data/scratch`, kept so the agent can load its session.
+fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
+    match workdir {
+        Workdir::Project(path) => {
+            ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Folder projektu {} nie istnieje.",
+                path.display()
+            );
+            Ok(path.clone())
+        }
+        Workdir::Scratch(thread) => {
+            let path = data_dir()?
+                .join("scratch")
+                .join(format!("{:032x}", thread.0));
+            std::fs::create_dir_all(&path)
+                .with_context(|| format!("Nie można utworzyć katalogu {}.", path.display()))?;
+            Ok(path)
         }
     }
 }
 
 impl Launcher for LocalLauncher {
-    fn launch_temporary(&self, profile: Profile) -> Result<Process> {
-        let directory = tempfile::Builder::new().prefix("better-code-").tempdir()?;
+    fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process> {
+        let directory = working_directory(workdir)?;
         let base = directories::BaseDirs::new().context("Brak katalogu danych użytkownika.")?;
         let script = base
             .data_local_dir()
@@ -69,7 +77,7 @@ impl Launcher for LocalLauncher {
                         .copied()
                         .filter(|(key, _)| std::env::var_os(key).is_none()),
                 )
-                .current_dir(directory.path())
+                .current_dir(&directory)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -90,7 +98,6 @@ impl Launcher for LocalLauncher {
             command
                 .spawn()
                 .context("Nie udało się uruchomić adaptera ACP.")?,
-            directory,
         );
         let input = child.0.stdin().take().context("Brak stdin")?;
         let output = child.0.stdout().take().context("Brak stdout")?;
@@ -100,7 +107,7 @@ impl Launcher for LocalLauncher {
             let _ = tokio::io::copy(&mut errors, &mut tokio::io::sink()).await;
         });
         Ok(Process {
-            directory: child.1.path().to_path_buf(),
+            directory,
             input: Box::new(input),
             output: Box::new(output),
             exit: Box::pin(async move { child.0.wait().await }),

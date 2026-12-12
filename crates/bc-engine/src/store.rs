@@ -20,6 +20,10 @@ pub struct ThreadInfo {
     pub profile: String,
     pub title: String,
     pub updated_at: Millis,
+    /// Project folder; `None` for a chat in its own scratch directory.
+    pub project: Option<std::path::PathBuf>,
+    /// Last agent session id, set by [`Change::BindSession`].
+    pub agent_session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +74,11 @@ pub enum Change {
         at: Millis,
     },
     ArchiveThread(ThreadId),
+    /// Remembers the agent session to resume. No-op until the thread exists.
+    BindSession {
+        thread: ThreadId,
+        session: String,
+    },
 }
 
 pub trait StateStore: Send + Sync {
@@ -164,6 +173,13 @@ impl StateStore for MemoryStore {
                     }
                     Change::FinishRun { run, status, .. } => {
                         Self::run_mut(&mut memory, run)?.status = status
+                    }
+                    Change::BindSession { thread, session } => {
+                        if let Some((known, _)) =
+                            memory.threads.iter_mut().find(|(t, _)| t.id == thread)
+                        {
+                            known.agent_session = Some(session);
+                        }
                     }
                     Change::ArchiveThread(id) => {
                         if let Some((_, archived)) =

@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 bc-engine.workspace = true
-tempfile.workspace = true
 directories.workspace = true
 which.workspace = true
 tokio.workspace = true

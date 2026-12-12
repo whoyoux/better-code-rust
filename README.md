@@ -30,9 +30,11 @@ Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 Prośby o zgodę na narzędzie pokazują się w rozmowie jako karta z opcjami agenta;
 Stop anuluje oczekującą prośbę. Rozmowy (prompty, odpowiedzi, zgody, wynik tury) są
 zapisywane i wracają po ponownym uruchomieniu; tura przerwana zamknięciem aplikacji
-jest oznaczona i nigdy nie jest wysyłana drugi raz. Jeszcze brak: folderu projektu
-i wznawiania sesji agenta (`session/load`), wyboru trybu uprawnień (AGT-09), prób
-na natywnym macOS i Linuksie.
+jest oznaczona i nigdy nie jest wysyłana drugi raz. Rozmowa może pracować w folderze
+projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w danych
+aplikacji. Po ponownym połączeniu aplikacja wznawia sesję agenta przez `session/load`,
+więc agent pamięta wcześniejsze tury; gdy agent tego nie potrafi, UI mówi, że zaczyna
+od zera. Jeszcze brak: wyboru trybu uprawnień (AGT-09), prób na natywnym macOS i Linuksie.
 
 ### Uruchomienie
 
@@ -47,11 +49,13 @@ cargo run -p bc-app
 Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
-sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Model wybierzesz zmiennymi
+sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
+i pamięć poprzedniej tury: `--resume`. Model wybierzesz zmiennymi
 `BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
 
 Historia jest w `state.db` w katalogu danych: `%LOCALAPPDATA%\BetterCode\data` (Windows),
 `~/Library/Application Support/BetterCode/data` (macOS), `$XDG_DATA_HOME/better-code` (Linux).
+Katalogi rozmów bez projektu są w `scratch/` obok bazy.
 `BETTER_CODE_DATA_DIR` wskazuje inny katalog, np. czysty profil do prób; sonda zapisuje
 do bazy tylko wtedy, gdy ta zmienna jest ustawiona.
 

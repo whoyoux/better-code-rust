@@ -6,8 +6,8 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    EngineHandle, Event, PermissionOption, PermissionRequest, Profile, Session, StoredRun,
-    ThreadInfo,
+    EngineHandle, Event, PermissionOption, PermissionRequest, Profile, Session, SessionPlan,
+    StoredRun, ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -16,8 +16,9 @@ use gpui_kit::component::{
     text::TextViewState,
 };
 use gpui_kit::*;
+use std::path::PathBuf;
 
-actions!(better_code, [NewChat]);
+actions!(better_code, [NewChat, OpenFolder]);
 
 /// What the application found on disk before opening the window.
 pub struct Startup {
@@ -32,15 +33,15 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply(true, cx);
-            cx.bind_keys([KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    "cmd-n"
-                } else {
-                    "ctrl-n"
-                },
-                NewChat,
-                None,
-            )]);
+            let (new, open) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-o")
+            } else {
+                ("ctrl-n", "ctrl-o")
+            };
+            cx.bind_keys([
+                KeyBinding::new(new, NewChat, None),
+                KeyBinding::new(open, OpenFolder, None),
+            ]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -172,6 +173,10 @@ enum History {
 struct Chat {
     key: usize,
     thread: ThreadId,
+    /// Project folder the agent works in; `None` for the thread's own directory.
+    project: Option<PathBuf>,
+    /// Agent session to resume on the next connection.
+    agent_session: Option<String>,
     /// Title from the database until the turns are loaded.
     saved_title: Option<String>,
     history: History,
@@ -190,6 +195,8 @@ impl Chat {
         Self {
             key,
             thread: EngineHandle::new_thread_id(),
+            project: None,
+            agent_session: None,
             saved_title: None,
             history: History::Ready,
             profile,
@@ -206,10 +213,20 @@ impl Chat {
     fn saved(key: usize, info: ThreadInfo, profile: Profile, cx: &mut App) -> Self {
         Self {
             thread: info.id,
+            project: info.project,
+            agent_session: info.agent_session,
             saved_title: Some(info.title),
             history: History::NotLoaded,
             ..Self::new(key, profile, cx)
         }
+    }
+
+    fn folder_name(&self) -> Option<String> {
+        let project = self.project.as_ref()?;
+        Some(project.file_name().map_or_else(
+            || project.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ))
     }
 
     /// Has turns, shown or not yet loaded.
@@ -350,7 +367,12 @@ impl Chat {
                 turn.close_permissions();
                 turn.notice = outcome_notice(RunStatus::Finished(outcome), turn.plain.is_empty());
             }
-            Event::Ready(model) => self.model = model,
+            Event::Ready(info) => {
+                self.model = info.model;
+                self.agent_session = Some(info.session);
+                // The pending turn is the first one this agent session sees.
+                turn.fresh_session = !info.resumed && count > 1;
+            }
             Event::Started(_) => {}
         }
         self.scroll.update(cx, |s, cx| {
@@ -483,6 +505,40 @@ impl Workspace {
         self.show(self.chats.len() - 1, window, cx);
     }
 
+    /// Asks for a folder and starts a chat whose agent works in it.
+    fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Wybierz folder projektu".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.start_in(path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats[self.active].started() {
+            let profile = self.chats[self.active].profile;
+            self.chats.push(Chat::new(self.next_key, profile, cx));
+            self.next_key += 1;
+            self.show(self.chats.len() - 1, window, cx);
+        }
+        self.chats[self.active].project = Some(project);
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.chats[index].busy() {
             return;
@@ -523,9 +579,15 @@ impl Workspace {
             chat.listener = None;
             chat.error = None;
         }
-        let fresh_session = chat.session.is_none() && !chat.turns.is_empty();
         if chat.session.is_none() {
-            let (session, mut events) = self.engine.connect(chat.thread, chat.profile);
+            let plan = SessionPlan {
+                workdir: chat
+                    .project
+                    .clone()
+                    .map_or(Workdir::Scratch(chat.thread), Workdir::Project),
+                resume: chat.agent_session.clone(),
+            };
+            let (session, mut events) = self.engine.connect(chat.thread, chat.profile, plan);
             chat.session = Some(session);
             let key = chat.key;
             chat.listener = Some(cx.spawn(async move |this, cx| {
@@ -563,9 +625,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let mut turn = Turn::new(text, cx);
-        turn.fresh_session = fresh_session;
-        chat.turns.push(turn);
+        chat.turns.push(Turn::new(text, cx));
         chat.scroll.update(cx, |s, cx| {
             s.append(1, cx);
             s.scroll_to_end(cx);

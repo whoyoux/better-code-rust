@@ -8,8 +8,8 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Process, Profile, Session,
-    StateStore, StoredRun,
+    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Process, Profile, Ready,
+    Session, SessionPlan, StateStore, StoredRun, Workdir,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -22,7 +22,7 @@ use tokio::{
 struct LocalPeer(Mutex<Option<DuplexStream>>);
 
 impl Launcher for LocalPeer {
-    fn launch_temporary(&self, _: Profile) -> Result<Process> {
+    fn launch(&self, _: Profile, _: &Workdir) -> Result<Process> {
         let (output, input) = tokio::io::split(self.0.lock().unwrap().take().unwrap());
         Ok(Process {
             directory: std::env::temp_dir(),
@@ -43,6 +43,10 @@ struct TestChat {
 
 impl TestChat {
     fn new() -> Self {
+        Self::resuming(None)
+    }
+
+    fn resuming(resume: Option<&str>) -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
         let store = MemoryStore::default();
@@ -57,6 +61,10 @@ impl TestChat {
             Profile {
                 model_env: "BC_TEST_UNSET_MODEL",
                 ..PROFILES[0]
+            },
+            SessionPlan {
+                workdir: Workdir::Scratch(thread),
+                resume: resume.map(str::to_owned),
             },
         );
         Self {
@@ -118,7 +126,14 @@ impl TestChat {
 
     async fn initialize(&mut self) {
         self.start_session(json!([])).await;
-        assert!(matches!(self.event().await, Event::Ready(None)));
+        assert!(matches!(
+            self.event().await,
+            Event::Ready(Ready {
+                model: None,
+                resumed: false,
+                ..
+            })
+        ));
     }
 }
 
@@ -142,7 +157,7 @@ async fn waits_for_model_confirmation_before_forwarding_first_prompt() {
     chat.send(json!({"jsonrpc":"2.0","id":select["id"],"result":{"configOptions":models}}))
         .await;
     assert!(
-        matches!(chat.event().await, Event::Ready(Some(model)) if model == "kilo/kilo-auto/free")
+        matches!(chat.event().await, Event::Ready(Ready { model: Some(model), .. }) if model == "kilo/kilo-auto/free")
     );
     assert_eq!(chat.read().await["method"], "session/prompt");
 }
@@ -407,4 +422,98 @@ async fn losing_the_process_during_stop_is_not_a_confirmed_cancel() {
     assert_eq!(run.status, RunStatus::Interrupted);
     assert_eq!(chat.stored_run(run.id).await.status, RunStatus::Interrupted);
     assert!(chat.session.send("retry".into()).is_err());
+}
+
+async fn init_with(chat: &mut TestChat, load_session: bool) {
+    let init = chat.read().await;
+    assert_eq!(init["method"], "initialize");
+    chat.send(
+        json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,
+        "agentCapabilities":{"loadSession":load_session}}}),
+    )
+    .await;
+}
+
+async fn ready(chat: &mut TestChat) -> Ready {
+    match chat.event().await {
+        Event::Ready(ready) => ready,
+        other => panic!("expected ready, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_saved_session_is_loaded_and_its_replay_ignored() {
+    let mut chat = TestChat::resuming(Some("saved-1"));
+    chat.session.send("continue".into()).unwrap();
+    init_with(&mut chat, true).await;
+    let load = chat.read().await;
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(load["params"]["sessionId"], "saved-1");
+    // History replay before the response must not reach the new turn.
+    chat.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved-1",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old answer"}}
+    }})).await;
+    chat.send(json!({"jsonrpc":"2.0","id":load["id"],"result":{}}))
+        .await;
+    let ready = ready(&mut chat).await;
+    assert!(ready.resumed);
+    assert_eq!(ready.session, "saved-1");
+    let prompt = chat.read().await;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["sessionId"], "saved-1");
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    assert_eq!(
+        chat.stored().await[0].answer,
+        "",
+        "replayed text was stored"
+    );
+    let threads = chat.store.threads().await.unwrap();
+    assert_eq!(threads[0].agent_session.as_deref(), Some("saved-1"));
+}
+
+#[tokio::test]
+async fn without_load_support_a_new_session_is_opened_and_remembered() {
+    let mut chat = TestChat::resuming(Some("saved-1"));
+    chat.session.send("hello".into()).unwrap();
+    init_with(&mut chat, false).await;
+    let new = chat.read().await;
+    assert_eq!(new["method"], "session/new");
+    chat.send(json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"fresh-2"}}))
+        .await;
+    let ready = ready(&mut chat).await;
+    assert!(!ready.resumed);
+    assert_eq!(ready.session, "fresh-2");
+    let prompt = chat.read().await;
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    let threads = chat.store.threads().await.unwrap();
+    assert_eq!(threads[0].agent_session.as_deref(), Some("fresh-2"));
+}
+
+#[tokio::test]
+async fn a_failed_load_falls_back_to_a_new_session() {
+    let mut chat = TestChat::resuming(Some("gone"));
+    init_with(&mut chat, true).await;
+    let load = chat.read().await;
+    assert_eq!(load["method"], "session/load");
+    chat.send(json!({"jsonrpc":"2.0","id":load["id"],"error":{"code":-32002,"message":"Session not found"}}))
+        .await;
+    let new = chat.read().await;
+    assert_eq!(new["method"], "session/new");
+    chat.send(json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"fresh"}}))
+        .await;
+    assert!(!ready(&mut chat).await.resumed);
 }

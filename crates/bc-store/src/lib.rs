@@ -15,9 +15,10 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 1;
+const SCHEMA: i32 = 2;
 
-const MIGRATIONS: [&str; SCHEMA as usize] = [r#"
+const MIGRATIONS: [&str; SCHEMA as usize] = [
+    r#"
 CREATE TABLE threads (
     id TEXT PRIMARY KEY,
     profile TEXT NOT NULL,
@@ -49,7 +50,12 @@ CREATE TABLE permissions (
     allowed INTEGER,
     PRIMARY KEY (run_id, id)
 ) STRICT;
-"#];
+"#,
+    r#"
+ALTER TABLE threads ADD COLUMN project TEXT;
+ALTER TABLE threads ADD COLUMN agent_session TEXT;
+"#,
+];
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -101,7 +107,7 @@ impl SqliteStore {
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
         let mut connection = Connection::open(dir.join("state.db"))?;
-        prepare(&mut connection)?;
+        prepare(&mut connection, dir)?;
         let (jobs, queue) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("bc-store".into())
@@ -130,7 +136,7 @@ impl SqliteStore {
     }
 }
 
-fn prepare(connection: &mut Connection) -> Result<()> {
+fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     ensure!(
@@ -145,8 +151,15 @@ fn prepare(connection: &mut Connection) -> Result<()> {
              Zaktualizuj aplikację; dane nie zostały zmienione."
         );
     }
-    // Before a real upgrade (version > 0) a later migration must first copy the
-    // database with the SQLite backup API.
+    if version > 0 && version < SCHEMA {
+        // A consistent copy to return to if the migration or the new version fails.
+        let backup = dir.join(format!("state-v{version}-{}.db", now()));
+        connection
+            .execute("VACUUM INTO ?1", [backup.to_string_lossy()])
+            .with_context(|| {
+                format!("Nie udało się zrobić kopii bazy przed migracją ({version} → {SCHEMA}).")
+            })?;
+    }
     let tx = connection.transaction()?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
         tx.execute_batch(sql)?;
@@ -177,11 +190,15 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 return Ok(());
             }
             let id = id_text(thread.id.0);
+            let project = thread
+                .project
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
             tx.execute(
-                "INSERT INTO threads (id, profile, title, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)
+                "INSERT INTO threads (id, profile, title, created_at, updated_at, project)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)
                  ON CONFLICT (id) DO UPDATE SET updated_at = ?4, archived_at = NULL",
-                params![id, thread.profile, thread.title, thread.updated_at],
+                params![id, thread.profile, thread.title, thread.updated_at, project],
             )?;
             tx.execute(
                 "INSERT INTO runs (id, thread_id, seq, prompt, status, started_at)
@@ -222,6 +239,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(run.0), status_name(status), at],
             )?;
         }
+        Change::BindSession { thread, session } => {
+            tx.execute(
+                "UPDATE threads SET agent_session = ?2 WHERE id = ?1",
+                params![id_text(thread.0), session],
+            )?;
+        }
         Change::ArchiveThread(thread) => {
             tx.execute(
                 "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
@@ -247,7 +270,7 @@ impl StateStore for SqliteStore {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
-                "SELECT id, profile, title, updated_at FROM threads
+                "SELECT id, profile, title, updated_at, project, agent_session FROM threads
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -256,6 +279,8 @@ impl StateStore for SqliteStore {
                     profile: row.get(1)?,
                     title: row.get(2)?,
                     updated_at: row.get(3)?,
+                    project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
+                    agent_session: row.get(5)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

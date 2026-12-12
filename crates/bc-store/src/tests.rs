@@ -7,6 +7,8 @@ fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
         profile: "Claude Code".into(),
         title: title.into(),
         updated_at: at,
+        project: None,
+        agent_session: None,
     }
 }
 
@@ -218,4 +220,65 @@ fn a_newer_schema_is_refused_without_changes() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA + 1);
+}
+
+#[test]
+fn project_and_agent_session_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let mut info = thread(1, "in a project", 1);
+    info.project = Some(PathBuf::from("C:/work/app"));
+    block(store.commit(vec![
+        // Before the thread exists: ignored, as the engine repeats it later.
+        Change::BindSession {
+            thread: ThreadId(1),
+            session: "early".into(),
+        },
+        Change::StartRun {
+            thread: info.clone(),
+            run: RunId(10),
+            prompt: "hi".into(),
+        },
+        Change::BindSession {
+            thread: ThreadId(1),
+            session: "sess-1".into(),
+        },
+    ]))
+    .unwrap();
+    info.agent_session = Some("sess-1".into());
+    assert_eq!(block(store.threads()).unwrap(), vec![info]);
+}
+
+#[test]
+fn version_1_is_backed_up_and_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    {
+        let connection = Connection::open(&db).unwrap();
+        connection.execute_batch(MIGRATIONS[0]).unwrap();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, profile, title, created_at, updated_at)
+                 VALUES (?1, 'Codex', 'old', 1, 1)",
+                [id_text(7)],
+            )
+            .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let threads = block(store.threads()).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].title, "old");
+    assert_eq!(threads[0].project, None);
+    let backups: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("state-v1-"))
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let old: i32 = Connection::open(dir.path().join(&backups[0]))
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(old, 1);
 }

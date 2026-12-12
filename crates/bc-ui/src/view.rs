@@ -100,10 +100,10 @@ impl Workspace {
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         let dark = t.mode.is_dark();
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘ N"
+        let (shortcut, folder_shortcut) = if cfg!(target_os = "macos") {
+            ("⌘ N", "⌘ O")
         } else {
-            "Ctrl N"
+            ("Ctrl N", "Ctrl O")
         };
         v_flex()
             .w(px(234.))
@@ -135,6 +135,28 @@ impl Workspace {
                             .child(shortcut),
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.new_chat(w, cx))),
+            )
+            .child(
+                h_flex()
+                    .id("open-folder")
+                    .p_2()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.secondary_hover))
+                    .child(
+                        Icon::new(Glyph::FolderOpen)
+                            .small()
+                            .text_color(t.muted_foreground),
+                    )
+                    .child(div().flex_1().text_sm().child("Otwórz folder…"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(folder_shortcut),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.open_folder(w, cx))),
             )
             .child(
                 div()
@@ -179,7 +201,13 @@ impl Workspace {
                                         div()
                                             .text_xs()
                                             .text_color(t.muted_foreground)
-                                            .child(chat.profile.name),
+                                            .truncate()
+                                            .child(match chat.folder_name() {
+                                                Some(folder) => {
+                                                    format!("{} · {folder}", chat.profile.name)
+                                                }
+                                                None => chat.profile.name.to_owned(),
+                                            }),
                                     ),
                             )
                             .when(chat.busy(), |s| {
@@ -453,6 +481,7 @@ impl Render for Workspace {
             .bg(t.background)
             .text_color(t.foreground)
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.new_chat(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .child(
                 TitleBar::new().child(
                     h_flex().gap_2().child(logo(22., cx)).child(
@@ -484,8 +513,18 @@ impl Render for Workspace {
                                     .gap_2()
                                     .text_sm()
                                     .text_color(t.muted_foreground)
-                                    .child(Icon::new(Glyph::Clock3).small())
-                                    .child("Katalog tymczasowy")
+                                    .child(
+                                        Icon::new(if chat.project.is_some() {
+                                            Glyph::Folder
+                                        } else {
+                                            Glyph::MessageSquare
+                                        })
+                                        .small(),
+                                    )
+                                    .child(div().truncate().child(match &chat.project {
+                                        Some(path) => path.display().to_string(),
+                                        None => "Rozmowa bez projektu".to_owned(),
+                                    }))
                                     .when_some(chat.model.clone(), |s, model| {
                                         s.child(div().truncate().child(format!("·  {model}")))
                                     })

@@ -32,7 +32,24 @@ pub struct Profile {
     pub stdin_keepalive: bool,
 }
 
+/// Where an agent works. Scratch directories are owned by the application and
+/// persist with the thread, so a later session can load the agent's own history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Workdir {
+    Project(PathBuf),
+    Scratch(ThreadId),
+}
+
+/// How to open the agent session.
+#[derive(Clone, Debug)]
+pub struct SessionPlan {
+    pub workdir: Workdir,
+    /// Agent session id saved for this thread, to `session/load` when supported.
+    pub resume: Option<String>,
+}
+
 pub struct Process {
+    /// Absolute working directory of the agent.
     pub directory: PathBuf,
     pub input: Box<dyn AsyncWrite + Unpin + Send>,
     pub output: Box<dyn AsyncRead + Unpin + Send>,
@@ -41,7 +58,7 @@ pub struct Process {
 }
 
 pub trait Launcher: Send + Sync {
-    fn launch_temporary(&self, profile: Profile) -> Result<Process>;
+    fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process>;
 }
 
 pub struct Prompt {
@@ -118,9 +135,18 @@ impl fmt::Debug for PermissionRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub model: Option<String>,
+    /// The agent's session id, stored to resume the thread later.
+    pub session: String,
+    /// True when the agent loaded the saved session with its earlier turns.
+    pub resumed: bool,
+}
+
 #[derive(Debug)]
 pub enum Event {
-    Ready(Option<String>),
+    Ready(Ready),
     Started(RunId),
     Text(RunId, String),
     PermissionRequested(RunId, PermissionRequest),
@@ -135,6 +161,7 @@ pub trait AgentDriver: Send + Sync {
     fn run(
         &self,
         profile: Profile,
+        plan: SessionPlan,
         prompts: mpsc::Receiver<Prompt>,
         events: mpsc::Sender<Event>,
     ) -> BoxFuture<'static, Result<()>>;
@@ -183,9 +210,15 @@ impl EngineHandle {
         self.on_runtime(self.store.commit(vec![Change::ArchiveThread(thread)]))
     }
 
-    /// Opens a new agent session for `thread`. Every prompt is stored before
-    /// it reaches the agent, so a crash can never send it twice.
-    pub fn connect(&self, thread: ThreadId, profile: Profile) -> (Session, mpsc::Receiver<Event>) {
+    /// Opens an agent session for `thread`, resuming `plan.resume` if the agent
+    /// can. Every prompt is stored before it reaches the agent, so a crash can
+    /// never send it twice.
+    pub fn connect(
+        &self,
+        thread: ThreadId,
+        profile: Profile,
+        plan: SessionPlan,
+    ) -> (Session, mpsc::Receiver<Event>) {
         let (sender, prompts) = mpsc::channel(1);
         let (events, receiver) = mpsc::channel(128);
         let driver = self.driver.clone();
@@ -193,7 +226,11 @@ impl EngineHandle {
         let task = self.runtime.spawn(async move {
             let (to_driver, driver_prompts) = mpsc::channel(1);
             let (driver_events, from_driver) = mpsc::channel(128);
-            let run = driver.run(profile, driver_prompts, driver_events.clone());
+            let project = match &plan.workdir {
+                Workdir::Project(path) => Some(path.clone()),
+                Workdir::Scratch(_) => None,
+            };
+            let run = driver.run(profile, plan, driver_prompts, driver_events.clone());
             let agent = AbortOnDrop(tokio::spawn(async move {
                 if let Err(error) = run.await {
                     let _ = driver_events
@@ -206,6 +243,7 @@ impl EngineHandle {
                     store,
                     thread,
                     profile: profile.name,
+                    project,
                     ui: events,
                     to_driver,
                 },
