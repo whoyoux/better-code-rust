@@ -23,3 +23,6 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

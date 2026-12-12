@@ -68,10 +68,15 @@ def stage(folder, artifact, version, is_app):
         contents = folder / "Better Code.app" / "Contents"
         (contents / "MacOS").mkdir(parents=True)
         shutil.copy2(artifact, contents / "MacOS" / "better-code")
+        resources = contents / "Resources"
+        resources.mkdir()
+        icon = ROOT / "crates" / "bc-app" / "assets" / "better-code.icns"
+        shutil.copy2(icon, resources / icon.name)
         info = {
             "CFBundlePackageType": "APPL",
             "CFBundleName": "Better Code",
             "CFBundleExecutable": "better-code",
+            "CFBundleIconFile": icon.name,
             "CFBundleIdentifier": "io.github.whoyoux.better-code",
             "CFBundleShortVersionString": version.split("-")[0].split("+")[0],
         }

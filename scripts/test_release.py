@@ -64,6 +64,9 @@ class ReleaseTest(unittest.TestCase):
 
     def test_app_version_and_executable(self):
         self.project("bc-app", "main.rs", 'fn main() { println!("ok"); }')
+        assets = self.root / "crates" / "bc-app" / "assets"
+        assets.mkdir(parents=True)
+        (assets / "better-code.icns").write_bytes(b"test icon")
         (self.root / "scripts" / "agents").mkdir()
         (self.root / "scripts" / "install_agents.py").write_text("# installer\n", encoding="utf-8")
         for name in ("package.json", "package-lock.json"):
@@ -79,6 +82,8 @@ class ReleaseTest(unittest.TestCase):
             contents = folder / "Better Code.app" / "Contents"
             info = plistlib.loads((contents / "Info.plist").read_bytes())
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.3")
+            icon = contents / "Resources" / info["CFBundleIconFile"]
+            self.assertEqual(icon.read_bytes(), b"test icon")
             executable = contents / "MacOS" / info["CFBundleExecutable"]
         else:
             executable = folder / ("better-code.exe" if os.name == "nt" else "better-code")

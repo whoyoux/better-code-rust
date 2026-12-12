@@ -100,7 +100,6 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let embedded: Option<&'static [u8]> = match path {
-            "brand.svg" => Some(include_bytes!("brand.svg")),
             "logos/claude.svg" => Some(include_bytes!("logos/claude.svg")),
             "logos/openai.svg" => Some(include_bytes!("logos/openai.svg")),
             "logos/kilo.svg" => Some(include_bytes!("logos/kilo.svg")),
@@ -121,9 +120,6 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut items = gpui_kit::assets::Assets.list(path)?;
         items.extend(Icons.list(path)?);
-        if path.is_empty() {
-            items.push("brand.svg".into());
-        }
         Ok(items)
     }
 }

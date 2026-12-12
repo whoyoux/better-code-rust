@@ -60,6 +60,15 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
                     cx,
                 ))),
                 window_min_size: Some(size(px(780.), px(540.))),
+                #[cfg(target_os = "linux")]
+                icon: Some(std::sync::Arc::new(
+                    image::load_from_memory_with_format(
+                        include_bytes!("brand-icon.png"),
+                        image::ImageFormat::Png,
+                    )
+                    .expect("embedded Better Code icon")
+                    .into_rgba8(),
+                )),
                 ..TitleBar::window_options()
             };
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {

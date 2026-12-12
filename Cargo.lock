@@ -722,6 +722,7 @@ dependencies = [
  "bc-platform",
  "bc-store",
  "bc-ui",
+ "embed-resource",
  "tempfile",
  "tokio",
 ]
@@ -773,6 +774,7 @@ dependencies = [
  "bc-core",
  "bc-engine",
  "gpui-kit",
+ "image",
 ]
 
 [[package]]

@@ -19,11 +19,19 @@ use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 const COLUMN: f32 = 768.;
 const SIDEBAR: f32 = 272.;
 
-fn logo(size: f32, cx: &App) -> impl IntoElement {
-    svg()
-        .path("brand.svg")
-        .size(px(size))
-        .text_color(palette(cx).accent)
+fn logo() -> impl IntoElement {
+    static MARK: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
+    img(MARK
+        .get_or_init(|| {
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("brand.svg").to_vec(),
+            ))
+        })
+        .clone())
+    .w(px(28.))
+    .h(px(15.))
+    .flex_shrink_0()
 }
 
 /// Quiet text-and-icon row used for sidebar actions.
@@ -934,7 +942,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .child(
                 TitleBar::new().child(
-                    h_flex().gap_2().child(logo(15., cx)).child(
+                    h_flex().gap_2().child(logo()).child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
