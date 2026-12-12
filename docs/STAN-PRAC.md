@@ -6,10 +6,10 @@ Stan kodu po `8561ffe`, 12 grudnia 2026 r. Identyfikatory funkcji, granice pakie
 
 | Etap | Co działa i gdzie to znaleźć | Co pozostaje do sprawdzenia lub wdrożenia |
 |---|---|---|
-| M0a · częściowy odbiór | Cykl tury `449949e`, okno GPUI i trzy profile ACP `946c7d7`. Na Windows potwierdzono odpowiedź oraz Stop dla każdego agenta. | Natywne okno, odpowiedź i Stop na macOS arm64, Linuksie X11 i Wayland. [Wyniki i kryteria](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy). |
+| M0a · częściowy odbiór | Cykl tury `449949e`, okno GPUI i trzy profile ACP `946c7d7`. Na Windows potwierdzono odpowiedź oraz Stop dla każdego agenta. | Na macOS arm64 potwierdzono okno. Pozostają odpowiedź i Stop na Macu oraz pełny test na Linuksie X11 i Wayland. [Wyniki i kryteria](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy). |
 | M0b · w toku | Zgody `58387d2`, historia SQLite i obsługa przerwania `f6396ed`, projekty i wznowienie `d64263e`. | Powtórzyć wznowienie Codex na żywo. Sprawdzić zamknięcie aplikacji podczas oczekiwania na zgodę oraz odtworzenie wątku po restarcie na każdym systemie. |
-| Opcje sesji · działa na Windows | Tryb `4a014d1`, model i rozumowanie `795bb5d`, katalog ACP przed pierwszym promptem `96f6e0c`. Od `c624518` jeden przycisk otwiera menu dostawców i modeli. Ostatni wybór dla nowych rozmów zapisuje się niezależnie od historii. | Sprawdzić interakcję myszą i klawiaturą na pozostałych platformach. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
-| Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, ikony aplikacji `e0dd0fe`. Pasek tytułu używa [produkcyjnego znaku B3](../crates/bc-ui/src/logos/SOURCES.md) od `8561ffe`. Na Windows potwierdzono go w obu motywach i ponownie uruchomiono 48 testów, Clippy i kontrolę formatowania. | Zwijanie grup działa w obrębie uruchomienia. Natywne ikony do sprawdzenia na macOS i X11, integracja z pulpitem Wayland do uzupełnienia. |
+| Opcje sesji · Windows i część prób macOS | Tryb `4a014d1`, model i rozumowanie `795bb5d`, katalog ACP przed pierwszym promptem `96f6e0c`. Od `c624518` jeden przycisk otwiera menu dostawców i modeli. Ostatni wybór dla nowych rozmów zapisuje się niezależnie od historii. | Na macOS sprawdzić Codex po zalogowaniu oraz interakcję myszą i klawiaturą. Na Linuksie powtórzyć całą próbę. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
+| Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, ikony aplikacji `e0dd0fe`. Pasek tytułu używa [produkcyjnego znaku B3](../crates/bc-ui/src/logos/SOURCES.md) od `8561ffe`. Na Windows potwierdzono go w obu motywach i ponownie uruchomiono 48 testów, Clippy i kontrolę formatowania. | Zwijanie grup działa w obrębie uruchomienia. Na macOS sprawdzono B3 w oknie i Docku. Natywne ikony do sprawdzenia na X11, integracja z pulpitem Wayland do uzupełnienia. |
 | M0c · otwarte | Aplikacja zna katalog projektu. PoC zawiera przykłady edytora i drzewa plików. | Przenieść edytor, drzewo, status Git, stronicowanie oraz motywy JSON. Zadania poniżej. |
 | M0d · otwarte | Pakowanie `168179d` i publikacja z tagu `a7f2e2c`. | DSK-03 wymaga podpisanego manifestu, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
 | M1–M4 · plan | Część funkcji P0 działa w etapach M0. | Do odbioru M1 pozostają m.in. instalacja agentów z UI, logowanie, kolejka, załączniki, personalizacja i aktualizacje. Pozostałe warunki określają §9–10 planu. |
@@ -31,7 +31,21 @@ Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/sr
 
 W rewizji `a07672f` [testy na macOS w GitHub Actions](https://github.com/whoyoux/better-code-rust/actions/runs/49034568925/job/150826249453) objęły formatowanie, Clippy i 48 testów Rust. [Budowanie paczki](https://github.com/whoyoux/better-code-rust/actions/runs/49034568907/job/150826249062) zakończyło się powodzeniem po trzech testach pakowania i powtórzeniu testów Rust w trybie release.
 
-Po pobraniu archiwum potwierdzono sumę SHA-256, wykonywalny plik Mach-O arm64, ikonę B3 osadzoną w programie i zgodność zasobu ICNS wskazanego przez `Info.plist` z produkcyjnym PNG dla macOS. Na fizycznym MacBooku pozostaje sprawdzić uruchomienie okna, pasek tytułu, ikonę w Docku i menu modeli. Próba powinna użyć oddzielnego profilu danych, aby zachować istniejącą bazę rozmów.
+Po pobraniu archiwum potwierdzono sumę SHA-256, wykonywalny plik Mach-O arm64, ikonę B3 osadzoną w programie i zgodność zasobu ICNS wskazanego przez `Info.plist` z produkcyjnym PNG dla macOS.
+
+### Próba na MacBooku Air M1
+
+Na macOS 27.2.1 arm64 uruchomiono paczkę z rewizji `a07672f` z oddzielnym katalogiem danych. Okno Better Code miało rozmiar 1120 × 751. Zrzuty ekranu potwierdziły znak B3 na pasku tytułu oraz w Docku.
+
+Wersję z funkcją `bc-ui/visual-test` zbudowano z `dd1db1d` (ten sam kod). W osobnym profilu bez logowania Claude Code zwrócił 5 modeli, Kilo Code 413, a Codex zażądał uwierzytelnienia. Sprawdzono jasne i ciemne menu, wyszukiwanie DeepSeek, wybór Sonnet 5.5 i odtworzenie DeepSeek V3 po restarcie. Zmiana dostawcy zachowała poprzednią przykładową rozmowę i przeniosła szkic. Anulowanie pozostawiło ustawienia bez zmian.
+
+Test GPUI wywoływał metody aplikacji. Bez uprawnień Dostępności nie sprawdzono kliknięć ani klawiatury. Nie wysyłano promptów. Oczekiwane błędy testu katalogu przy braku logowania i braku Node.js wywołały dwa raporty diagnostyczne procesu testowego.
+
+| Otwarte problemy | Odtworzenie i kryterium sprawdzenia |
+|---|---|
+| Node.js poza ścieżką aplikacji graficznej | Przy `PATH=/usr/bin:/bin:/usr/sbin:/sbin` adapter nie znajduje Node.js z Vite+. Odtworzono przez ustawienie zmiennej w procesie testowym. Po poprawce sprawdzić ładowanie modeli po starcie z Findera i Docka. |
+| Podpis paczki macOS | `codesign --verify` zgłosił błąd zasobów. Po podpisaniu lokalnej kopii ad hoc weryfikacja przeszła. Sprawdzić podpis gotowej paczki po rozpakowaniu oraz osobno zachowanie Gatekeepera przy pobraniu z przeglądarki. |
+| Sporadyczne zawieszenie próby Kilo | Pierwsza próba wyboru modelu nie zakończyła się przez 150 s. Trzy powtórzenia przeszły. Przy kolejnym wystąpieniu zapisać przebieg zdarzeń ACP i renderowania GPUI. Przyczyna pozostaje nieznana. |
 
 ## Ostatnia kontrola wyboru modelu
 
