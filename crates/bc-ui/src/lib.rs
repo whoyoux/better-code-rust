@@ -4,8 +4,11 @@ mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
 
-use bc_core::{AgentOutcome, RunStatus};
-use bc_engine::{EngineHandle, Event, PermissionRequest, Profile, Session};
+use bc_core::{AgentOutcome, RunStatus, ThreadId};
+use bc_engine::{
+    EngineHandle, Event, PermissionOption, PermissionRequest, Profile, Session, StoredRun,
+    ThreadInfo,
+};
 use gpui_kit::component::{
     TitleBar,
     input::{InputEvent, TextareaState},
@@ -16,7 +19,14 @@ use gpui_kit::*;
 
 actions!(better_code, [NewChat]);
 
-pub fn run(engine: EngineHandle, profiles: &'static [Profile]) {
+/// What the application found on disk before opening the window.
+pub struct Startup {
+    pub threads: Vec<ThreadInfo>,
+    /// Shown above the conversation, e.g. when history cannot be saved.
+    pub warning: Option<String>,
+}
+
+pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
     gpui_kit::application()
         .with_assets(assets::Assets)
         .run(move |cx| {
@@ -48,7 +58,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile]) {
             };
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Better Code");
-                let view = cx.new(|cx| Workspace::new(engine, profiles, window, cx));
+                let view = cx.new(|cx| Workspace::new(engine, profiles, startup, window, cx));
                 #[cfg(feature = "visual-test")]
                 visual::capture(&view, window);
                 view
@@ -67,20 +77,44 @@ struct Turn {
     plain: String,
     permissions: Vec<Asked>,
     notice: Option<String>,
+    /// First turn of a new agent session in a thread that already has turns.
+    fresh_session: bool,
 }
 
 /// A permission card. Buttons stay active until the user picks an option or the
 /// agent's request ends (answered, cancelled by Stop, or the turn finished).
 struct Asked {
-    request: PermissionRequest,
-    /// Index of the option the user picked.
-    choice: Option<usize>,
+    id: u64,
+    title: String,
+    options: Vec<PermissionOption>,
+    /// Present while the agent waits; `None` for cards read from history.
+    live: Option<PermissionRequest>,
+    /// Label of the chosen option and whether it allowed the tool.
+    choice: Option<(String, bool)>,
     done: bool,
 }
 
 impl Asked {
     fn waiting(&self) -> bool {
-        !self.done && self.choice.is_none()
+        self.live.is_some() && !self.done && self.choice.is_none()
+    }
+}
+
+fn outcome_notice(status: RunStatus, empty: bool) -> Option<String> {
+    match status {
+        RunStatus::Finished(AgentOutcome::Completed) if empty => {
+            Some("Agent zakończył turę bez tekstu.".into())
+        }
+        RunStatus::Finished(AgentOutcome::Completed) => None,
+        RunStatus::Finished(AgentOutcome::Cancelled) => Some("Zatrzymano.".into()),
+        RunStatus::Finished(AgentOutcome::Failed) => {
+            Some("Agent przerwał odpowiedź lub osiągnął limit.".into())
+        }
+        RunStatus::Running | RunStatus::Cancelling | RunStatus::Interrupted => Some(
+            "Przerwano: agent lub aplikacja zakończyli pracę przed końcem odpowiedzi. \
+             Wiadomość nie zostanie wysłana ponownie."
+                .into(),
+        ),
     }
 }
 
@@ -92,6 +126,30 @@ impl Turn {
             plain: String::new(),
             permissions: Vec::new(),
             notice: None,
+            fresh_session: false,
+        }
+    }
+
+    fn stored(run: StoredRun, cx: &mut App) -> Self {
+        let answer = run.answer;
+        Self {
+            question: run.prompt,
+            answer: cx.new(|cx| TextViewState::markdown(&answer, cx).selectable(true)),
+            notice: outcome_notice(run.status, answer.is_empty()),
+            plain: answer,
+            permissions: run
+                .permissions
+                .into_iter()
+                .map(|p| Asked {
+                    id: p.id,
+                    title: p.title,
+                    options: Vec::new(),
+                    live: None,
+                    choice: p.choice,
+                    done: true,
+                })
+                .collect(),
+            fresh_session: false,
         }
     }
 
@@ -102,8 +160,21 @@ impl Turn {
     }
 }
 
+/// Saved turns of a thread opened from history.
+enum History {
+    /// New thread, or turns already shown.
+    Ready,
+    NotLoaded,
+    Loading(#[allow(dead_code)] Task<()>),
+    Failed(String),
+}
+
 struct Chat {
     key: usize,
+    thread: ThreadId,
+    /// Title from the database until the turns are loaded.
+    saved_title: Option<String>,
+    history: History,
     profile: Profile,
     model: Option<String>,
     session: Option<Session>,
@@ -118,6 +189,9 @@ impl Chat {
     fn new(key: usize, profile: Profile, cx: &mut App) -> Self {
         Self {
             key,
+            thread: EngineHandle::new_thread_id(),
+            saved_title: None,
+            history: History::Ready,
             profile,
             model: None,
             session: None,
@@ -129,7 +203,24 @@ impl Chat {
         }
     }
 
+    fn saved(key: usize, info: ThreadInfo, profile: Profile, cx: &mut App) -> Self {
+        Self {
+            thread: info.id,
+            saved_title: Some(info.title),
+            history: History::NotLoaded,
+            ..Self::new(key, profile, cx)
+        }
+    }
+
+    /// Has turns, shown or not yet loaded.
+    fn started(&self) -> bool {
+        !self.turns.is_empty() || !matches!(self.history, History::Ready)
+    }
+
     fn title(&self) -> String {
+        if let Some(title) = &self.saved_title {
+            return title.clone();
+        }
         self.turns.first().map_or_else(
             || "Nowa rozmowa".into(),
             |turn| {
@@ -183,11 +274,11 @@ impl Chat {
         else {
             return;
         };
-        let Some(id) = asked.request.options.get(option).map(|o| o.id.clone()) else {
+        let (Some(live), Some(option)) = (&asked.live, asked.options.get(option)) else {
             return;
         };
-        if asked.request.answer(&id) {
-            asked.choice = Some(option);
+        if live.answer(&option.id) {
+            asked.choice = Some((option.label.clone(), option.kind.allows()));
         } else {
             asked.done = true;
         }
@@ -232,31 +323,32 @@ impl Chat {
                 turn.answer.update(cx, |s, cx| s.push_str(&text, cx));
             }
             Event::PermissionRequested(_, request) => turn.permissions.push(Asked {
-                request,
+                id: request.id,
+                title: request.title.clone(),
+                options: request.options.clone(),
+                live: Some(request),
                 choice: None,
                 done: false,
             }),
-            Event::PermissionResolved(_, id) => {
-                if let Some(asked) = turn.permissions.iter_mut().find(|a| a.request.id == id) {
+            Event::PermissionResolved(_, id, _) => {
+                if let Some(asked) = turn.permissions.iter_mut().find(|a| a.id == id) {
                     asked.done = true;
                 }
             }
             Event::Disconnected(reason) => {
                 turn.close_permissions();
+                if session
+                    .current()
+                    .is_some_and(|run| run.status == RunStatus::Interrupted)
+                    && turn.notice.is_none()
+                {
+                    turn.notice = outcome_notice(RunStatus::Interrupted, false);
+                }
                 self.error = Some(reason);
             }
             Event::Finished(_, outcome) => {
                 turn.close_permissions();
-                turn.notice = match outcome {
-                    AgentOutcome::Completed if turn.plain.is_empty() => {
-                        Some("Agent zakończył turę bez tekstu.".into())
-                    }
-                    AgentOutcome::Completed => None,
-                    AgentOutcome::Cancelled => Some("Zatrzymano.".into()),
-                    AgentOutcome::Failed => {
-                        Some("Agent przerwał odpowiedź lub osiągnął limit.".into())
-                    }
-                }
+                turn.notice = outcome_notice(RunStatus::Finished(outcome), turn.plain.is_empty());
             }
             Event::Ready(model) => self.model = model,
             Event::Started(_) => {}
@@ -270,6 +362,7 @@ impl Chat {
 struct Workspace {
     engine: EngineHandle,
     profiles: &'static [Profile],
+    warning: Option<String>,
     chats: Vec<Chat>,
     active: usize,
     next_key: usize,
@@ -281,6 +374,7 @@ impl Workspace {
     fn new(
         engine: EngineHandle,
         profiles: &'static [Profile],
+        startup: Startup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -298,20 +392,78 @@ impl Workspace {
                 }
                 cx.notify();
             });
+        // The sidebar lists the last chat first: oldest saved thread, ..., newest,
+        // then a fresh chat on top.
+        let mut chats: Vec<Chat> = startup
+            .threads
+            .into_iter()
+            .rev()
+            .enumerate()
+            .map(|(key, info)| {
+                let profile = profiles
+                    .iter()
+                    .copied()
+                    .find(|p| p.name == info.profile)
+                    .unwrap_or(profiles[0]);
+                Chat::saved(key, info, profile, cx)
+            })
+            .collect();
+        let key = chats.len();
+        chats.push(Chat::new(key, profiles[0], cx));
         Self {
             engine,
             profiles,
-            chats: vec![Chat::new(0, profiles[0], cx)],
-            active: 0,
-            next_key: 1,
+            warning: startup.warning,
+            active: chats.len() - 1,
+            next_key: key + 1,
+            chats,
             input,
             _subscription: subscription,
         }
     }
 
+    /// Reads the saved turns of the chat at `index` once.
+    fn load(&mut self, index: usize, cx: &mut Context<Self>) {
+        let chat = &mut self.chats[index];
+        if !matches!(chat.history, History::NotLoaded) {
+            return;
+        }
+        let (key, request) = (chat.key, self.engine.history(chat.thread));
+        chat.history = History::Loading(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) else {
+                    return;
+                };
+                match result {
+                    Ok(runs) => {
+                        let mut turns: Vec<Turn> =
+                            runs.into_iter().map(|run| Turn::stored(run, cx)).collect();
+                        // Anything sent in this window before loading finished comes after.
+                        turns.append(&mut chat.turns);
+                        chat.turns = turns;
+                        chat.saved_title = None;
+                        chat.history = History::Ready;
+                        let count = chat.turns.len();
+                        chat.scroll.update(cx, |s, cx| {
+                            s.reset(count, cx);
+                            s.scroll_to_end(cx);
+                        });
+                    }
+                    Err(error) => {
+                        chat.history =
+                            History::Failed(format!("Nie udało się wczytać rozmowy: {error:#}"))
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
         self.active = index;
+        self.load(index, cx);
         let draft = self.chats[index].draft.clone();
         self.input.update(cx, |s, cx| {
             s.set_value(draft, window, cx);
@@ -321,8 +473,7 @@ impl Workspace {
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chats[self.active].turns.is_empty() && self.input.read(cx).value().trim().is_empty()
-        {
+        if !self.chats[self.active].started() && self.input.read(cx).value().trim().is_empty() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
@@ -335,6 +486,14 @@ impl Workspace {
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.chats[index].busy() {
             return;
+        }
+        if self.chats[index].started() {
+            // Hidden from the list; the turns stay in the database.
+            let archive = self.engine.archive(self.chats[index].thread);
+            cx.background_spawn(async move {
+                let _ = archive.await;
+            })
+            .detach();
         }
         if self.chats.len() == 1 {
             let profile = self.chats[index].profile;
@@ -355,11 +514,18 @@ impl Workspace {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
         let chat = &mut self.chats[self.active];
-        if text.is_empty() || chat.busy() || chat.error.is_some() {
+        if text.is_empty() || chat.busy() || !matches!(chat.history, History::Ready) {
             return;
         }
+        // After a disconnect the next message starts a new agent session.
+        if chat.session.as_ref().is_some_and(Session::closed) {
+            chat.session = None;
+            chat.listener = None;
+            chat.error = None;
+        }
+        let fresh_session = chat.session.is_none() && !chat.turns.is_empty();
         if chat.session.is_none() {
-            let (session, mut events) = self.engine.connect(chat.profile);
+            let (session, mut events) = self.engine.connect(chat.thread, chat.profile);
             chat.session = Some(session);
             let key = chat.key;
             chat.listener = Some(cx.spawn(async move |this, cx| {
@@ -397,7 +563,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        chat.turns.push(Turn::new(text, cx));
+        let mut turn = Turn::new(text, cx);
+        turn.fresh_session = fresh_session;
+        chat.turns.push(turn);
         chat.scroll.update(cx, |s, cx| {
             s.append(1, cx);
             s.scroll_to_end(cx);

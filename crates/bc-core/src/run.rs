@@ -2,6 +2,10 @@
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RunId(pub u128);
 
+/// A conversation. Stable across agent sessions and application restarts.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ThreadId(pub u128);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentOutcome {
     Completed,

@@ -1,5 +1,6 @@
 //! Explicit live test. No prompt or paid inference by default.
 //! `--live`: prompt, then stop a second prompt. `--cancel`: stop the first prompt.
+//! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
 //! `--permission`: read a file outside the session directory, approving the first "allow" option.
 use anyhow::{Result, bail, ensure};
 use bc_core::AgentOutcome;
@@ -8,7 +9,16 @@ use std::time::Duration;
 
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
-    let engine = bc_app::engine(&runtime);
+    // Never touches the user's history unless a data directory is given explicitly.
+    let store: std::sync::Arc<dyn bc_engine::StateStore> =
+        if std::env::var_os("BETTER_CODE_DATA_DIR").is_some() {
+            let (store, warning) = bc_app::open_store();
+            ensure!(warning.is_none(), "{}", warning.unwrap_or_default());
+            store
+        } else {
+            std::sync::Arc::new(bc_engine::MemoryStore::default())
+        };
+    let engine = bc_app::engine(&runtime, store);
     let mut args = std::env::args().skip(1);
     let filter = args.next().unwrap_or_else(|| "all".to_owned());
     let mode = args.next();
@@ -57,7 +67,7 @@ fn main() -> Result<()> {
 }
 
 async fn check(engine: &EngineHandle, profile: Profile, mode: Option<&str>) -> Result<()> {
-    let (mut session, mut events) = engine.connect(profile);
+    let (mut session, mut events) = engine.connect(EngineHandle::new_thread_id(), profile);
     let mut received_text = false;
     let mut stopping = mode == Some("--cancel");
     let permission = mode == Some("--permission");

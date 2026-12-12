@@ -6,6 +6,21 @@ use std::process::Stdio;
 
 pub struct LocalLauncher;
 
+/// Where `state.db` lives (the plan's `data` directory). `BETTER_CODE_DATA_DIR`
+/// overrides it, e.g. for a disposable profile.
+pub fn data_dir() -> Result<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("BETTER_CODE_DATA_DIR") {
+        return Ok(dir.into());
+    }
+    let base = directories::BaseDirs::new().context("Brak katalogu danych użytkownika.")?;
+    let local = base.data_local_dir();
+    Ok(if cfg!(any(windows, target_os = "macos")) {
+        local.join("BetterCode/data")
+    } else {
+        local.join("better-code")
+    })
+}
+
 struct ChildGuard(Box<dyn ChildWrapper>, tempfile::TempDir);
 
 impl Drop for ChildGuard {

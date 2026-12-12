@@ -12,11 +12,13 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
             view.update(cx, |workspace, cx| {
                 let draft = "Pokaż przykład z testem.";
                 workspace.input.update(cx, |s, cx| s.set_value(draft, window, cx));
+                let fresh = workspace.active;
                 workspace.new_chat(window, cx);
-                assert_eq!(workspace.active, 1);
-                workspace.close(1, window, cx);
+                assert_eq!(workspace.active, fresh + 1);
+                workspace.close(fresh + 1, window, cx);
+                assert_eq!(workspace.active, fresh);
                 assert_eq!(workspace.input.read(cx).value().as_ref(), draft);
-                let chat = &mut workspace.chats[0];
+                let chat = &mut workspace.chats[fresh];
                 let answer = "W katalogu projektu uruchom **cargo test**.\n\n```sh\ncargo test --workspace --locked\n```";
                 let mut turn = Turn::new("Jak sprawdzić wszystkie pakiety w workspace?".into(), cx);
                 turn.answer = cx.new(|cx| TextViewState::markdown(answer, cx).selectable(true));
@@ -27,15 +29,43 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
                         .map(|(id, label, kind)| PermissionOption { id: id.into(), label: label.into(), kind })
                         .to_vec()
                 };
-                for (id, title, choice, done) in [(1, "cargo fmt --check", Some(0), true), (2, "cargo test --workspace --locked", None, false)] {
-                    let (request, _) = PermissionRequest::new(id, title.into(), options());
-                    turn.permissions.push(Asked { request, choice, done });
-                }
+                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), options: Vec::new(), live: None, choice: Some(("Zezwól".into(), true)), done: true });
+                let (request, _) = PermissionRequest::new(2, "cargo test --workspace --locked".into(), options());
+                turn.permissions.push(Asked { id: 2, title: request.title.clone(), options: request.options.clone(), live: Some(request), choice: None, done: false });
                 chat.turns.push(turn);
                 chat.scroll.update(cx, |s,cx| s.reset(1,cx));
                 cx.notify();
             });
         }
+        if std::env::var_os("BC_UI_HISTORY").is_some() {
+            // Open the most recent saved thread (listed right below the fresh chat).
+            view.update(cx, |workspace, cx| {
+                let saved = workspace.active.checked_sub(1).expect("a saved thread");
+                workspace.show(saved, window, cx);
+            });
+        }
+        save_when_loaded(view, output, 600, window);
+        window.refresh();
+        cx.refresh_windows();
+    });
+}
+
+/// Saves a frame once the active chat's history is on screen, or after `frames`.
+fn save_when_loaded(
+    view: Entity<Workspace>,
+    output: std::ffi::OsString,
+    frames: u32,
+    window: &mut Window,
+) {
+    window.on_next_frame(move |window, cx| {
+        let workspace = view.read(cx);
+        let ready = matches!(workspace.chats[workspace.active].history, History::Ready);
+        if !ready && frames > 0 {
+            save_when_loaded(view, output, frames - 1, window);
+            window.refresh();
+            return;
+        }
+        // One more frame so the loaded turns are laid out.
         window.on_next_frame(move |window, cx| {
             let frame = window.render_to_image().expect("GPUI frame");
             assert!(frame.width() > 0 && frame.height() > 0);
@@ -43,6 +73,5 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window) {
             cx.quit();
         });
         window.refresh();
-        cx.refresh_windows();
     });
 }

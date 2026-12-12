@@ -14,12 +14,13 @@ motywy z podglądem na żywo.
 
 ## Stan projektu
 
-M0a (próba techniczna), większość zrobiona:
+M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w toku:
 
 | Pakiet | Zawartość |
 |---|---|
 | [bc-core](crates/bc-core/src/run.rs) | reguły cyklu tury: Stop, wynik agenta, utrata procesu, spóźnione zdarzenia |
-| [bc-engine](crates/bc-engine/src/lib.rs) | sesja z jedną aktywną turą, granica między UI a agentem |
+| [bc-engine](crates/bc-engine/src/lib.rs) | sesja z jedną aktywną turą, granica między UI a agentem, port zapisu: prompt trafia do bazy przed agentem |
+| [bc-store](crates/bc-store/src/lib.rs) | SQLite (WAL, osobny wątek zapisu, migracje, jedna instancja na katalog danych) |
 | [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, zgody na narzędzia, Stop |
 | [bc-platform](crates/bc-platform/src/lib.rs) | uruchamianie adapterów w Job Object / grupie procesów, sprzątanie |
 | [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, jasny/ciemny motyw |
@@ -27,8 +28,11 @@ M0a (próba techniczna), większość zrobiona:
 Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 ([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
 Prośby o zgodę na narzędzie pokazują się w rozmowie jako karta z opcjami agenta;
-Stop anuluje oczekującą prośbę. Jeszcze brak: SQLite, wyboru trybu uprawnień (AGT-09),
-prób na natywnym macOS i Linuksie.
+Stop anuluje oczekującą prośbę. Rozmowy (prompty, odpowiedzi, zgody, wynik tury) są
+zapisywane i wracają po ponownym uruchomieniu; tura przerwana zamknięciem aplikacji
+jest oznaczona i nigdy nie jest wysyłana drugi raz. Jeszcze brak: folderu projektu
+i wznawiania sesji agenta (`session/load`), wyboru trybu uprawnień (AGT-09), prób
+na natywnym macOS i Linuksie.
 
 ### Uruchomienie
 
@@ -45,6 +49,11 @@ Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_pro
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Model wybierzesz zmiennymi
 `BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
+
+Historia jest w `state.db` w katalogu danych: `%LOCALAPPDATA%\BetterCode\data` (Windows),
+`~/Library/Application Support/BetterCode/data` (macOS), `$XDG_DATA_HOME/better-code` (Linux).
+`BETTER_CODE_DATA_DIR` wskazuje inny katalog, np. czysty profil do prób; sonda zapisuje
+do bazy tylko wtedy, gdy ta zmienna jest ustawiona.
 
 ## Sprawdzenie
 

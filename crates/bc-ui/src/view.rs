@@ -21,34 +21,28 @@ fn permission_card(
 ) -> AnyElement {
     let t = cx.theme();
     let (key, turn, card) = place;
-    let request = &asked.request;
-    let chosen = asked.choice.and_then(|i| request.options.get(i));
-    let (icon, color, status) = match (chosen, asked.done) {
+    let (icon, color, status) = match (&asked.choice, asked.done) {
         (None, false) => (
             Glyph::CircleAlert,
             t.warning,
             "Agent prosi o zgodę".to_owned(),
         ),
         (None, true) => (Glyph::Ban, t.muted_foreground, "Anulowano".to_owned()),
-        (Some(option), done) => (
-            if option.kind.allows() {
+        (Some((label, allows)), done) => (
+            if *allows {
                 Glyph::CircleCheck
             } else {
                 Glyph::Ban
             },
-            if option.kind.allows() {
+            if *allows {
                 t.success
             } else {
                 t.muted_foreground
             },
-            format!(
-                "{}: {}",
-                if done { "Wybrano" } else { "Wysyłanie" },
-                option.label
-            ),
+            format!("{}: {label}", if done { "Wybrano" } else { "Wysyłanie" }),
         ),
     };
-    let buttons = request.options.iter().enumerate().map(|(i, option)| {
+    let buttons = asked.options.iter().enumerate().map(|(i, option)| {
         let view = view.clone();
         let button = Button::new(("permission", (key * 1_000 + turn) * 1_000 + card * 50 + i))
             .small()
@@ -87,7 +81,7 @@ fn permission_card(
             div()
                 .text_sm()
                 .font_family(cx.theme().mono_font_family.clone())
-                .child(request.title.clone()),
+                .child(asked.title.clone()),
         )
         .when(asked.waiting(), |s| {
             s.child(h_flex().flex_wrap().gap_2().children(buttons))
@@ -194,14 +188,14 @@ impl Workspace {
                             .when(
                                 selected
                                     && !chat.busy()
-                                    && (!chat.turns.is_empty() || self.chats.len() > 1),
+                                    && (chat.started() || self.chats.len() > 1),
                                 |s| {
                                     s.child(
                                         Button::new(("close", chat.key))
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(Glyph::X))
-                                            .tooltip("Zamknij i usuń rozmowę")
+                                            .tooltip("Archiwizuj rozmowę")
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 cx.stop_propagation();
                                                 this.close(i, w, cx);
@@ -260,7 +254,7 @@ impl Workspace {
                         h_flex()
                             .w_full()
                             .gap_1()
-                            .when(chat.turns.is_empty(), |row| {
+                            .when(!chat.started(), |row| {
                                 row.children(self.profiles.iter().enumerate().map(
                                     |(index, profile)| {
                                         let selected = profile.name == chat.profile.name;
@@ -297,7 +291,7 @@ impl Workspace {
                                     },
                                 ))
                             })
-                            .when(!chat.turns.is_empty(), |row| {
+                            .when(chat.started(), |row| {
                                 row.child(
                                     div()
                                         .px_2()
@@ -420,6 +414,11 @@ impl Workspace {
                                     )
                                 }),
                         )
+                        .when(turn.fresh_session, |s| {
+                            s.child(div().text_xs().text_color(t.muted_foreground).child(
+                                "Nowa sesja agenta: nie zna wcześniejszych wiadomości z tej rozmowy.",
+                            ))
+                        })
                         .when(pending, |s| {
                             s.child(div().text_color(t.muted_foreground).child(chat.status()))
                         })
@@ -442,8 +441,13 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = &self.chats[self.active];
-        let empty = chat.turns.is_empty();
+        let empty = !chat.started();
         let t = cx.theme();
+        let loading = match &chat.history {
+            History::NotLoaded | History::Loading(_) => Some("Wczytywanie rozmowy…".to_owned()),
+            History::Failed(error) => Some(error.clone()),
+            History::Ready => None,
+        };
         v_flex()
             .size_full()
             .bg(t.background)
@@ -481,7 +485,7 @@ impl Render for Workspace {
                                     .text_sm()
                                     .text_color(t.muted_foreground)
                                     .child(Icon::new(Glyph::Clock3).small())
-                                    .child("Rozmowa tymczasowa")
+                                    .child("Katalog tymczasowy")
                                     .when_some(chat.model.clone(), |s, model| {
                                         s.child(div().truncate().child(format!("·  {model}")))
                                     })
@@ -518,10 +522,30 @@ impl Render for Workspace {
                                             .child("Wybierz agenta i napisz pierwszą wiadomość."),
                                     )
                             })
-                            .when(!empty, |s| {
+                            .when_some(self.warning.clone(), |s, warning| {
                                 s.child(
-                                    div().flex_1().min_h_0().w_full().child(self.transcript(cx)),
+                                    div()
+                                        .max_w(px(WIDTH))
+                                        .w_full()
+                                        .px_6()
+                                        .pb_2()
+                                        .text_sm()
+                                        .text_color(t.warning)
+                                        .child(warning),
                                 )
+                            })
+                            .when(!empty, |s| match loading.clone() {
+                                Some(text) => s.child(
+                                    v_flex()
+                                        .flex_1()
+                                        .justify_center()
+                                        .text_sm()
+                                        .text_color(t.muted_foreground)
+                                        .child(text),
+                                ),
+                                None => s.child(
+                                    div().flex_1().min_h_0().w_full().child(self.transcript(cx)),
+                                ),
                             })
                             .when_some(chat.error.clone(), |s, error| {
                                 s.child(
@@ -529,19 +553,16 @@ impl Render for Workspace {
                                         .max_w(px(WIDTH))
                                         .w_full()
                                         .px_6()
-                                        .pb_5()
-                                        .gap_2()
-                                        .child(div().text_sm().text_color(t.danger).child(error))
-                                        .child(
-                                            Button::new("recover")
-                                                .label("Otwórz nową rozmowę")
-                                                .on_click(cx.listener(|this, _, w, cx| {
-                                                    this.new_chat(w, cx)
-                                                })),
-                                        ),
+                                        .pb_3()
+                                        .gap_1()
+                                        .text_sm()
+                                        .child(div().text_color(t.danger).child(error))
+                                        .child(div().text_color(t.muted_foreground).child(
+                                            "Następna wiadomość uruchomi nową sesję agenta.",
+                                        )),
                                 )
                             })
-                            .when(chat.error.is_none(), |s| s.child(self.composer(cx)))
+                            .child(self.composer(cx))
                             .when(empty, |s| s.child(div().flex_1()))
                             .child(div().h(px(24.)).flex_shrink_0()),
                     ),

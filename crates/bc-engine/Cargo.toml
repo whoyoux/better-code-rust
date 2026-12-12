@@ -9,6 +9,7 @@ bc-core.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

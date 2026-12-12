@@ -1,0 +1,221 @@
+use super::*;
+use bc_core::AgentOutcome;
+
+fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
+    ThreadInfo {
+        id: ThreadId(id),
+        profile: "Claude Code".into(),
+        title: title.into(),
+        updated_at: at,
+    }
+}
+
+fn start(thread_id: u128, run: u128, prompt: &str, at: i64) -> Change {
+    Change::StartRun {
+        thread: thread(thread_id, prompt, at),
+        run: RunId(run),
+        prompt: prompt.into(),
+    }
+}
+
+fn block<T>(future: BoxFuture<'static, Result<T>>) -> Result<T> {
+    futures::executor::block_on(future)
+}
+
+#[test]
+fn a_turn_round_trips_with_text_and_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    block(store.commit(vec![start(1, 10, "Fix the build", 100)])).unwrap();
+    for text in ["Looking", " at it."] {
+        block(store.commit(vec![Change::AppendText {
+            run: RunId(10),
+            text: text.into(),
+        }]))
+        .unwrap();
+    }
+    block(store.commit(vec![
+        Change::PermissionAsked {
+            run: RunId(10),
+            id: 1,
+            title: "cargo test".into(),
+        },
+        Change::PermissionAsked {
+            run: RunId(10),
+            id: 2,
+            title: "rm -rf target".into(),
+        },
+        Change::PermissionAnswered {
+            run: RunId(10),
+            id: 1,
+            choice: Some(("Allow".into(), true)),
+        },
+        Change::PermissionAnswered {
+            run: RunId(10),
+            id: 2,
+            choice: None,
+        },
+        Change::FinishRun {
+            run: RunId(10),
+            status: RunStatus::Finished(AgentOutcome::Completed),
+            at: 200,
+        },
+    ]))
+    .unwrap();
+    block(store.commit(vec![start(1, 11, "And now?", 300)])).unwrap();
+
+    assert_eq!(
+        block(store.threads()).unwrap(),
+        vec![thread(1, "Fix the build", 300)]
+    );
+    let history = block(store.history(ThreadId(1))).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].answer, "Looking at it.");
+    assert_eq!(
+        history[0].status,
+        RunStatus::Finished(AgentOutcome::Completed)
+    );
+    assert_eq!(
+        history[0].permissions,
+        vec![
+            StoredPermission {
+                id: 1,
+                title: "cargo test".into(),
+                choice: Some(("Allow".into(), true)),
+            },
+            StoredPermission {
+                id: 2,
+                title: "rm -rf target".into(),
+                choice: None,
+            },
+        ]
+    );
+    assert_eq!(history[1].prompt, "And now?");
+    assert_eq!(history[1].status, RunStatus::Running);
+}
+
+#[test]
+fn a_repeated_start_is_stored_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    block(store.commit(vec![start(1, 10, "once", 1)])).unwrap();
+    block(store.commit(vec![start(1, 10, "once", 2)])).unwrap();
+    assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 1);
+}
+
+#[test]
+fn restart_marks_open_runs_interrupted_and_keeps_results() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        block(store.commit(vec![
+            start(1, 10, "done", 1),
+            Change::FinishRun {
+                run: RunId(10),
+                status: RunStatus::Finished(AgentOutcome::Cancelled),
+                at: 2,
+            },
+            start(1, 11, "in flight", 3),
+            Change::AppendText {
+                run: RunId(11),
+                text: "partial".into(),
+            },
+        ]))
+        .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let history = block(store.history(ThreadId(1))).unwrap();
+    assert_eq!(
+        history[0].status,
+        RunStatus::Finished(AgentOutcome::Cancelled)
+    );
+    assert_eq!(history[1].status, RunStatus::Interrupted);
+    assert_eq!(history[1].answer, "partial");
+}
+
+#[test]
+fn a_terminal_status_is_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let finish = |status| Change::FinishRun {
+        run: RunId(10),
+        status,
+        at: 5,
+    };
+    block(store.commit(vec![
+        start(1, 10, "x", 1),
+        finish(RunStatus::Finished(AgentOutcome::Completed)),
+        finish(RunStatus::Interrupted),
+    ]))
+    .unwrap();
+    assert_eq!(
+        block(store.history(ThreadId(1))).unwrap()[0].status,
+        RunStatus::Finished(AgentOutcome::Completed)
+    );
+    assert!(block(store.commit(vec![finish(RunStatus::Running)])).is_err());
+}
+
+#[test]
+fn a_failing_batch_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let result = block(store.commit(vec![
+        start(1, 10, "never", 1),
+        Change::AppendText {
+            run: RunId(99),
+            text: "unknown run".into(),
+        },
+    ]));
+    assert!(result.is_err());
+    assert!(block(store.threads()).unwrap().is_empty());
+    assert!(block(store.history(ThreadId(1))).unwrap().is_empty());
+}
+
+#[test]
+fn archived_threads_are_hidden_until_used_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    block(store.commit(vec![start(1, 10, "a", 1), start(2, 20, "b", 2)])).unwrap();
+    block(store.commit(vec![Change::ArchiveThread(ThreadId(2))])).unwrap();
+    let titles = |store: &SqliteStore| {
+        block(store.threads())
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&store), ["a"]);
+    block(store.commit(vec![start(2, 21, "again", 3)])).unwrap();
+    assert_eq!(titles(&store), ["b", "a"]);
+}
+
+#[test]
+fn only_one_instance_may_open_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = SqliteStore::open(dir.path()).unwrap();
+    let error = SqliteStore::open(dir.path()).err().unwrap();
+    assert!(
+        error.downcast_ref::<AlreadyRunning>().is_some(),
+        "{error:#}"
+    );
+    drop(first);
+    SqliteStore::open(dir.path()).unwrap();
+}
+
+#[test]
+fn a_newer_schema_is_refused_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(SqliteStore::open(dir.path()).unwrap());
+    let db = dir.path().join("state.db");
+    Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA + 1)
+        .unwrap();
+    let error = SqliteStore::open(dir.path()).err().unwrap();
+    assert!(format!("{error:#}").contains("nowszej wersji"), "{error:#}");
+    let version: i32 = Connection::open(&db)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA + 1);
+}

@@ -234,9 +234,15 @@ impl AgentDriver for AcpDriver {
                         let permissions = permissions.clone();
                         cx.spawn(async move {
                             let outcome = decide(answer, permissions.active.subscribe(), run).await;
+                            let chosen = match &outcome {
+                                RequestPermissionOutcome::Selected(selected) => {
+                                    Some(selected.option_id.0.to_string())
+                                }
+                                _ => None,
+                            };
                             let _ = permissions
                                 .events
-                                .send(Event::PermissionResolved(run, id))
+                                .send(Event::PermissionResolved(run, id, chosen))
                                 .await;
                             drop(waiting);
                             permissions.active.send_modify(|_| {});

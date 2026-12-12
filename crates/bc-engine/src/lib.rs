@@ -1,6 +1,9 @@
-//! In-memory single-session engine. The UI never drives a process or protocol directly.
+//! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
+mod pump;
+pub mod store;
+
 use anyhow::{Result, bail};
-use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus};
+use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
 use futures::future::BoxFuture;
 use std::{
     fmt,
@@ -14,6 +17,8 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
+
+pub use store::{Change, MemoryStore, Millis, StateStore, StoredPermission, StoredRun, ThreadInfo};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
@@ -119,8 +124,9 @@ pub enum Event {
     Started(RunId),
     Text(RunId, String),
     PermissionRequested(RunId, PermissionRequest),
-    /// The agent got an answer (the user's choice, or cancellation) for this request id.
-    PermissionResolved(RunId, u64),
+    /// The agent got an answer for this request id: the chosen option id, or
+    /// `None` when it was cancelled.
+    PermissionResolved(RunId, u64, Option<String>),
     Finished(RunId, AgentOutcome),
     Disconnected(String),
 }
@@ -138,27 +144,81 @@ pub trait AgentDriver: Send + Sync {
 pub struct EngineHandle {
     runtime: Handle,
     driver: Arc<dyn AgentDriver>,
+    store: Arc<dyn StateStore>,
 }
 
 impl EngineHandle {
-    pub fn new(runtime: Handle, driver: Arc<dyn AgentDriver>) -> Self {
-        Self { runtime, driver }
+    pub fn new(runtime: Handle, driver: Arc<dyn AgentDriver>, store: Arc<dyn StateStore>) -> Self {
+        Self {
+            runtime,
+            driver,
+            store,
+        }
     }
 
-    pub fn connect(&self, profile: Profile) -> (Session, mpsc::Receiver<Event>) {
+    pub fn new_thread_id() -> ThreadId {
+        ThreadId(uuid::Uuid::now_v7().as_u128())
+    }
+
+    /// Runs store work on the engine runtime; the result can be awaited on any executor.
+    fn on_runtime<T: Send + 'static>(
+        &self,
+        work: BoxFuture<'static, Result<T>>,
+    ) -> BoxFuture<'static, Result<T>> {
+        let task = self.runtime.spawn(work);
+        Box::pin(async move { task.await? })
+    }
+
+    /// Saved threads, most recent first.
+    pub fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
+        self.on_runtime(self.store.threads())
+    }
+
+    pub fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+        self.on_runtime(self.store.history(thread))
+    }
+
+    /// Hides the thread from the list. Its turns stay stored.
+    pub fn archive(&self, thread: ThreadId) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::ArchiveThread(thread)]))
+    }
+
+    /// Opens a new agent session for `thread`. Every prompt is stored before
+    /// it reaches the agent, so a crash can never send it twice.
+    pub fn connect(&self, thread: ThreadId, profile: Profile) -> (Session, mpsc::Receiver<Event>) {
         let (sender, prompts) = mpsc::channel(1);
         let (events, receiver) = mpsc::channel(128);
         let driver = self.driver.clone();
+        let store = self.store.clone();
         let task = self.runtime.spawn(async move {
-            if let Err(error) = driver.run(profile, prompts, events.clone()).await {
-                let _ = events.send(Event::Disconnected(format!("{error:#}"))).await;
-            }
+            let (to_driver, driver_prompts) = mpsc::channel(1);
+            let (driver_events, from_driver) = mpsc::channel(128);
+            let run = driver.run(profile, driver_prompts, driver_events.clone());
+            let agent = AbortOnDrop(tokio::spawn(async move {
+                if let Err(error) = run.await {
+                    let _ = driver_events
+                        .send(Event::Disconnected(format!("{error:#}")))
+                        .await;
+                }
+            }));
+            pump::run(
+                pump::Pump {
+                    store,
+                    thread,
+                    profile: profile.name,
+                    ui: events,
+                    to_driver,
+                },
+                prompts,
+                from_driver,
+            )
+            .await;
+            drop(agent);
         });
         (
             Session {
                 task,
                 sender,
-                pending: None,
                 cancel: None,
                 run: None,
                 ready: false,
@@ -169,11 +229,17 @@ impl EngineHandle {
     }
 }
 
+struct AbortOnDrop(JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// One session owns one process and at most one active turn.
 pub struct Session {
     task: JoinHandle<()>,
     sender: mpsc::Sender<Prompt>,
-    pending: Option<Prompt>,
     cancel: Option<oneshot::Sender<()>>,
     run: Option<Run>,
     ready: bool,
@@ -193,25 +259,23 @@ impl Session {
     pub fn ready(&self) -> bool {
         self.ready
     }
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
 
     pub fn send(&mut self, text: String) -> Result<RunId> {
         if self.closed || self.busy() || text.trim().is_empty() {
             bail!("Nie można wysłać wiadomości w tej sesji.");
         }
-        let id = RunId(self.run.map_or(1, |run| run.id.0 + 1));
+        let id = RunId(uuid::Uuid::now_v7().as_u128());
         let (cancel, receiver) = oneshot::channel();
-        let prompt = Prompt {
-            id,
-            text,
-            cancel: receiver,
-        };
-        if self.ready {
-            self.sender
-                .try_send(prompt)
-                .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
-        } else {
-            self.pending = Some(prompt);
-        }
+        self.sender
+            .try_send(Prompt {
+                id,
+                text,
+                cancel: receiver,
+            })
+            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
         self.cancel = Some(cancel);
         self.run = Some(Run {
             id,
@@ -220,16 +284,15 @@ impl Session {
         Ok(id)
     }
 
+    /// Asks the agent to stop. The turn ends when the agent confirms it
+    /// (or at once, by the engine, if the prompt has not been sent yet).
     pub fn stop(&mut self) {
         let Some(run) = self.run else { return };
         let Some(next) = run.transition(run.id, RunEvent::CancelRequested) else {
             return;
         };
         self.run = Some(next);
-        if self.pending.take().is_some() {
-            // The first prompt has never left this process.
-            self.apply(&Event::Finished(run.id, AgentOutcome::Cancelled));
-        } else if let Some(cancel) = self.cancel.take() {
+        if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
         }
     }
@@ -240,16 +303,11 @@ impl Session {
             return false;
         }
         match event {
-            Event::Ready(_) => {
-                self.ready = true;
-                if let Some(prompt) = self.pending.take() {
-                    let _ = self.sender.try_send(prompt);
-                }
-            }
+            Event::Ready(_) => self.ready = true,
             Event::Started(id)
             | Event::Text(id, _)
             | Event::PermissionRequested(id, _)
-            | Event::PermissionResolved(id, _) => {
+            | Event::PermissionResolved(id, ..) => {
                 return self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
             Event::Finished(id, outcome) => {
@@ -265,7 +323,6 @@ impl Session {
             Event::Disconnected(_) => {
                 self.closed = true;
                 self.ready = false;
-                self.pending = None;
                 self.cancel = None;
                 if let Some(run) = self.run {
                     self.run = run.transition(run.id, RunEvent::ProcessLost).or(Some(run));

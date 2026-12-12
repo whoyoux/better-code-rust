@@ -1,0 +1,311 @@
+//! SQLite state store: one writer thread, WAL, one application instance per data directory.
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use bc_core::{RunId, RunStatus, ThreadId};
+use bc_engine::{
+    Change, StateStore, StoredPermission, StoredRun, ThreadInfo,
+    store::{now, parse_status, status_name},
+};
+use futures::future::BoxFuture;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+use tokio::sync::oneshot;
+
+/// Bump with every migration below.
+const SCHEMA: i32 = 1;
+
+const MIGRATIONS: [&str; SCHEMA as usize] = [r#"
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    profile TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    archived_at INTEGER
+) STRICT;
+CREATE INDEX threads_recent ON threads (updated_at DESC) WHERE archived_at IS NULL;
+
+CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    seq INTEGER NOT NULL,
+    prompt TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN
+        ('running', 'cancelling', 'completed', 'cancelled', 'failed', 'interrupted')),
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    UNIQUE (thread_id, seq)
+) STRICT;
+
+CREATE TABLE permissions (
+    run_id TEXT NOT NULL REFERENCES runs (id),
+    id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    choice TEXT,
+    allowed INTEGER,
+    PRIMARY KEY (run_id, id)
+) STRICT;
+"#];
+
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+pub struct SqliteStore {
+    jobs: mpsc::Sender<Job>,
+    /// Held for the life of the store: a second instance would mark our
+    /// running turns as interrupted.
+    _lock: File,
+}
+
+#[derive(Debug)]
+pub struct AlreadyRunning(pub PathBuf);
+
+impl std::fmt::Display for AlreadyRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Better Code już działa i używa katalogu {}.",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for AlreadyRunning {}
+
+fn id_text(id: u128) -> String {
+    format!("{id:032x}")
+}
+
+fn parse_id(text: &str) -> rusqlite::Result<u128> {
+    u128::from_str_radix(text, 16).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+impl SqliteStore {
+    /// Opens `<dir>/state.db`, creating or migrating it. Runs that were open
+    /// when the previous instance stopped become `interrupted`: they are shown
+    /// as such and never sent again.
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("Nie można utworzyć katalogu {}.", dir.display()))?;
+        let lock = File::create(dir.join("state.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(AlreadyRunning(dir.to_owned()).into());
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        let mut connection = Connection::open(dir.join("state.db"))?;
+        prepare(&mut connection)?;
+        let (jobs, queue) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("bc-store".into())
+            .spawn(move || {
+                while let Ok(job) = queue.recv() {
+                    job(&mut connection);
+                }
+            })?;
+        Ok(Self { jobs, _lock: lock })
+    }
+
+    fn call<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T>> {
+        let (reply, result) = oneshot::channel();
+        let sent = self.jobs.send(Box::new(move |connection| {
+            let _ = reply.send(work(connection));
+        }));
+        Box::pin(async move {
+            sent.map_err(|_| anyhow!("Zapis stanu został zamknięty."))?;
+            result
+                .await
+                .map_err(|_| anyhow!("Zapis stanu został przerwany."))?
+        })
+    }
+}
+
+fn prepare(connection: &mut Connection) -> Result<()> {
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    ensure!(
+        mode.eq_ignore_ascii_case("wal"),
+        "SQLite odmówił trybu WAL ({mode})."
+    );
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    let version: i32 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA {
+        bail!(
+            "Baza stanu pochodzi z nowszej wersji Better Code (schemat {version}, obsługiwany {SCHEMA}). \
+             Zaktualizuj aplikację; dane nie zostały zmienione."
+        );
+    }
+    // Before a real upgrade (version > 0) a later migration must first copy the
+    // database with the SQLite backup API.
+    let tx = connection.transaction()?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", index as i32 + 1)?;
+    }
+    tx.execute(
+        "UPDATE runs SET status = 'interrupted', finished_at = ?1
+         WHERE status IN ('running', 'cancelling')",
+        [now()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn apply(tx: &Transaction, change: Change) -> Result<()> {
+    match change {
+        Change::StartRun {
+            thread,
+            run,
+            prompt,
+        } => {
+            let run = id_text(run.0);
+            let exists = tx
+                .query_row("SELECT 1 FROM runs WHERE id = ?1", [&run], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if exists {
+                return Ok(());
+            }
+            let id = id_text(thread.id.0);
+            tx.execute(
+                "INSERT INTO threads (id, profile, title, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT (id) DO UPDATE SET updated_at = ?4, archived_at = NULL",
+                params![id, thread.profile, thread.title, thread.updated_at],
+            )?;
+            tx.execute(
+                "INSERT INTO runs (id, thread_id, seq, prompt, status, started_at)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM runs WHERE thread_id = ?2),
+                         ?3, 'running', ?4)",
+                params![run, id, prompt, thread.updated_at],
+            )?;
+        }
+        Change::AppendText { run, text } => {
+            let changed = tx.execute(
+                "UPDATE runs SET answer = answer || ?2 WHERE id = ?1",
+                params![id_text(run.0), text],
+            )?;
+            ensure!(changed == 1, "Nieznana tura.");
+        }
+        Change::PermissionAsked { run, id, title } => {
+            tx.execute(
+                "INSERT OR IGNORE INTO permissions (run_id, id, title) VALUES (?1, ?2, ?3)",
+                params![id_text(run.0), id as i64, title],
+            )?;
+        }
+        Change::PermissionAnswered { run, id, choice } => {
+            let (label, allowed) = choice.unzip();
+            tx.execute(
+                "UPDATE permissions SET choice = ?3, allowed = ?4 WHERE run_id = ?1 AND id = ?2",
+                params![id_text(run.0), id as i64, label, allowed],
+            )?;
+        }
+        Change::FinishRun { run, status, at } => {
+            ensure!(
+                !matches!(status, RunStatus::Running | RunStatus::Cancelling),
+                "Stan końcowy tury jest wymagany."
+            );
+            // A terminal result is final; a late duplicate changes nothing.
+            tx.execute(
+                "UPDATE runs SET status = ?2, finished_at = ?3
+                 WHERE id = ?1 AND status IN ('running', 'cancelling')",
+                params![id_text(run.0), status_name(status), at],
+            )?;
+        }
+        Change::ArchiveThread(thread) => {
+            tx.execute(
+                "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
+                params![id_text(thread.0), now()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+impl StateStore for SqliteStore {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>> {
+        self.call(move |connection| {
+            let tx = connection.transaction()?;
+            for change in changes {
+                apply(&tx, change)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
+        self.call(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT id, profile, title, updated_at FROM threads
+                 WHERE archived_at IS NULL ORDER BY updated_at DESC",
+            )?;
+            let rows = query.query_map([], |row| {
+                Ok(ThreadInfo {
+                    id: ThreadId(parse_id(&row.get::<_, String>(0)?)?),
+                    profile: row.get(1)?,
+                    title: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+        self.call(move |connection| {
+            let mut runs = connection.prepare_cached(
+                "SELECT id, prompt, answer, status FROM runs WHERE thread_id = ?1 ORDER BY seq",
+            )?;
+            let mut permissions = connection.prepare_cached(
+                "SELECT id, title, choice, allowed FROM permissions WHERE run_id = ?1 ORDER BY id",
+            )?;
+            let rows = runs
+                .query_map([id_text(thread.0)], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut history = Vec::with_capacity(rows.len());
+            for (id, prompt, answer, status) in rows {
+                let asked = permissions
+                    .query_map([&id], |row| {
+                        let choice: Option<String> = row.get(2)?;
+                        let allowed: Option<bool> = row.get(3)?;
+                        Ok(StoredPermission {
+                            id: row.get::<_, i64>(0)? as u64,
+                            title: row.get(1)?,
+                            choice: choice.zip(allowed),
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                history.push(StoredRun {
+                    id: RunId(parse_id(&id)?),
+                    prompt,
+                    answer,
+                    status: parse_status(&status)
+                        .with_context(|| format!("Nieznany stan tury: {status}"))?,
+                    permissions: asked,
+                });
+            }
+            Ok(history)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

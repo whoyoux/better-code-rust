@@ -2,4 +2,4 @@
 
 mod run;
 
-pub use run::{AgentOutcome, Run, RunEvent, RunId, RunStatus};
+pub use run::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};

@@ -1,0 +1,20 @@
+[package]
+name = "bc-store"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "SQLite implementation of the Better Code state store"
+
+[dependencies]
+bc-core.workspace = true
+bc-engine.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

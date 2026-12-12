@@ -1,0 +1,234 @@
+//! The persistence port. `bc-store` implements it with SQLite; tests use [`MemoryStore`].
+use anyhow::{Result, bail};
+use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
+use futures::future::BoxFuture;
+use std::sync::{Arc, Mutex};
+
+/// Milliseconds since the Unix epoch.
+pub type Millis = i64;
+
+pub fn now() -> Millis {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as Millis)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub id: ThreadId,
+    /// Agent profile name, e.g. "Claude Code".
+    pub profile: String,
+    pub title: String,
+    pub updated_at: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPermission {
+    pub id: u64,
+    pub title: String,
+    /// Label of the chosen option and whether it allowed the tool.
+    /// `None`: cancelled, or still open when the application stopped.
+    pub choice: Option<(String, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRun {
+    pub id: RunId,
+    pub prompt: String,
+    pub answer: String,
+    pub status: RunStatus,
+    pub permissions: Vec<StoredPermission>,
+}
+
+/// One state change. A batch commits atomically.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Creates the thread on its first run. Repeating a run id is a no-op,
+    /// so a retried command can never queue the prompt twice.
+    StartRun {
+        thread: ThreadInfo,
+        run: RunId,
+        prompt: String,
+    },
+    AppendText {
+        run: RunId,
+        text: String,
+    },
+    PermissionAsked {
+        run: RunId,
+        id: u64,
+        title: String,
+    },
+    PermissionAnswered {
+        run: RunId,
+        id: u64,
+        choice: Option<(String, bool)>,
+    },
+    FinishRun {
+        run: RunId,
+        status: RunStatus,
+        at: Millis,
+    },
+    ArchiveThread(ThreadId),
+}
+
+pub trait StateStore: Send + Sync {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>>;
+    /// Threads that are not archived, most recent first.
+    fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
+    /// All runs of a thread, oldest first.
+    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
+}
+
+/// In-process store for tests and tools that must not touch the user's database.
+#[derive(Clone, Default)]
+pub struct MemoryStore {
+    state: Arc<Mutex<Memory>>,
+}
+
+#[derive(Default)]
+struct Memory {
+    threads: Vec<(ThreadInfo, bool)>,
+    runs: Vec<(ThreadId, StoredRun)>,
+    fail: bool,
+}
+
+impl MemoryStore {
+    /// Makes every later commit fail, to test that nothing proceeds without a write.
+    pub fn fail_commits(&self) {
+        self.state.lock().unwrap().fail = true;
+    }
+
+    fn run_mut(memory: &mut Memory, run: RunId) -> Result<&mut StoredRun> {
+        match memory.runs.iter_mut().find(|(_, r)| r.id == run) {
+            Some((_, run)) => Ok(run),
+            None => bail!("Nieznana tura."),
+        }
+    }
+}
+
+impl StateStore for MemoryStore {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            if guard.fail {
+                bail!("Zapis wyłączony w teście.");
+            }
+            // Apply to a copy so a failing batch leaves no trace, like a transaction.
+            let mut memory = Memory {
+                threads: guard.threads.clone(),
+                runs: guard.runs.clone(),
+                fail: false,
+            };
+            for change in changes {
+                match change {
+                    Change::StartRun {
+                        thread,
+                        run,
+                        prompt,
+                    } => {
+                        if memory.runs.iter().any(|(_, r)| r.id == run) {
+                            continue;
+                        }
+                        match memory.threads.iter_mut().find(|(t, _)| t.id == thread.id) {
+                            Some((known, _)) => known.updated_at = thread.updated_at,
+                            None => memory.threads.push((thread.clone(), false)),
+                        }
+                        memory.runs.push((
+                            thread.id,
+                            StoredRun {
+                                id: run,
+                                prompt,
+                                answer: String::new(),
+                                status: RunStatus::Running,
+                                permissions: Vec::new(),
+                            },
+                        ));
+                    }
+                    Change::AppendText { run, text } => {
+                        Self::run_mut(&mut memory, run)?.answer.push_str(&text)
+                    }
+                    Change::PermissionAsked { run, id, title } => Self::run_mut(&mut memory, run)?
+                        .permissions
+                        .push(StoredPermission {
+                            id,
+                            title,
+                            choice: None,
+                        }),
+                    Change::PermissionAnswered { run, id, choice } => {
+                        let run = Self::run_mut(&mut memory, run)?;
+                        if let Some(p) = run.permissions.iter_mut().find(|p| p.id == id) {
+                            p.choice = choice;
+                        }
+                    }
+                    Change::FinishRun { run, status, .. } => {
+                        Self::run_mut(&mut memory, run)?.status = status
+                    }
+                    Change::ArchiveThread(id) => {
+                        if let Some((_, archived)) =
+                            memory.threads.iter_mut().find(|(t, _)| t.id == id)
+                        {
+                            *archived = true;
+                        }
+                    }
+                }
+            }
+            guard.threads = memory.threads;
+            guard.runs = memory.runs;
+            Ok(())
+        })
+    }
+
+    fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            let mut threads: Vec<_> = memory
+                .threads
+                .iter()
+                .filter(|(_, archived)| !archived)
+                .map(|(t, _)| t.clone())
+                .collect();
+            threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+            Ok(threads)
+        })
+    }
+
+    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            Ok(memory
+                .runs
+                .iter()
+                .filter(|(t, _)| *t == thread)
+                .map(|(_, r)| r.clone())
+                .collect())
+        })
+    }
+}
+
+/// Text for a stored terminal status, used by the SQLite schema.
+pub fn status_name(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Running => "running",
+        RunStatus::Cancelling => "cancelling",
+        RunStatus::Finished(AgentOutcome::Completed) => "completed",
+        RunStatus::Finished(AgentOutcome::Cancelled) => "cancelled",
+        RunStatus::Finished(AgentOutcome::Failed) => "failed",
+        RunStatus::Interrupted => "interrupted",
+    }
+}
+
+pub fn parse_status(name: &str) -> Option<RunStatus> {
+    Some(match name {
+        "running" => RunStatus::Running,
+        "cancelling" => RunStatus::Cancelling,
+        "completed" => RunStatus::Finished(AgentOutcome::Completed),
+        "cancelled" => RunStatus::Finished(AgentOutcome::Cancelled),
+        "failed" => RunStatus::Finished(AgentOutcome::Failed),
+        "interrupted" => RunStatus::Interrupted,
+        _ => return None,
+    })
+}

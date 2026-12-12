@@ -1,0 +1,200 @@
+//! Sits between a [`Session`](crate::Session) and its agent driver and makes
+//! every turn durable: the prompt is stored before the agent sees it, the
+//! result before the UI does, and streamed text in short batches.
+use crate::{
+    Event, PermissionRequest, Prompt,
+    store::{Change, StateStore, ThreadInfo, now},
+};
+use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{sync::mpsc, time::MissedTickBehavior};
+
+const FLUSH: Duration = Duration::from_millis(500);
+
+pub(crate) struct Pump {
+    pub store: Arc<dyn StateStore>,
+    pub thread: ThreadId,
+    pub profile: &'static str,
+    pub ui: mpsc::Sender<Event>,
+    pub to_driver: mpsc::Sender<Prompt>,
+}
+
+pub(crate) async fn run(
+    pump: Pump,
+    prompts: mpsc::Receiver<Prompt>,
+    from_driver: mpsc::Receiver<Event>,
+) {
+    let ui = pump.ui.clone();
+    if let Err(reason) = pump.serve(prompts, from_driver).await {
+        let _ = ui.send(Event::Disconnected(reason)).await;
+    }
+}
+
+fn title(prompt: &str) -> String {
+    let line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(80).collect()
+}
+
+/// Resolves when the held prompt is stopped (or its session is gone).
+async fn stopped(held: &mut Option<Prompt>) {
+    match held {
+        Some(prompt) => {
+            let _ = (&mut prompt.cancel).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+impl Pump {
+    async fn commit(&self, changes: Vec<Change>) -> Result<(), String> {
+        self.store
+            .commit(changes)
+            .await
+            .map_err(|e| format!("Nie udało się zapisać rozmowy: {e:#}. Agent zatrzymany."))
+    }
+
+    fn finish(run: RunId, text: &mut String, status: RunStatus) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if !text.is_empty() {
+            changes.push(Change::AppendText {
+                run,
+                text: std::mem::take(text),
+            });
+        }
+        changes.push(Change::FinishRun {
+            run,
+            status,
+            at: now(),
+        });
+        changes
+    }
+
+    async fn serve(
+        self,
+        mut prompts: mpsc::Receiver<Prompt>,
+        mut from_driver: mpsc::Receiver<Event>,
+    ) -> Result<(), String> {
+        let mut ready = false;
+        // A stored prompt waiting for the agent to finish connecting.
+        let mut held: Option<Prompt> = None;
+        let mut active: Option<RunId> = None;
+        let mut text = String::new();
+        let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
+        let mut flush = tokio::time::interval(FLUSH);
+        flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                prompt = prompts.recv(), if active.is_none() => {
+                    let Some(prompt) = prompt else { return Ok(()) };
+                    self.commit(vec![Change::StartRun {
+                        thread: ThreadInfo {
+                            id: self.thread,
+                            profile: self.profile.to_owned(),
+                            title: title(&prompt.text),
+                            updated_at: now(),
+                        },
+                        run: prompt.id,
+                        prompt: prompt.text.clone(),
+                    }])
+                    .await?;
+                    active = Some(prompt.id);
+                    if ready {
+                        self.forward(prompt).await?;
+                    } else {
+                        held = Some(prompt);
+                    }
+                }
+                _ = stopped(&mut held) => {
+                    // Never left this process: nothing to ask the agent.
+                    let Some(prompt) = held.take() else { continue };
+                    let outcome = AgentOutcome::Cancelled;
+                    self.commit(Self::finish(prompt.id, &mut text, RunStatus::Finished(outcome)))
+                        .await?;
+                    active = None;
+                    if self.ui.send(Event::Finished(prompt.id, outcome)).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                _ = flush.tick(), if !text.is_empty() => {
+                    if let Some(run) = active {
+                        let text = std::mem::take(&mut text);
+                        self.commit(vec![Change::AppendText { run, text }]).await?;
+                    }
+                }
+                event = from_driver.recv() => {
+                    let Some(event) = event else {
+                        return Err("Utracono połączenie z agentem.".into());
+                    };
+                    let current = |run: &RunId| active == Some(*run);
+                    match &event {
+                        Event::Ready(_) => {
+                            ready = true;
+                            if let Some(prompt) = held.take() {
+                                self.forward(prompt).await?;
+                            }
+                        }
+                        Event::Started(_) => {}
+                        Event::Text(run, chunk) if current(run) => text.push_str(chunk),
+                        Event::PermissionRequested(run, request) if current(run) => {
+                            let mut changes = Vec::new();
+                            if !text.is_empty() {
+                                changes.push(Change::AppendText {
+                                    run: *run,
+                                    text: std::mem::take(&mut text),
+                                });
+                            }
+                            changes.push(Change::PermissionAsked {
+                                run: *run,
+                                id: request.id,
+                                title: request.title.clone(),
+                            });
+                            self.commit(changes).await?;
+                            asked.insert(request.id, request.clone());
+                        }
+                        Event::PermissionResolved(run, id, option) if current(run) => {
+                            let choice = asked.remove(id).and_then(|request| {
+                                let option = option.as_deref()?;
+                                let option = request.options.iter().find(|o| o.id == option)?;
+                                Some((option.label.clone(), option.kind.allows()))
+                            });
+                            self.commit(vec![Change::PermissionAnswered {
+                                run: *run,
+                                id: *id,
+                                choice,
+                            }])
+                            .await?;
+                        }
+                        Event::Finished(run, outcome) if current(run) => {
+                            self.commit(Self::finish(*run, &mut text, RunStatus::Finished(*outcome)))
+                                .await?;
+                            active = None;
+                            asked.clear();
+                        }
+                        Event::Disconnected(_) => {
+                            if let Some(run) = active {
+                                // Best effort: on restart an open run is marked the same way.
+                                let _ = self
+                                    .commit(Self::finish(run, &mut text, RunStatus::Interrupted))
+                                    .await;
+                            }
+                            let _ = self.ui.send(event).await;
+                            return Ok(());
+                        }
+                        // Late events of an earlier turn.
+                        _ => continue,
+                    }
+                    if self.ui.send(event).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn forward(&self, prompt: Prompt) -> Result<(), String> {
+        self.to_driver
+            .send(prompt)
+            .await
+            .map_err(|_| "Agent jest niedostępny.".to_owned())
+    }
+}

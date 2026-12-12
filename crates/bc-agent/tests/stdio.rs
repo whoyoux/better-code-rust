@@ -6,8 +6,11 @@ use std::{
 
 use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
-use bc_core::{AgentOutcome, RunStatus};
-use bc_engine::{EngineHandle, Event, Launcher, PermissionRequest, Process, Profile, Session};
+use bc_core::{AgentOutcome, RunId, RunStatus};
+use bc_engine::{
+    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Process, Profile, Session,
+    StateStore, StoredRun,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream},
@@ -31,6 +34,8 @@ impl Launcher for LocalPeer {
 }
 
 struct TestChat {
+    store: MemoryStore,
+    thread: bc_core::ThreadId,
     session: Session,
     events: mpsc::Receiver<Event>,
     peer: BufReader<DuplexStream>,
@@ -40,12 +45,23 @@ impl TestChat {
     fn new() -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
-        let engine = EngineHandle::new(Handle::current(), Arc::new(AcpDriver(launch)));
-        let (session, events) = engine.connect(Profile {
-            model_env: "BC_TEST_UNSET_MODEL",
-            ..PROFILES[0]
-        });
+        let store = MemoryStore::default();
+        let engine = EngineHandle::new(
+            Handle::current(),
+            Arc::new(AcpDriver(launch)),
+            Arc::new(store.clone()),
+        );
+        let thread = EngineHandle::new_thread_id();
+        let (session, events) = engine.connect(
+            thread,
+            Profile {
+                model_env: "BC_TEST_UNSET_MODEL",
+                ..PROFILES[0]
+            },
+        );
         Self {
+            store,
+            thread,
             session,
             events,
             peer: BufReader::new(peer),
@@ -76,6 +92,17 @@ impl TestChat {
             .unwrap();
         assert!(self.session.apply(&event), "rejected event {event:?}");
         event
+    }
+
+    async fn stored(&self) -> Vec<StoredRun> {
+        self.store.history(self.thread).await.unwrap()
+    }
+
+    async fn stored_run(&self, id: RunId) -> StoredRun {
+        let runs = self.stored().await;
+        runs.into_iter()
+            .find(|run| run.id == id)
+            .expect("stored run")
     }
 
     async fn start_session(&mut self, config: Value) {
@@ -149,6 +176,10 @@ async fn first_turn_can_be_stopped_before_connection_and_replaced() {
     let first = chat.session.send("never sent".into()).unwrap();
     assert!(chat.session.send("duplicate".into()).is_err());
     chat.session.stop();
+    assert!(matches!(
+        chat.event().await,
+        Event::Finished(id, AgentOutcome::Cancelled) if id == first
+    ));
     assert!(!chat.session.busy());
     let second = chat.session.send("next".into()).unwrap();
     assert!(!chat.session.apply(&Event::Text(first, "stale".into())));
@@ -163,6 +194,39 @@ async fn first_turn_can_be_stopped_before_connection_and_replaced() {
         Event::Finished(_, AgentOutcome::Completed)
     ));
     assert!(!chat.session.apply(&Event::Text(second, "late".into())));
+    let stored = chat.stored().await;
+    assert_eq!(
+        stored.len(),
+        2,
+        "both prompts are kept, the first as cancelled"
+    );
+    assert_eq!(stored[0].prompt, "never sent");
+    assert_eq!(
+        stored[0].status,
+        RunStatus::Finished(AgentOutcome::Cancelled)
+    );
+    assert_eq!(
+        stored[1].status,
+        RunStatus::Finished(AgentOutcome::Completed)
+    );
+}
+
+#[tokio::test]
+async fn nothing_reaches_the_agent_without_a_saved_prompt() {
+    let mut chat = TestChat::new();
+    chat.initialize().await;
+    chat.store.fail_commits();
+    chat.session.send("hello".into()).unwrap();
+    let Event::Disconnected(reason) = chat.event().await else {
+        panic!("expected disconnect");
+    };
+    assert!(reason.contains("Nie udało się zapisać"), "{reason}");
+    let mut line = String::new();
+    let read = timeout(Duration::from_millis(200), chat.peer.read_line(&mut line)).await;
+    assert!(
+        !matches!(read, Ok(Ok(n)) if n > 0),
+        "agent received a prompt: {line}"
+    );
 }
 
 async fn ask_permission(chat: &mut TestChat, rpc: u64, session: &str) {
@@ -233,8 +297,21 @@ async fn approved_permission_reaches_the_agent_once() {
         reply["result"]["outcome"],
         json!({"outcome":"selected","optionId":"allow"})
     );
-    assert!(matches!(chat.event().await, Event::PermissionResolved(_, id) if id == request.id));
+    assert!(matches!(
+        chat.event().await,
+        Event::PermissionResolved(_, id, Some(option)) if id == request.id && option == "allow"
+    ));
+    chat.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"chat",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Tests pass."}}
+    }})).await;
+    assert!(matches!(chat.event().await, Event::Text(..)));
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let run = chat.stored().await.remove(0);
+    assert_eq!(run.prompt, "first");
+    assert_eq!(run.answer, "Tests pass.");
+    assert_eq!(run.permissions.len(), 1);
+    assert_eq!(run.permissions[0].title, "Run `cargo test`");
+    assert_eq!(run.permissions[0].choice, Some(("Allow".into(), true)));
 }
 
 #[tokio::test]
@@ -285,7 +362,10 @@ async fn stop_cancels_a_pending_permission_and_waits_for_confirmation() {
     let reply = reply.unwrap();
     assert_eq!(reply["id"], 99);
     assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
-    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    assert!(matches!(
+        chat.event().await,
+        Event::PermissionResolved(_, _, None)
+    ));
     assert!(
         !request.answer("allow"),
         "a late click must not reach the agent"
@@ -323,9 +403,8 @@ async fn losing_the_process_during_stop_is_not_a_confirmed_cancel() {
     chat.session.stop();
     chat.peer.get_mut().shutdown().await.unwrap();
     assert!(matches!(chat.event().await, Event::Disconnected(_)));
-    assert_eq!(
-        chat.session.current().unwrap().status,
-        RunStatus::Interrupted
-    );
+    let run = chat.session.current().unwrap();
+    assert_eq!(run.status, RunStatus::Interrupted);
+    assert_eq!(chat.stored_run(run.id).await.status, RunStatus::Interrupted);
     assert!(chat.session.send("retry".into()).is_err());
 }
