@@ -1,3 +1,10 @@
+# Logo aplikacji
+
+Znak B3 pochodzi z [produkcyjnych ikon Better Code](https://github.com/whoyoux/better-code/tree/a9cdd2829bc1c943f7c68b244321d682a2873de8/assets/prod).
+Pasek tytułu i okno na Linuksie korzystają z tego samego pliku `brand-icon.png`
+z repozytorium źródłowego (`better-black-web-icon-192x192.png`).
+Ikona Windows pochodzi z `better-black-windows.ico`, a macOS z `black-macos-1024.png` w kontenerze ICNS.
+
 # Logo agentów
 
 Znaki służą wyłącznie do rozpoznania, którego agenta używa rozmowa. Należą do ich właścicieli.

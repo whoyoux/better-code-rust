@@ -22,15 +22,9 @@ const SIDEBAR: f32 = 272.;
 fn logo() -> impl IntoElement {
     static MARK: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
     img(MARK
-        .get_or_init(|| {
-            std::sync::Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                include_bytes!("brand.svg").to_vec(),
-            ))
-        })
+        .get_or_init(|| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())))
         .clone())
-    .w(px(28.))
-    .h(px(15.))
+    .size(px(22.))
     .flex_shrink_0()
 }
 

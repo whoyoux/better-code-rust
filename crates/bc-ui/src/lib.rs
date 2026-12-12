@@ -25,6 +25,9 @@ use std::{
 
 actions!(better_code, [NewChat, OpenFolder]);
 
+/// Production B3 icon shared by the title bar and the Linux window.
+const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
+
 /// What the application found on disk before opening the window.
 pub struct Startup {
     pub default_model: Option<ModelPreference>,
@@ -63,12 +66,9 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
                 window_min_size: Some(size(px(780.), px(540.))),
                 #[cfg(target_os = "linux")]
                 icon: Some(std::sync::Arc::new(
-                    image::load_from_memory_with_format(
-                        include_bytes!("brand-icon.png"),
-                        image::ImageFormat::Png,
-                    )
-                    .expect("embedded Better Code icon")
-                    .into_rgba8(),
+                    image::load_from_memory_with_format(APP_ICON, image::ImageFormat::Png)
+                        .expect("embedded Better Code icon")
+                        .into_rgba8(),
                 )),
                 ..TitleBar::window_options()
             };
