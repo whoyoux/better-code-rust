@@ -1,0 +1,7 @@
+{
+  "name": "better-code-agent-claude",
+  "private": true,
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.1"
+  }
+}

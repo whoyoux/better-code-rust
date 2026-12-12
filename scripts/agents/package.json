@@ -1,9 +1,0 @@
-{
-  "name": "better-code-agents",
-  "private": true,
-  "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.117.1",
-    "@agentclientprotocol/codex-acp": "2.14.1",
-    "@kilocode/cli": "7.8.32"
-  }
-}

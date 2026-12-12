@@ -134,10 +134,11 @@ class ReleaseTest(unittest.TestCase):
         assets = self.root / "crates" / "bc-app" / "assets"
         assets.mkdir(parents=True)
         (assets / "better-code.icns").write_bytes(b"test icon")
-        (self.root / "scripts" / "agents").mkdir()
         (self.root / "scripts" / "install_agents.py").write_text("# installer\n", encoding="utf-8")
-        for name in ("package.json", "package-lock.json"):
-            (self.root / "scripts" / "agents" / name).write_text("{}\n", encoding="utf-8")
+        for provider in ("claude", "kilo"):
+            (self.root / "scripts" / "agents" / provider).mkdir(parents=True)
+            for name in ("package.json", "package-lock.json"):
+                (self.root / "scripts" / "agents" / provider / name).write_text("{}\n", encoding="utf-8")
         refused = self.release("--tag", "v1.2.3")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("does not match", refused.stderr)
@@ -164,7 +165,8 @@ class ReleaseTest(unittest.TestCase):
             executable = folder / ("better-code.exe" if os.name == "nt" else "better-code")
         self.assertEqual(subprocess.check_output([executable], text=True).strip(), "ok")
         self.assertTrue((folder / "install_agents.py").is_file())
-        self.assertTrue((folder / "agents" / "package-lock.json").is_file())
+        for provider in ("claude", "kilo"):
+            self.assertTrue((folder / "agents" / provider / "package-lock.json").is_file())
         self.assertIn("1.2.3-beta.1", (folder / "README.txt").read_text(encoding="utf-8"))
 
     def test_failed_tests_block_packaging(self):

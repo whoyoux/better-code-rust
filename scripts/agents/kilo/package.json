@@ -1,0 +1,7 @@
+{
+  "name": "better-code-agent-kilo",
+  "private": true,
+  "dependencies": {
+    "@kilocode/cli": "7.8.32"
+  }
+}

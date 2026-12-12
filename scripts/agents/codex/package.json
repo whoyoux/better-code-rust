@@ -1,0 +1,7 @@
+{
+  "name": "better-code-agent-codex",
+  "private": true,
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.14.1"
+  }
+}
