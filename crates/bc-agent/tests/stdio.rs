@@ -880,3 +880,43 @@ async fn settings_cannot_change_before_the_session_is_ready() {
     assert!(chat.session.send("hello".into()).is_ok());
     assert_eq!(chat.read().await["method"], "session/prompt");
 }
+
+fn chunk(text: &str) -> Value {
+    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"chat",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}})
+}
+
+/// Codex streams the limit message and then fails the prompt with code -32003.
+#[tokio::test]
+async fn a_limit_error_ends_the_turn_and_keeps_the_session() {
+    let message = "You've hit your usage limit. Try again later.";
+    for (streamed, expected) in [
+        (Some(format!("{message}\n\n")), format!("{message}\n\n")),
+        (Some("Part".to_owned()), format!("Part\n\n{message}")),
+        (None, message.to_owned()),
+    ] {
+        let mut chat = TestChat::new();
+        let prompt = start_turn(&mut chat).await;
+        if let Some(streamed) = &streamed {
+            chat.send(chunk(streamed)).await;
+            assert!(matches!(chat.event().await, Event::Text(..)));
+        }
+        chat.send(json!({"jsonrpc":"2.0","id":prompt,
+            "error":{"code":-32003,"message":message,"data":{"detail":"DO_NOT_DISPLAY"}}}))
+            .await;
+        if expected.len() > streamed.as_deref().map_or(0, str::len) {
+            assert!(matches!(chat.event().await, Event::Text(..)));
+        }
+        assert!(matches!(
+            chat.event().await,
+            Event::Finished(_, AgentOutcome::Failed)
+        ));
+        let run = chat.stored().await.remove(0);
+        assert_eq!(run.answer, expected);
+        assert_eq!(run.status, RunStatus::Finished(AgentOutcome::Failed));
+
+        chat.session.send("again".into()).unwrap();
+        let next = chat.read().await;
+        assert_eq!(next["method"], "session/prompt", "same connection");
+    }
+}

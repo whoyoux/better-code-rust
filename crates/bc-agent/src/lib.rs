@@ -228,6 +228,8 @@ impl AgentDriver for AcpDriver {
                 next: Arc::new(AtomicU64::new(1)),
             };
             let waiting = permissions.waiting.clone();
+            let said = Said::default();
+            let heard = said.clone();
             let client = acp::Client
                 .v1()
                 .on_receive_notification(
@@ -252,6 +254,7 @@ impl AgentDriver for AcpDriver {
                         if let SessionUpdate::AgentMessageChunk(chunk) = note.update
                             && let ContentBlock::Text(text) = chunk.content
                         {
+                            heard.lock().unwrap().push_str(&text.text);
                             let _ = chunks.1.send(Event::Text(id, text.text)).await;
                         }
                         Ok(())
@@ -314,6 +317,7 @@ impl AgentDriver for AcpDriver {
                             active,
                             waiting,
                             opened,
+                            said,
                         },
                         commands,
                         events,
@@ -329,19 +333,38 @@ impl AgentDriver for AcpDriver {
     }
 }
 
-pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
-    // Show the agent's human-readable message (e.g. "usage limit reached"), but never
-    // the raw `data` payload, and mask anything that looks like a credential.
+/// The agent's human-readable message (e.g. "usage limit reached"), never the
+/// raw `data` payload, with anything that looks like a credential masked.
+fn readable(error: &acp::Error) -> String {
     let message: String = error
         .message
         .chars()
         .filter(|c| !c.is_control())
         .take(300)
         .collect();
+    redact(message.trim())
+}
+
+/// Usage, spend and rate limits of the account.
+fn is_limit(error: &acp::Error) -> bool {
+    // ACP's own code for an exceeded quota; other agents only say so.
+    let message = error.message.to_lowercase();
+    i32::from(error.code) == -32003
+        || ["usage limit", "rate limit", "spend limit", "quota exceeded"]
+            .iter()
+            .any(|phrase| message.contains(phrase))
+}
+
+pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
+    let hint = if is_limit(&error) {
+        ""
+    } else {
+        " Sprawdź logowanie i dostęp do modelu w CLI agenta."
+    };
     anyhow::anyhow!(
-        "Błąd ACP ({}): {}. Sprawdź logowanie i dostęp do modelu w CLI agenta.",
+        "Błąd ACP ({}): {}.{hint}",
         error.code,
-        redact(message.trim()).trim_end_matches('.')
+        readable(&error).trim_end_matches('.')
     )
 }
 
@@ -430,11 +453,15 @@ struct Opening {
 
 type Opened = Arc<std::sync::Mutex<Option<(SessionId, Controls)>>>;
 
+/// The text the agent has streamed in the turn in flight.
+type Said = Arc<std::sync::Mutex<String>>;
+
 /// State shared with the connection's handlers.
 struct Links {
     active: Active,
     waiting: Arc<AtomicUsize>,
     opened: Opened,
+    said: Said,
 }
 
 /// Loads the saved agent session if the agent supports it. Any failure falls
@@ -471,6 +498,7 @@ async fn conversation(
         active,
         waiting,
         opened,
+        said,
     } = links;
     let init = timeout(
         Duration::from_secs(30),
@@ -543,6 +571,7 @@ async fn conversation(
             }
         };
         let id = prompt.id;
+        said.lock().unwrap().clear();
         active.send_replace(Some(Turn {
             session: session.clone(),
             run: id,
@@ -583,10 +612,27 @@ async fn conversation(
             }
         };
         active.send_replace(None);
-        let outcome = match result.map_err(explain)?.stop_reason {
-            StopReason::EndTurn => AgentOutcome::Completed,
-            StopReason::Cancelled => AgentOutcome::Cancelled,
-            _ => AgentOutcome::Failed,
+        let outcome = match result {
+            Ok(response) => match response.stop_reason {
+                StopReason::EndTurn => AgentOutcome::Completed,
+                StopReason::Cancelled => AgentOutcome::Cancelled,
+                _ => AgentOutcome::Failed,
+            },
+            // The account ran out, not the connection: end the turn and keep
+            // the session. Codex also streams the message, so show it once.
+            Err(error) if is_limit(&error) => {
+                let text = {
+                    let said = said.lock().unwrap();
+                    let gap = if said.is_empty() { "" } else { "\n\n" };
+                    (!said.contains(error.message.trim()))
+                        .then(|| format!("{gap}{}", readable(&error)))
+                };
+                if let Some(text) = text {
+                    events.send(Event::Text(id, text)).await?;
+                }
+                AgentOutcome::Failed
+            }
+            Err(error) => return Err(explain(error)),
         };
         events.send(Event::Finished(id, outcome)).await?;
     }
