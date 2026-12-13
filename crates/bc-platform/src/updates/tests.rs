@@ -645,20 +645,19 @@ async fn redirects_are_followed_but_plain_http_is_refused_in_production() {
 
 #[test]
 fn cargo_builds_and_builds_without_a_pinned_key_are_disabled() {
-    // Tests are Cargo builds without the release marker.
-    assert!(!is_packaged_build());
-    assert_eq!(
-        source_for_this_build("0.2.1").err(),
-        Some(DisabledReason::DevelopmentBuild)
-    );
+    // `cargo xtask release` runs the tests with the release marker, plain
+    // `cargo test` without it. Neither may update while no key is pinned.
+    let expected = if is_packaged_build() {
+        DisabledReason::NoTrustedKey
+    } else {
+        DisabledReason::DevelopmentBuild
+    };
+    assert_eq!(source_for_this_build("0.2.1").err(), Some(expected));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let updates = start("0.2.1", UpdateMode::Automatic, runtime.handle());
-    assert_eq!(
-        updates.state().phase,
-        UpdatePhase::Disabled(DisabledReason::DevelopmentBuild)
-    );
+    assert_eq!(updates.state().phase, UpdatePhase::Disabled(expected));
     // No production key exists yet, so even a packaged build stays disabled.
     assert!(PRODUCTION_KEYS.is_empty());
     assert!(current_target().is_some_and(|t| t.installation == ARCHIVE_INSTALLATION));
