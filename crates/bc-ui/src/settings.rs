@@ -1,0 +1,1466 @@
+//! Settings (SET-04) and its Providers page (PRV-01), after T3 Code's
+//! `ProviderSettingsPanel`: the providers on the left with an enable switch and
+//! status line, the selected provider's details on the right. Everything goes
+//! through `EngineHandle`; rules: `docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md` §6.15.
+use super::*;
+use crate::identity::{agent_description, agent_label, agent_mark, agent_terms};
+use crate::theme::{Palette, palette};
+use bc_engine::providers::NODE_MAJOR;
+use bc_engine::{
+    AuthKind, AuthMethod, InstallEvent, InstallPlan, LoginOutcome, Logout, LogoutOutcome,
+    ProviderState, ProviderStatus,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
+
+/// Width of the provider list (T3: 17rem).
+const LIST: f32 = 272.;
+/// Install log lines kept on screen.
+const LOG_LINES: usize = 400;
+
+const NOT_AFFILIATED: &str = "Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. \
+     Prompty trafiają bezpośrednio do wybranego dostawcy na jego warunkach.";
+
+/// A page of Settings. New pages are added here and in [`Workspace::settings_page`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Providers,
+}
+
+impl Page {
+    pub(crate) const ALL: [Page; 1] = [Page::Providers];
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Providers => "Dostawcy",
+        }
+    }
+}
+
+/// Settings state. It outlives the open view, so an installation keeps
+/// running when the user goes back to a conversation.
+pub(crate) struct Settings {
+    pub(crate) page: Page,
+    /// Index into the profiles of the selected provider.
+    pub(crate) selected: usize,
+    /// One per profile, in the same order.
+    pub(crate) providers: Vec<Provider>,
+    log_scroll: ScrollHandle,
+}
+
+impl Settings {
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
+            page: Page::Providers,
+            selected: 0,
+            providers: (0..count).map(|_| Provider::default()).collect(),
+            log_scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Provider {
+    /// The last check; `None` until the first one finishes.
+    pub(crate) status: Option<ProviderStatus>,
+    /// A running check.
+    pub(crate) checking: Option<Task<()>>,
+    pub(crate) step: Step,
+    /// npm output of the last installation.
+    pub(crate) log: Vec<String>,
+    pub(crate) note: Option<Note>,
+}
+
+/// The one action in progress for a provider. Dropping a task stops waiting
+/// for it; dropping `Installing` also cancels npm and removes its staging folder.
+#[derive(Default)]
+pub(crate) enum Step {
+    #[default]
+    Idle,
+    ConfirmInstall(InstallPlan),
+    Installing(#[allow(dead_code)] Task<()>),
+    ConfirmLogin(AuthMethod),
+    SigningIn(AuthMethod, #[allow(dead_code)] Task<()>),
+    ConfirmLogout,
+    SigningOut(#[allow(dead_code)] Task<()>),
+}
+
+/// The result of the last action, with a command for the user to run or copy.
+pub(crate) struct Note {
+    pub(crate) text: String,
+    pub(crate) command: Option<String>,
+    pub(crate) error: bool,
+}
+
+impl Note {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            command: None,
+            error: false,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            error: true,
+            ..Self::info(text)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Ready,
+    Warning,
+    Error,
+    Neutral,
+    Off,
+}
+
+fn tone_color(tone: Tone, p: &Palette) -> Hsla {
+    match tone {
+        Tone::Ready => p.success,
+        Tone::Warning => p.warning,
+        Tone::Error => p.error,
+        Tone::Neutral => p.text_muted,
+        Tone::Off => p.text_muted.opacity(0.5),
+    }
+}
+
+/// Headline and detail of a status, as in T3's `providerStatus.ts`.
+fn summary(status: Option<&ProviderStatus>) -> (String, Option<String>, Tone) {
+    let Some(status) = status else {
+        return (
+            "Sprawdzanie…".into(),
+            Some("Sprawdzam Node.js, adapter i logowanie.".into()),
+            Tone::Neutral,
+        );
+    };
+    match &status.state {
+        ProviderState::Disabled => (
+            "Wyłączony".into(),
+            Some("Nie pojawia się w wyborze modelu i nie zaczyna nowych rozmów.".into()),
+            Tone::Off,
+        ),
+        ProviderState::NodeMissing {
+            found: Some(version),
+        } => (
+            format!("Brak Node.js {NODE_MAJOR}+ (znaleziono {version})"),
+            Some(format!(
+                "Zainstaluj Node.js {NODE_MAJOR} lub nowszy i sprawdź ponownie."
+            )),
+            Tone::Error,
+        ),
+        ProviderState::NodeMissing { found: None } => (
+            format!("Brak Node.js {NODE_MAJOR}+"),
+            Some(format!(
+                "Nie znaleziono Node.js. Zainstaluj wersję {NODE_MAJOR} lub nowszą i sprawdź ponownie."
+            )),
+            Tone::Error,
+        ),
+        ProviderState::NotInstalled => (
+            "Nie zainstalowano".into(),
+            Some("Adapter nie jest zainstalowany w katalogu aplikacji.".into()),
+            Tone::Warning,
+        ),
+        ProviderState::NotSignedIn => (
+            "Niezalogowany".into(),
+            Some("Zaloguj się narzędziem dostawcy.".into()),
+            Tone::Warning,
+        ),
+        ProviderState::NeedsAttention(reason) => {
+            ("Wymaga uwagi".into(), Some(reason.clone()), Tone::Warning)
+        }
+        ProviderState::Ready => ("Gotowy".into(), Some("Zalogowano".into()), Tone::Ready),
+    }
+}
+
+/// "Sprawdzono 5 min temu".
+fn checked_ago(at: bc_engine::Millis) -> String {
+    let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
+    match minutes {
+        0 => "Sprawdzono przed chwilą".into(),
+        1..60 => format!("Sprawdzono {minutes} min temu"),
+        60..1440 => format!("Sprawdzono {} godz. temu", minutes / 60),
+        1440..2880 => "Sprawdzono wczoraj".into(),
+        _ => format!("Sprawdzono {} dni temu", minutes / 1440),
+    }
+}
+
+fn installed(status: &ProviderStatus) -> bool {
+    !matches!(
+        status.state,
+        ProviderState::Disabled | ProviderState::NodeMissing { .. } | ProviderState::NotInstalled
+    )
+}
+
+impl Workspace {
+    pub(crate) fn provider_enabled(&self, name: &str) -> bool {
+        !self.disabled.contains(name)
+    }
+
+    /// Opens Settings → Providers, optionally on one provider, and checks
+    /// every provider that is not busy (passive check, off the UI thread).
+    pub(crate) fn open_settings(&mut self, select: Option<usize>, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.preview = None;
+        if let Some(index) = select {
+            self.settings.selected = index;
+        }
+        if !self.settings_open {
+            self.settings_open = true;
+            for index in 0..self.profiles.len() {
+                let provider = &self.settings.providers[index];
+                if provider.checking.is_none() && matches!(provider.step, Step::Idle) {
+                    self.check_provider(index, false, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn check_provider(&mut self, index: usize, deep: bool, cx: &mut Context<Self>) {
+        let profile = self.profiles[index];
+        let request = self.engine.provider_status(profile, deep);
+        let task = cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let provider = &mut this.settings.providers[index];
+                provider.checking = None;
+                provider.status = Some(result.unwrap_or_else(|error| {
+                    ProviderStatus::new(
+                        profile.name,
+                        ProviderState::NeedsAttention(format!(
+                            "Nie udało się sprawdzić stanu: {error:#}"
+                        )),
+                    )
+                }));
+                cx.notify();
+            });
+        });
+        self.settings.providers[index].checking = Some(task);
+    }
+
+    fn set_enabled(&mut self, index: usize, enabled: bool, cx: &mut Context<Self>) {
+        let name = self.profiles[index].name;
+        if self.provider_enabled(name) == enabled {
+            return;
+        }
+        let save = self.engine.set_provider_enabled(name, enabled);
+        let provider = &mut self.settings.providers[index];
+        provider.note = None;
+        provider.step = Step::Idle;
+        provider.checking = None;
+        if enabled {
+            self.disabled.remove(name);
+            provider.status = None;
+        } else {
+            self.disabled.insert(name.to_owned());
+            provider.status = Some(ProviderStatus::new(name, ProviderState::Disabled));
+            self.release_disabled();
+        }
+        cx.spawn(async move |this, cx| {
+            let result = save.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    // The engine reads the flag from the store, so check after saving.
+                    Ok(()) if enabled => this.check_provider(index, false, cx),
+                    Ok(()) => {}
+                    Err(error) => {
+                        if enabled {
+                            this.disabled.insert(name.to_owned());
+                        } else {
+                            this.disabled.remove(name);
+                        }
+                        this.settings.providers[index].note = Some(Note::error(format!(
+                            "Nie udało się zapisać ustawienia: {error:#}"
+                        )));
+                        this.check_provider(index, false, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Closes idle sessions of disabled providers and moves chats without
+    /// turns to an enabled provider. Conversations with turns stay readable.
+    pub(crate) fn release_disabled(&mut self) {
+        let fallback = self.default_profile();
+        let picks = self.picks_for(fallback);
+        let usable = self.provider_enabled(fallback.name);
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|chat| self.disabled.contains(chat.profile.name))
+        {
+            self.preview = None;
+        }
+        for chat in &mut self.chats {
+            if !self.disabled.contains(chat.profile.name) || chat.busy() {
+                continue;
+            }
+            chat.reset_connection();
+            if usable && !chat.started() {
+                chat.profile = fallback;
+                chat.picks = picks.clone();
+                chat.agent_session = None;
+            }
+        }
+    }
+
+    fn ask_install(&mut self, index: usize, cx: &mut Context<Self>) {
+        let provider = &mut self.settings.providers[index];
+        match self.engine.install_plan(self.profiles[index]) {
+            Ok(plan) => {
+                provider.note = None;
+                provider.step = Step::ConfirmInstall(plan);
+            }
+            Err(error) => provider.note = Some(Note::error(format!("{error:#}"))),
+        }
+        cx.notify();
+    }
+
+    fn install(&mut self, index: usize, cx: &mut Context<Self>) {
+        let provider = &mut self.settings.providers[index];
+        let Step::ConfirmInstall(plan) = std::mem::take(&mut provider.step) else {
+            return;
+        };
+        let mut installation = self.engine.install(plan);
+        provider.log.clear();
+        provider.note = None;
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(event) = installation.events.recv().await {
+                let finished = matches!(event, InstallEvent::Finished(_));
+                let updated = this.update(cx, |this, cx| {
+                    let provider = &mut this.settings.providers[index];
+                    match event {
+                        InstallEvent::Output(line) => {
+                            provider.log.push(line);
+                            if provider.log.len() > LOG_LINES {
+                                provider.log.drain(..provider.log.len() - LOG_LINES);
+                            }
+                            this.settings.log_scroll.scroll_to_bottom();
+                        }
+                        InstallEvent::Finished(result) => {
+                            provider.step = Step::Idle;
+                            provider.note = Some(match result {
+                                Ok(()) => Note::info("Zainstalowano. Sprawdzam stan…"),
+                                Err(error) => Note::error(error),
+                            });
+                            this.check_provider(index, false, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+                if finished || updated.is_err() {
+                    return;
+                }
+            }
+        });
+        self.settings.providers[index].step = Step::Installing(task);
+        cx.notify();
+    }
+
+    fn cancel_install(&mut self, index: usize, cx: &mut Context<Self>) {
+        let provider = &mut self.settings.providers[index];
+        if matches!(provider.step, Step::Installing(_)) {
+            // Dropping the installation stops npm and removes the staging folder.
+            provider.step = Step::Idle;
+            provider.note = Some(Note::info("Instalację anulowano."));
+            self.check_provider(index, false, cx);
+        }
+        cx.notify();
+    }
+
+    fn ask_login(&mut self, index: usize, method: AuthMethod, cx: &mut Context<Self>) {
+        match method.kind {
+            AuthKind::Terminal(_) => {
+                let provider = &mut self.settings.providers[index];
+                provider.note = None;
+                provider.step = Step::ConfirmLogin(method);
+                cx.notify();
+            }
+            AuthKind::Agent => self.login(index, method, cx),
+            AuthKind::ApiKey | AuthKind::EnvVar(_) => {}
+        }
+    }
+
+    fn login(&mut self, index: usize, method: AuthMethod, cx: &mut Context<Self>) {
+        let request = self.engine.login(self.profiles[index], method.clone());
+        let task = cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let note = match result {
+                    Ok(LoginOutcome::TerminalOpened(_)) => Note::info(
+                        "Dokończ logowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
+                    ),
+                    Ok(LoginOutcome::RunYourself(command)) => Note {
+                        command: Some(command.display()),
+                        ..Note::info(
+                            "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, \
+                             potem kliknij „Sprawdź ponownie”.",
+                        )
+                    },
+                    Ok(LoginOutcome::Authenticated) => {
+                        this.check_provider(index, false, cx);
+                        Note::info("Zalogowano. Sprawdzam stan…")
+                    }
+                    Err(error) => Note::error(format!("{error:#}")),
+                };
+                let provider = &mut this.settings.providers[index];
+                provider.step = Step::Idle;
+                provider.note = Some(note);
+                cx.notify();
+            });
+        });
+        let provider = &mut self.settings.providers[index];
+        provider.note = None;
+        provider.step = Step::SigningIn(method, task);
+        cx.notify();
+    }
+
+    fn logout(&mut self, index: usize, cx: &mut Context<Self>) {
+        let request = self.engine.logout(self.profiles[index]);
+        let task = cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let note = match result {
+                    Ok(LogoutOutcome::Done) => {
+                        this.check_provider(index, false, cx);
+                        Note::info("Wylogowano.")
+                    }
+                    Ok(LogoutOutcome::TerminalOpened(_)) => Note::info(
+                        "Dokończ wylogowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
+                    ),
+                    Ok(LogoutOutcome::RunYourself(command)) => Note {
+                        command: Some(command.display()),
+                        ..Note::info(
+                            "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, \
+                             potem kliknij „Sprawdź ponownie”.",
+                        )
+                    },
+                    Err(error) => Note::error(format!("{error:#}")),
+                };
+                let provider = &mut this.settings.providers[index];
+                provider.step = Step::Idle;
+                provider.note = Some(note);
+                cx.notify();
+            });
+        });
+        let provider = &mut self.settings.providers[index];
+        provider.note = None;
+        provider.step = Step::SigningOut(task);
+        cx.notify();
+    }
+
+    fn set_step(&mut self, index: usize, step: Step, cx: &mut Context<Self>) {
+        self.settings.providers[index].step = step;
+        cx.notify();
+    }
+
+    /// The main pane while Settings is open.
+    pub(crate) fn settings_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx).clone();
+        let current = self.settings.page;
+        let tabs = Page::ALL.into_iter().enumerate().map(|(i, page)| {
+            let selected = page == current;
+            div()
+                .id(("settings-page", i))
+                .h(px(26.))
+                .px_2p5()
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .text_color(if selected { p.text } else { p.text_muted })
+                .when(selected, |s| s.bg(p.control_hover))
+                .hover(|s| s.bg(p.row_hover).text_color(p.text))
+                .child(page.title())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.page = page;
+                    cx.notify();
+                }))
+        });
+        v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(p.border)
+                    .text_sm()
+                    .child(
+                        Button::new("settings-back")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Glyph::ArrowLeft))
+                            .tooltip("Wróć do rozmowy")
+                            .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child("Ustawienia"),
+                    )
+                    .child(div().text_color(p.secondary_label).child("/"))
+                    .child(h_flex().gap_1().children(tabs)),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        h_flex().w_full().justify_center().child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(1040.))
+                                .px_6()
+                                .pt_6()
+                                .pb_8()
+                                .gap_4()
+                                .child(match current {
+                                    Page::Providers => self.providers_page(&p, cx),
+                                }),
+                        ),
+                    ),
+            )
+    }
+
+    fn providers_page(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let selected = self.settings.selected.min(self.profiles.len() - 1);
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Dostawcy"),
+                    )
+                    .child(div().text_sm().text_color(p.text_muted).child(
+                        "Agenci, z którymi rozmawiasz. Włącz dostawcę, zainstaluj jego adapter \
+                         i zaloguj się narzędziem dostawcy.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .min_h(px(460.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .w(px(LIST))
+                            .flex_shrink_0()
+                            .border_r_1()
+                            .border_color(p.border)
+                            .bg(p.control)
+                            .children(
+                                (0..self.profiles.len()).map(|i| self.provider_row(i, p, cx)),
+                            ),
+                    )
+                    .child(self.provider_detail(selected, p, cx)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .px_1()
+                    .text_xs()
+                    .text_color(p.secondary_label)
+                    .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
+                    .child(div().flex_1().child(NOT_AFFILIATED)),
+            )
+            .into_any_element()
+    }
+
+    fn provider_row(&self, index: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
+        let profile = self.profiles[index];
+        let provider = &self.settings.providers[index];
+        let enabled = self.provider_enabled(profile.name);
+        let selected = index == self.settings.selected;
+        let (headline, detail, tone) = summary(provider.status.as_ref());
+        let line = match detail {
+            Some(detail) => format!("{headline} · {detail}"),
+            None => headline,
+        };
+        let version = provider
+            .status
+            .as_ref()
+            .and_then(|s| s.adapter_version.as_ref())
+            .map(|v| format!("v{v}"));
+        let installing = matches!(provider.step, Step::Installing(_));
+        h_flex()
+            .id(("provider", index))
+            .w_full()
+            .px_3()
+            .py_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(p.border)
+            .cursor_pointer()
+            .when(selected, |s| s.bg(p.row_selected))
+            .hover(|s| s.bg(p.row_hover))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .when(!enabled, |s| s.opacity(0.6))
+                    .child(agent_mark(profile.name, 20., p))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child(agent_label(profile.name).to_owned()),
+                                    )
+                                    .when_some(version, |s, version| {
+                                        s.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.secondary_label)
+                                                .child(version),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(p.text_muted)
+                                    .child(
+                                        div()
+                                            .size(px(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(tone_color(tone, p)),
+                                    )
+                                    .child(div().min_w_0().truncate().child(line)),
+                            ),
+                    ),
+            )
+            .child(
+                Switch::new(("enable", index))
+                    .small()
+                    .checked(enabled)
+                    .disabled(installing)
+                    .tooltip(if enabled {
+                        "Wyłącz dostawcę"
+                    } else {
+                        "Włącz dostawcę"
+                    })
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        this.settings.selected = index;
+                        this.set_enabled(index, *checked, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.settings.selected = index;
+                cx.notify();
+            }))
+    }
+
+    fn provider_detail(&self, index: usize, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let profile = self.profiles[index];
+        let label = agent_label(profile.name);
+        let provider = &self.settings.providers[index];
+        let status = provider.status.as_ref();
+        let (headline, detail, tone) = summary(status);
+        let checking = provider.checking.is_some();
+        // A check cannot replace the adapter folder under npm or a sign-out.
+        let busy = matches!(provider.step, Step::Installing(_) | Step::SigningOut(_));
+        let enabled = self.provider_enabled(profile.name);
+        let mono = cx.theme().mono_font_family.clone();
+        let checked = if checking {
+            "Sprawdzanie…".to_owned()
+        } else {
+            status
+                .map(|s| checked_ago(s.checked_at))
+                .unwrap_or_default()
+        };
+        let node_missing =
+            status.is_some_and(|s| matches!(s.state, ProviderState::NodeMissing { .. }));
+        let status_block = h_flex()
+            .w_full()
+            .items_start()
+            .gap_4()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.canvas.opacity(if p.dark { 0.5 } else { 1. }))
+            .px_4()
+            .py_3()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(tone_color(tone, p)),
+                            )
+                            .child(headline),
+                    )
+                    .when_some(detail, |s, detail| {
+                        s.child(div().text_sm().text_color(p.text_muted).child(detail))
+                    })
+                    .when(node_missing, |s| {
+                        s.child(link("node-link", "Pobierz Node.js z nodejs.org", "https://nodejs.org", p))
+                    })
+                    .when(!enabled, |s| {
+                        s.child(
+                            div()
+                                .text_sm()
+                                .text_color(p.text_muted)
+                                .child("Włącz go przełącznikiem na liście, aby sprawdzić instalację i logowanie."),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        Button::new("check-again")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(Glyph::RefreshCw))
+                            .label("Sprawdź ponownie")
+                            .tooltip("Pełne sprawdzenie: otwiera próbną sesję bez promptu")
+                            .loading(checking)
+                            .disabled(!enabled || checking || busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.providers[index].note = None;
+                                this.check_provider(index, true, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.secondary_label)
+                            .child(checked),
+                    ),
+            );
+        let mut sections: Vec<AnyElement> = Vec::new();
+        if let Some(status) = status.filter(|_| enabled) {
+            if !node_missing {
+                sections.push(self.install_section(index, status, p, mono.clone(), cx));
+            }
+            if installed(status) {
+                sections.push(self.sign_in_section(index, status, p, mono.clone(), cx));
+            }
+        }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .p_5()
+            .gap_5()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(agent_mark(profile.name, 28., p))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(label.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child(agent_description(profile.name)),
+                            ),
+                    ),
+            )
+            .child(status_block)
+            .children(sections)
+            .when_some(provider.note.as_ref(), |s, note| {
+                s.child(note_box(note, p, mono.clone(), cx))
+            })
+            .into_any_element()
+    }
+
+    fn install_section(
+        &self,
+        index: usize,
+        status: &ProviderStatus,
+        p: &Palette,
+        mono: SharedString,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let provider = &self.settings.providers[index];
+        let label = agent_label(self.profiles[index].name);
+        let fact = |name: &'static str, value: String, monospace: bool| {
+            h_flex()
+                .w_full()
+                .gap_3()
+                .text_sm()
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_shrink_0()
+                        .text_color(p.text_muted)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(p.text)
+                        .when(monospace, |s| s.font_family(mono.clone()).text_xs())
+                        .child(value),
+                )
+        };
+        let not_installed = status.state == ProviderState::NotInstalled;
+        let action: AnyElement = match &provider.step {
+            Step::ConfirmInstall(plan) => {
+                let terms = agent_terms(plan.profile.name);
+                confirm_card(p)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("Zainstalować adapter {label}?")),
+                    )
+                    .child(div().text_sm().text_color(p.text_muted).child(
+                        "Better Code uruchomi to polecenie w folderze tymczasowym. Po udanej \
+                         instalacji przeniesie adapter do folderu docelowego. Nic nie trafia do \
+                         globalnych pakietów npm.",
+                    ))
+                    .child(command_box(
+                        "install-command",
+                        plan.command.display(),
+                        p,
+                        mono.clone(),
+                    ))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child("Folder docelowy:"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(mono.clone())
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .child(plan.target.display().to_string()),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child("Adapter i agent działają na warunkach dostawcy:"),
+                            )
+                            .child(
+                                h_flex().flex_wrap().gap_x_4().gap_y_1().children(
+                                    terms
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, (name, url))| link(("terms", i), name, url, p)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("install-confirm")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(Glyph::Download))
+                                    .label("Zainstaluj")
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.install(index, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("install-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("Anuluj")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_step(index, Step::Idle, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Step::Installing(_) => h_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(p.text_muted)
+                        .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
+                        .child("Instalowanie… npm pobiera przypięte wersje pakietów."),
+                )
+                .child(
+                    Button::new("install-stop")
+                        .outline()
+                        .small()
+                        .label("Anuluj")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.cancel_install(index, cx)),
+                        ),
+                )
+                .into_any_element(),
+            _ => h_flex()
+                .gap_3()
+                .child(
+                    Button::new("install")
+                        .when(not_installed, |b| b.primary())
+                        .when(!not_installed, |b| b.outline())
+                        .small()
+                        .icon(Icon::new(Glyph::Download))
+                        .label(if not_installed {
+                            "Zainstaluj"
+                        } else {
+                            "Zainstaluj ponownie"
+                        })
+                        .tooltip("Pokaże polecenie przed uruchomieniem")
+                        .disabled(!matches!(provider.step, Step::Idle))
+                        .on_click(cx.listener(move |this, _, _, cx| this.ask_install(index, cx))),
+                )
+                .when(!not_installed, |s| {
+                    s.child(
+                        div()
+                            .text_xs()
+                            .text_color(p.secondary_label)
+                            .child("Naprawia uszkodzoną instalację przypiętą wersją adaptera."),
+                    )
+                })
+                .into_any_element(),
+        };
+        let log = (!provider.log.is_empty()).then(|| {
+            div()
+                .id("install-log")
+                .track_scroll(&self.settings.log_scroll)
+                .w_full()
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.code_background)
+                .px_3()
+                .py_2()
+                .font_family(mono.clone())
+                .text_xs()
+                .text_color(p.text_muted)
+                .children(provider.log.iter().map(|line| div().child(line.clone())))
+        });
+        section("Instalacja", p)
+            .child(fact(
+                "Adapter",
+                status
+                    .adapter_version
+                    .as_ref()
+                    .map_or_else(|| "nie zainstalowano".into(), |v| format!("v{v}")),
+                false,
+            ))
+            .child(fact(
+                "Node.js",
+                status.node_version.clone().unwrap_or_else(|| "—".into()),
+                false,
+            ))
+            .when_some(status.install_dir.as_ref(), |s, dir| {
+                s.child(fact("Folder", dir.display().to_string(), true))
+            })
+            .when(status.legacy_install, |s| {
+                s.child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
+                        .child(div().flex_1().child(
+                            "Starsza, wspólna instalacja (agents/v1). Ponowna instalacja \
+                             przeniesie dostawcę do jego własnego folderu.",
+                        )),
+                )
+            })
+            .child(div().pt_1().child(action))
+            .children(log)
+            .into_any_element()
+    }
+
+    fn sign_in_section(
+        &self,
+        index: usize,
+        status: &ProviderStatus,
+        p: &Palette,
+        mono: SharedString,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let provider = &self.settings.providers[index];
+        let label = agent_label(self.profiles[index].name);
+        let ready = status.state == ProviderState::Ready;
+        let idle = matches!(provider.step, Step::Idle);
+        let mut body =
+            section("Logowanie", p)
+                .child(div().text_sm().text_color(p.text_muted).child(if ready {
+                "Zalogowano. Dane logowania przechowuje narzędzie dostawcy, nie Better Code."
+            } else {
+                "Logowanie wykonuje narzędzie dostawcy, jego własnym przepływem. Better Code nie \
+                 widzi Twoich danych logowania."
+            }));
+        match &provider.step {
+            Step::ConfirmLogin(method) => {
+                if let AuthKind::Terminal(command) = &method.kind {
+                    let method = method.clone();
+                    body = body.child(
+                        confirm_card(p)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(format!("Zalogować: {}?", method.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child("Otworzy się okno terminala z tym poleceniem dostawcy:"),
+                            )
+                            .child(command_box(
+                                "login-command",
+                                command.display(),
+                                p,
+                                mono.clone(),
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("login-confirm")
+                                            .primary()
+                                            .small()
+                                            .icon(Icon::new(Glyph::SquareTerminal))
+                                            .label("Otwórz terminal")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.login(index, method.clone(), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("login-cancel")
+                                            .ghost()
+                                            .small()
+                                            .label("Anuluj")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_step(index, Step::Idle, cx)
+                                            })),
+                                    ),
+                            ),
+                    );
+                }
+            }
+            Step::SigningIn(method, _) => {
+                let text = match method.kind {
+                    AuthKind::Agent => {
+                        format!("Dokończ logowanie w przeglądarce, którą otworzył {label}…")
+                    }
+                    _ => "Otwieranie terminala…".to_owned(),
+                };
+                body = body.child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(p.text_muted)
+                                .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
+                                .child(text),
+                        )
+                        .child(
+                            Button::new("login-stop")
+                                .outline()
+                                .small()
+                                .label("Anuluj")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_step(index, Step::Idle, cx)
+                                })),
+                        ),
+                );
+            }
+            Step::ConfirmLogout => {
+                let command = match &status.logout {
+                    Logout::Terminal(command) => Some(command.display()),
+                    _ => None,
+                };
+                body = body.child(
+                    confirm_card(p)
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("Wylogować {label} na tym komputerze?")),
+                        )
+                        .child(div().text_sm().text_color(p.text_muted).child(
+                            "Rozmowy zostaną. Nowe wiadomości będą wymagały ponownego logowania.",
+                        ))
+                        .when_some(command, |s, command| {
+                            s.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child("Otworzy się okno terminala z tym poleceniem dostawcy:"),
+                            )
+                            .child(command_box(
+                                "logout-command",
+                                command,
+                                p,
+                                mono.clone(),
+                            ))
+                        })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("logout-confirm")
+                                        .danger()
+                                        .small()
+                                        .icon(Icon::new(Glyph::LogOut))
+                                        .label("Wyloguj")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.logout(index, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("logout-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("Anuluj")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_step(index, Step::Idle, cx)
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            Step::SigningOut(_) => {
+                body = body.child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(p.text_muted)
+                        .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
+                        .child("Wylogowywanie…"),
+                );
+            }
+            Step::Idle | Step::ConfirmInstall(_) | Step::Installing(_) => {}
+        }
+        if !ready {
+            let methods = status.auth_methods.iter().enumerate().map(|(i, method)| {
+                let soon = matches!(method.kind, AuthKind::ApiKey | AuthKind::EnvVar(_));
+                let terminal = matches!(method.kind, AuthKind::Terminal(_));
+                let chosen = method.clone();
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .py_2()
+                    .when(i > 0, |s| s.border_t_1().border_color(p.border))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if soon { p.text_muted } else { p.text })
+                                    .child(method.name.clone()),
+                            )
+                            .when_some(method.description.clone(), |s, text| {
+                                s.child(div().text_xs().text_color(p.text_muted).child(text))
+                            }),
+                    )
+                    .when(soon, |s| {
+                        s.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(6.))
+                                .bg(p.control_hover)
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child("Klucz API · wkrótce"),
+                        )
+                    })
+                    .when(!soon, |s| {
+                        s.child(
+                            Button::new(("login", i))
+                                .outline()
+                                .small()
+                                .icon(Icon::new(if terminal {
+                                    Glyph::SquareTerminal
+                                } else {
+                                    Glyph::LogIn
+                                }))
+                                .label(if terminal {
+                                    "Zaloguj w terminalu"
+                                } else {
+                                    "Zaloguj"
+                                })
+                                .disabled(!idle)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_login(index, chosen.clone(), cx)
+                                })),
+                        )
+                    })
+            });
+            body = body.child(v_flex().w_full().children(methods));
+        } else if idle {
+            body = body.child(match status.logout {
+                Logout::Unsupported => div()
+                    .text_sm()
+                    .text_color(p.text_muted)
+                    .child("Wylogujesz się narzędziem dostawcy.")
+                    .into_any_element(),
+                _ => h_flex()
+                    .child(
+                        Button::new("logout")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(Glyph::LogOut))
+                            .label("Wyloguj")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.providers[index].note = None;
+                                this.set_step(index, Step::ConfirmLogout, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            });
+        }
+        body.into_any_element()
+    }
+}
+
+fn section(title: &'static str, p: &Palette) -> Div {
+    v_flex()
+        .w_full()
+        .gap_2p5()
+        .pt_4()
+        .border_t_1()
+        .border_color(p.border)
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.secondary_label)
+                .child(title),
+        )
+}
+
+fn confirm_card(p: &Palette) -> Div {
+    v_flex()
+        .w_full()
+        .gap_3()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(p.accent.opacity(0.45))
+        .bg(p.accent.opacity(0.06))
+        .p_4()
+}
+
+/// An exact command with a copy button.
+fn command_box(id: &'static str, command: String, p: &Palette, mono: SharedString) -> Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_2()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.code_background)
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .py_1()
+                .font_family(mono)
+                .text_xs()
+                .text_color(p.text)
+                .child(command.clone()),
+        )
+        .child(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(Glyph::Copy))
+                .tooltip("Kopiuj polecenie")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                }),
+        )
+}
+
+fn link(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    url: &'static str,
+    p: &Palette,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .gap_1()
+        .text_sm()
+        .text_color(p.accent)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .child(label)
+        .child(Icon::new(Glyph::ExternalLink).xsmall())
+        .on_click(move |_, _, cx| cx.open_url(url))
+}
+
+fn note_box(note: &Note, p: &Palette, mono: SharedString, _: &App) -> impl IntoElement {
+    let (color, surface) = if note.error {
+        (p.error_foreground, p.error.opacity(0.1))
+    } else {
+        (p.text, p.control)
+    };
+    v_flex()
+        .w_full()
+        .gap_2()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(if note.error {
+            p.error.opacity(0.3)
+        } else {
+            p.border
+        })
+        .bg(surface)
+        .px_3()
+        .py_2p5()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .text_sm()
+                .text_color(color)
+                .child(
+                    Icon::new(if note.error {
+                        Glyph::CircleAlert
+                    } else {
+                        Glyph::Info
+                    })
+                    .small()
+                    .mt_0p5(),
+                )
+                .child(div().flex_1().min_w_0().child(note.text.clone())),
+        )
+        .when_some(note.command.clone(), |s, command| {
+            s.child(command_box("note-command", command, p, mono))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        NODE_MAJOR, ProviderState, ProviderStatus, agent_label, agent_terms, installed, summary,
+    };
+
+    #[test]
+    fn labels_keep_stored_profile_names() {
+        assert_eq!(agent_label("Claude Code"), "Claude");
+        assert_eq!(agent_label("Codex"), "Codex");
+        assert_eq!(agent_label("Kilo Code"), "Kilo Code");
+        assert!(!agent_terms("Claude Code").is_empty());
+    }
+
+    #[test]
+    fn summaries_follow_t3_headlines() {
+        let status = |state| ProviderStatus::new("Codex", state);
+        assert_eq!(summary(None).0, "Sprawdzanie…");
+        let old = status(ProviderState::NodeMissing {
+            found: Some("v20.1.0".into()),
+        });
+        assert_eq!(
+            summary(Some(&old)).0,
+            format!("Brak Node.js {NODE_MAJOR}+ (znaleziono v20.1.0)")
+        );
+        let attention = status(ProviderState::NeedsAttention("limit".into()));
+        let (headline, detail, _) = summary(Some(&attention));
+        assert_eq!(
+            (headline.as_str(), detail.as_deref()),
+            ("Wymaga uwagi", Some("limit"))
+        );
+        assert_eq!(summary(Some(&status(ProviderState::Ready))).0, "Gotowy");
+        assert!(!installed(&status(ProviderState::NotInstalled)));
+        assert!(installed(&status(ProviderState::NotSignedIn)));
+    }
+}

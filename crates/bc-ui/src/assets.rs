@@ -19,7 +19,19 @@ gpui_kit::assets::icon_assets!(
         ChevronDown,
         ChevronRight,
         Brain,
-        Search
+        Search,
+        Archive,
+        Settings,
+        ArrowLeft,
+        RefreshCw,
+        Download,
+        LogIn,
+        LogOut,
+        SquareTerminal,
+        ExternalLink,
+        LoaderCircle,
+        Info,
+        CircleAlert
     ]
 );
 

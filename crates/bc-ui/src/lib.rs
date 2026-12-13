@@ -1,5 +1,6 @@
 mod assets;
 mod identity;
+mod settings;
 mod theme;
 mod view;
 #[cfg(feature = "visual-test")]
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-actions!(better_code, [NewChat, OpenFolder]);
+actions!(better_code, [NewChat, OpenFolder, OpenSettings]);
 
 /// Production B3 icon shared by the title bar and the Linux window.
 const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
@@ -34,6 +35,8 @@ pub struct Startup {
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
     pub warning: Option<String>,
+    /// Profile names switched off in Settings → Providers.
+    pub disabled_providers: Vec<String>,
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
@@ -44,14 +47,15 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply(true, cx);
-            let (new, open) = if cfg!(target_os = "macos") {
-                ("cmd-n", "cmd-o")
+            let (new, open, settings) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-o", "cmd-,")
             } else {
-                ("ctrl-n", "ctrl-o")
+                ("ctrl-n", "ctrl-o", "ctrl-,")
             };
             cx.bind_keys([
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
+                KeyBinding::new(settings, OpenSettings, None),
             ]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -534,6 +538,11 @@ struct Workspace {
     /// Filter typed in the model menu.
     model_search: Entity<InputState>,
     input: Entity<TextareaState>,
+    /// Profile names switched off (PRV-02): hidden from the composer, no new turns.
+    disabled: HashSet<String>,
+    settings: settings::Settings,
+    /// Settings replaces the conversation pane; the sidebar stays.
+    settings_open: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -587,6 +596,8 @@ impl Workspace {
             })
             .collect();
         let key = chats.len();
+        let disabled: HashSet<String> = startup.disabled_providers.into_iter().collect();
+        let enabled = |p: &Profile| !disabled.contains(p.name);
         let default_model = startup
             .default_model
             .filter(|m| profiles.iter().any(|p| p.name == m.profile));
@@ -594,7 +605,9 @@ impl Workspace {
             .as_ref()
             .and_then(|m| profiles.iter().find(|p| p.name == m.profile))
             .copied()
-            .or_else(|| chats.last().map(|c| c.profile))
+            .filter(enabled)
+            .or_else(|| chats.last().map(|c| c.profile).filter(enabled))
+            .or_else(|| profiles.iter().copied().find(enabled))
             .unwrap_or(profiles[0]);
         let mut fresh = Chat::new(key, profile, cx);
         fresh.picks = initial_picks(preferred.get(profile.name), default_model.as_ref());
@@ -615,6 +628,9 @@ impl Workspace {
             open_menu: None,
             model_search,
             input,
+            disabled,
+            settings: settings::Settings::new(profiles.len()),
+            settings_open: false,
             _subscriptions: [subscription, search_subscription],
         }
     }
@@ -658,6 +674,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         self.preview = None;
         self.open_menu = None;
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
@@ -673,11 +690,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The provider of new chats: the remembered model's, else the active
+    /// chat's, else the first enabled one.
     fn default_profile(&self) -> Profile {
+        let enabled = |p: &Profile| self.provider_enabled(p.name);
         self.default_model
             .as_ref()
             .and_then(|m| self.profiles.iter().find(|p| p.name == m.profile))
             .copied()
+            .filter(enabled)
+            .or(Some(self.chats[self.active].profile).filter(enabled))
+            .or_else(|| self.profiles.iter().copied().find(enabled))
             .unwrap_or(self.chats[self.active].profile)
     }
 
@@ -751,7 +774,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if open && setting == Setting::Model {
-            self.open_models(self.chats[self.active].profile, window, cx);
+            // A disabled provider has no catalog; offer the first enabled one.
+            let active = self.chats[self.active].profile;
+            let profile = Some(active)
+                .filter(|p| self.provider_enabled(p.name))
+                .or_else(|| {
+                    self.profiles
+                        .iter()
+                        .copied()
+                        .find(|p| self.provider_enabled(p.name))
+                });
+            if let Some(profile) = profile {
+                self.open_models(profile, window, cx);
+            }
             return;
         }
         if open || self.open_menu == Some(setting) {
@@ -876,6 +911,7 @@ impl Workspace {
     }
 
     fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         self.preview = None;
         if self.chats[self.active].started() {
             self.push_chat(self.default_profile(), cx);
@@ -1006,6 +1042,7 @@ impl Workspace {
         let text = self.input.read(cx).value().trim().to_owned();
         let chat = &self.chats[self.active];
         if self.preview.is_some()
+            || !self.provider_enabled(chat.profile.name)
             || text.is_empty()
             || chat.busy()
             || !matches!(chat.history, History::Ready)

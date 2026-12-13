@@ -1,7 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
-use crate::identity::{agent_mark, model_mark, project_mark};
+use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -144,10 +144,10 @@ fn permission_card(
 impl Workspace {
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx).clone();
-        let (new_hint, open_hint) = if cfg!(target_os = "macos") {
-            ("⌘N", "⌘O")
+        let (new_hint, open_hint, settings_hint) = if cfg!(target_os = "macos") {
+            ("⌘N", "⌘O", "⌘,")
         } else {
-            ("Ctrl+N", "Ctrl+O")
+            ("Ctrl+N", "Ctrl+O", "Ctrl+,")
         };
         // Groups in order of their most recent chat; chats newest first.
         let mut groups: Vec<(Option<PathBuf>, Vec<usize>)> = Vec::new();
@@ -275,17 +275,25 @@ impl Workspace {
                     .children(groups.into_iter().enumerate().map(group)),
             )
             .child(
-                action_row(
-                    "theme",
-                    if dark { Glyph::Sun } else { Glyph::Moon },
-                    if dark { "Jasny motyw" } else { "Ciemny motyw" },
-                    "",
-                    &p,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    theme::apply(!dark, cx);
-                    cx.notify();
-                })),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        action_row("settings", Glyph::Settings, "Ustawienia", settings_hint, &p)
+                            .flex_1()
+                            .when(self.settings_open, |s| s.bg(p.row_selected))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(None, cx))),
+                    )
+                    .child(
+                        Button::new("theme")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(if dark { Glyph::Sun } else { Glyph::Moon }))
+                            .tooltip(if dark { "Jasny motyw" } else { "Ciemny motyw" })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                theme::apply(!dark, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -458,7 +466,8 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let busy = chat.busy();
         let has_text = !self.input.read(cx).value().trim().is_empty();
-        let enabled = busy || (has_text && chat.settings_editable());
+        let enabled = busy
+            || (has_text && chat.settings_editable() && self.provider_enabled(chat.profile.name));
         let folder = h_flex()
             .id("folder")
             .h(px(28.))
@@ -593,13 +602,14 @@ impl Workspace {
             (Some(id), None) => id.clone(),
             (None, _) => match setting {
                 Setting::Mode => "Tryb agenta".into(),
-                Setting::Model => chat.profile.name.into(),
+                Setting::Model => agent_label(chat.profile.name).into(),
                 Setting::Effort => "Wysiłek".into(),
             },
         };
         let switching = chat.session.as_ref().is_some_and(Session::switching);
         let editable = !chat.busy() && !switching && (model || chat.settings_editable());
         let agent = catalog.profile.name;
+        let agent_name = agent_label(agent);
         let icon = match setting {
             Setting::Mode => Icon::new(Glyph::ShieldCheck).xsmall().into_any_element(),
             Setting::Model => match current.as_deref() {
@@ -642,19 +652,25 @@ impl Workspace {
             return Some(trigger.into_any_element());
         }
         let view = cx.weak_entity();
-        let profiles = self.profiles;
+        // Disabled providers are not offered (PRV-02).
+        let profiles: Vec<Profile> = self
+            .profiles
+            .iter()
+            .copied()
+            .filter(|p| self.provider_enabled(p.name))
+            .collect();
         let new_thread = chat.started() && chat.profile.name != agent;
         let current = catalog.current(setting).map(str::to_owned);
         let search = (model && list.as_ref().is_some_and(|l| l.choices.len() > 8))
             .then(|| self.model_search.clone());
         let unavailable = if catalog.connecting() {
-            format!("Pobieranie modeli · {agent}…")
+            format!("Pobieranie modeli · {agent_name}…")
         } else if let Some(error) = &catalog.error {
             format!(
-                "Nie udało się połączyć z {agent}. Kliknij dostawcę, żeby spróbować ponownie. {error}"
+                "Nie udało się połączyć z {agent_name}. Kliknij dostawcę, żeby spróbować ponownie. {error}"
             )
         } else {
-            format!("{agent} nie udostępnia listy modeli dla tej sesji.")
+            format!("{agent_name} nie udostępnia listy modeli dla tej sesji.")
         };
         let mono = cx.theme().mono_font_family.clone();
         Some(
@@ -691,7 +707,7 @@ impl Workspace {
                                         .hover(|s| s.bg(p.row_hover).text_color(p.text))
                                         .cursor_pointer()
                                         .child(agent_mark(profile.name, 15., &p))
-                                        .child(profile.name)
+                                        .child(agent_label(profile.name).to_owned())
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
                                             let _ = view.update(cx, |this, cx| {
@@ -946,7 +962,11 @@ impl Workspace {
                                     .text_xs()
                                     .text_color(p.secondary_label)
                                     .child(agent_mark(chat.profile.name, 12., &p))
-                                    .child(div().mr_0p5().child(chat.profile.name))
+                                    .child(
+                                        div()
+                                            .mr_0p5()
+                                            .child(agent_label(chat.profile.name).to_owned()),
+                                    )
                                     .child(
                                         Button::new(("copy", ix))
                                             .ghost()
@@ -967,6 +987,50 @@ impl Workspace {
         .with_jump_button_label("Na dół")
         .size_full()
         .into_any_element()
+    }
+
+    /// Shown above the composer when the chat's provider is switched off.
+    fn disabled_notice(&self, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let profile = self.chats[self.active].profile;
+        let index = self.profiles.iter().position(|p| p.name == profile.name);
+        div().w_full().max_w(px(COLUMN)).px_6().pb_2().child(
+            h_flex()
+                .w_full()
+                .gap_3()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.warning.opacity(0.35))
+                .bg(p.warning_surface)
+                .pl_3()
+                .pr_2()
+                .py_2()
+                .child(
+                    Icon::new(Glyph::CircleAlert)
+                        .small()
+                        .text_color(p.warning_foreground),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(p.text)
+                        .child(format!(
+                            "{} jest wyłączony. Historia tej rozmowy zostaje, ale nowych \
+                             wiadomości nie wyślesz, dopóki go nie włączysz.",
+                            agent_label(profile.name)
+                        )),
+                )
+                .child(
+                    Button::new("disabled-settings")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(Glyph::Settings))
+                        .label("Otwórz ustawienia")
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_settings(index, cx))),
+                ),
+        )
     }
 
     fn banner(&self, text: String, color: Hsla, surface: Hsla) -> impl IntoElement {
@@ -1011,6 +1075,7 @@ impl Render for Workspace {
             .text_color(p.text)
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.new_chat(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .child(
                 TitleBar::new().child(
                     h_flex().gap_2().child(logo()).child(
@@ -1028,61 +1093,71 @@ impl Render for Workspace {
                     .min_h_0()
                     .w_full()
                     .child(self.sidebar(cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .items_center()
-                            .child(self.header(cx))
-                            .when_some(self.warning.clone(), |s, warning| {
-                                s.child(div().h(px(12.))).child(self.banner(
-                                    warning,
-                                    p.warning_foreground,
-                                    p.warning_surface,
-                                ))
-                            })
-                            .when(empty, |s| {
-                                s.child(div().flex_1())
-                                    .child(
-                                        div()
-                                            .mb_1()
-                                            .text_size(px(26.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Od czego zaczynamy?"),
-                                    )
-                                    .child(
-                                        div()
-                                            .mb_6()
+                    .when(self.settings_open, |s| s.child(self.settings_view(cx)))
+                    .when(!self.settings_open, |s| {
+                        s.child(
+                            v_flex()
+                                .flex_1()
+                                .h_full()
+                                .min_w_0()
+                                .items_center()
+                                .child(self.header(cx))
+                                .when_some(self.warning.clone(), |s, warning| {
+                                    s.child(div().h(px(12.))).child(self.banner(
+                                        warning,
+                                        p.warning_foreground,
+                                        p.warning_surface,
+                                    ))
+                                })
+                                .when(empty, |s| {
+                                    s.child(div().flex_1())
+                                        .child(
+                                            div()
+                                                .mb_1()
+                                                .text_size(px(26.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Od czego zaczynamy?"),
+                                        )
+                                        .child(
+                                            div()
+                                                .mb_6()
+                                                .text_sm()
+                                                .text_color(p.text_muted)
+                                                .child(intro),
+                                        )
+                                })
+                                .when(!empty, |s| match loading.clone() {
+                                    Some(text) => s.child(
+                                        v_flex()
+                                            .flex_1()
+                                            .justify_center()
                                             .text_sm()
                                             .text_color(p.text_muted)
-                                            .child(intro),
-                                    )
-                            })
-                            .when(!empty, |s| match loading.clone() {
-                                Some(text) => s.child(
-                                    v_flex()
-                                        .flex_1()
-                                        .justify_center()
-                                        .text_sm()
-                                        .text_color(p.text_muted)
-                                        .child(text),
-                                ),
-                                None => s.child(
-                                    div().flex_1().min_h_0().w_full().child(self.transcript(cx)),
-                                ),
-                            })
-                            .when_some(error, |s, error| {
-                                s.child(self.banner(
-                                    error,
-                                    p.error_foreground,
-                                    p.error.opacity(0.1),
-                                ))
-                            })
-                            .child(self.composer(cx))
-                            .when(empty, |s| s.child(div().flex_1()).child(div().flex_1()))
-                            .child(div().h(px(16.)).flex_shrink_0()),
-                    ),
+                                            .child(text),
+                                    ),
+                                    None => s.child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .child(self.transcript(cx)),
+                                    ),
+                                })
+                                .when_some(error, |s, error| {
+                                    s.child(self.banner(
+                                        error,
+                                        p.error_foreground,
+                                        p.error.opacity(0.1),
+                                    ))
+                                })
+                                .when(!self.provider_enabled(chat.profile.name), |s| {
+                                    s.child(self.disabled_notice(cx))
+                                })
+                                .child(self.composer(cx))
+                                .when(empty, |s| s.child(div().flex_1()).child(div().flex_1()))
+                                .child(div().h(px(16.)).flex_shrink_0()),
+                        )
+                    }),
             )
     }
 }

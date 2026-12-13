@@ -6,6 +6,47 @@ use crate::theme::Palette;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
+/// What the UI calls a profile. `Profile::name` is stored with every thread
+/// and never changes; only this label does (§6.15 rule 7).
+pub fn agent_label(name: &str) -> &str {
+    match name {
+        "Claude Code" => "Claude",
+        other => other,
+    }
+}
+
+/// One line under the provider's name in Settings.
+pub fn agent_description(name: &str) -> &'static str {
+    match name {
+        "Claude Code" => "Uruchamia lokalnie zainstalowany Claude Code",
+        "Codex" => "Uruchamia lokalnie zainstalowany Codex od OpenAI",
+        "Kilo Code" => "Uruchamia lokalnie zainstalowany Kilo Code CLI",
+        _ => "Agent ACP uruchamiany lokalnie",
+    }
+}
+
+/// The provider's terms, shown before installing its adapter (§6.15 rule 5).
+pub fn agent_terms(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
+        "Claude Code" => &[
+            (
+                "Warunki Anthropic",
+                "https://www.anthropic.com/legal/consumer-terms",
+            ),
+            (
+                "Claude Code: zasady prawne i zgodność",
+                "https://code.claude.com/docs/en/legal-and-compliance",
+            ),
+        ],
+        "Codex" => &[(
+            "Warunki OpenAI",
+            "https://openai.com/policies/terms-of-use/",
+        )],
+        "Kilo Code" => &[("Warunki Kilo Code", "https://kilo.ai/terms")],
+        _ => &[],
+    }
+}
+
 /// Logo asset and brand colour of an agent profile (`None`: text colour).
 fn agent_logo(name: &str, p: &Palette) -> Option<(&'static str, Hsla)> {
     Some(match name {

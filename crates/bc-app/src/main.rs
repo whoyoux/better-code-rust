@@ -15,6 +15,14 @@ fn main() -> anyhow::Result<()> {
             ));
             None
         });
+    let disabled_providers = runtime
+        .block_on(store.disabled_providers())
+        .unwrap_or_else(|error| {
+            warning.get_or_insert(format!(
+                "Nie udało się odczytać ustawień dostawców: {error:#}"
+            ));
+            Vec::new()
+        });
     bc_ui::run(
         bc_app::engine(&runtime, store),
         &bc_agent::PROFILES,
@@ -22,6 +30,7 @@ fn main() -> anyhow::Result<()> {
             threads,
             warning,
             default_model,
+            disabled_providers,
         },
     );
     Ok(())
