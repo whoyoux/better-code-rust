@@ -358,7 +358,7 @@ impl Chat {
         } else if self.busy() {
             "Odpowiada…"
         } else {
-            "Połączono"
+            "Połączono z adapterem"
         }
     }
 

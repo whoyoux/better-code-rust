@@ -338,7 +338,6 @@ fn save_when_loaded(
                 assert_eq!(cx.compositor_name(), expected);
                 let size = window.viewport_size();
                 assert!(size.width > px(0.) && size.height > px(0.));
-                window.present_if_needed();
                 std::fs::write(output, &expected).unwrap_or_else(|e| fail(e));
                 eprintln!("visual-test: {expected} {size:?}");
                 cx.quit();
