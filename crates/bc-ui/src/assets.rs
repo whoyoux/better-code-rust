@@ -32,7 +32,14 @@ gpui_kit::assets::icon_assets!(
         ExternalLink,
         LoaderCircle,
         Info,
-        CircleAlert
+        CircleAlert,
+        Ban,
+        FileText,
+        FilePen,
+        Trash,
+        ArrowRight,
+        Globe,
+        Wrench
     ]
 );
 

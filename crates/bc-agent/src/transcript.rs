@@ -1,0 +1,297 @@
+//! What the agent reports during one turn, as the engine's text and tool calls.
+//! Everything from the agent is bounded here, before it is shown or stored.
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, ContentChunk, MessageId, Meta, ToolCall as AcpToolCall, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
+};
+use bc_engine::{ToolCall, ToolContent, ToolKind, ToolStatus};
+
+const TITLE: usize = 2_000;
+const TEXT: usize = 16 * 1024;
+const DIFF: usize = 64 * 1024;
+const BLOCKS: usize = 20;
+const CALLS: usize = 500;
+const CUT: &str = "… (skrócono)";
+
+#[derive(Default)]
+struct Entry {
+    call: ToolCall,
+    /// Output streamed beside the content; only its end is kept.
+    output: String,
+}
+
+impl Entry {
+    fn snapshot(&self) -> ToolCall {
+        let mut call = self.call.clone();
+        if !self.output.is_empty() {
+            call.content.push(ToolContent::Text(self.output.clone()));
+        }
+        call
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Transcript {
+    /// The agent's working folder, to show paths relative to it.
+    folders: Vec<PathBuf>,
+    said: String,
+    /// Something happened after the last text, so the next starts a paragraph.
+    interrupted: bool,
+    message: Option<MessageId>,
+    calls: HashMap<String, Entry>,
+}
+
+impl Transcript {
+    pub(crate) fn new(cwd: &Path) -> Self {
+        let mut folders = vec![cwd.to_path_buf()];
+        // Agents may report the resolved path (`/private/var` on macOS).
+        folders.extend(std::fs::canonicalize(cwd).ok().filter(|real| real != cwd));
+        Self {
+            folders,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn next_turn(&mut self) {
+        *self = Self {
+            folders: std::mem::take(&mut self.folders),
+            ..Self::default()
+        };
+    }
+
+    /// The text of this turn so far.
+    pub(crate) fn said(&self) -> &str {
+        &self.said
+    }
+
+    /// The text to append to the answer: a new message, or text after a tool,
+    /// starts its own paragraph.
+    pub(crate) fn text(&mut self, chunk: ContentChunk) -> Option<String> {
+        let ContentBlock::Text(content) = chunk.content else {
+            return None;
+        };
+        let mut text = content.text;
+        if text.is_empty() {
+            return None;
+        }
+        let new_message = matches!(
+            (&self.message, &chunk.message_id),
+            (Some(before), Some(now)) if before != now
+        );
+        if chunk.message_id.is_some() {
+            self.message = chunk.message_id;
+        }
+        let interrupted = std::mem::take(&mut self.interrupted);
+        if !self.said.is_empty() && (interrupted || new_message) {
+            let breaks = self.said.len() - self.said.trim_end_matches('\n').len() + text.len()
+                - text.trim_start_matches('\n').len();
+            text.insert_str(0, &"\n\n"[breaks.min(2)..]);
+        }
+        self.said.push_str(&text);
+        Some(text)
+    }
+
+    /// A tool call, or the whole of one sent again. `None` if nothing changed.
+    pub(crate) fn start(&mut self, call: AcpToolCall) -> Option<ToolCall> {
+        let id = call.tool_call_id.0.to_string();
+        let content = self.content(call.content);
+        self.change(id, true, |entry| {
+            entry.call.title = bounded_title(&call.title);
+            entry.call.kind = kind(call.kind);
+            entry.call.status = status(call.status);
+            replace(&mut entry.call.content, content);
+        })
+    }
+
+    pub(crate) fn update(&mut self, update: ToolCallUpdate) -> Option<ToolCall> {
+        let id = update.tool_call_id.0.to_string();
+        self.apply(id, true, update)
+    }
+
+    /// Takes what a permission request adds to its tool call. Returns the
+    /// title and content to ask about, and the changed call if it is already in
+    /// the transcript.
+    pub(crate) fn asked(
+        &mut self,
+        update: ToolCallUpdate,
+    ) -> (Option<String>, Vec<ToolContent>, Option<ToolCall>) {
+        self.interrupted = true;
+        let id = update.tool_call_id.0.to_string();
+        let title = update.fields.title.as_deref().map(bounded_title);
+        let known = self.calls.contains_key(&id);
+        let content = update.fields.content.clone();
+        let changed = if known {
+            self.apply(id.clone(), false, update)
+        } else {
+            None
+        };
+        let (known_title, content) = match self.calls.get(&id) {
+            Some(entry) => (Some(entry.call.title.clone()), entry.call.content.clone()),
+            None => (None, self.content(content.unwrap_or_default())),
+        };
+        let title = title
+            .or(known_title)
+            .filter(|title| !title.trim().is_empty());
+        (title, content, changed)
+    }
+
+    fn apply(&mut self, id: String, create: bool, update: ToolCallUpdate) -> Option<ToolCall> {
+        let fields = update.fields;
+        let content = fields.content.map(|content| self.content(content));
+        let output = output_delta(update.meta.as_ref());
+        self.change(id, create, |entry| {
+            if let Some(title) = &fields.title {
+                entry.call.title = bounded_title(title);
+            }
+            if let Some(new) = fields.kind {
+                entry.call.kind = kind(new);
+            }
+            if let Some(new) = fields.status {
+                entry.call.status = status(new);
+            }
+            if let Some(content) = content {
+                replace(&mut entry.call.content, content);
+            }
+            if let Some(output) = output {
+                entry.output.push_str(&output);
+                keep_end(&mut entry.output, TEXT);
+            }
+        })
+    }
+
+    fn change(
+        &mut self,
+        id: String,
+        create: bool,
+        change: impl FnOnce(&mut Entry),
+    ) -> Option<ToolCall> {
+        let before = self.calls.get(&id).map(Entry::snapshot);
+        if before.is_none() && (!create || self.calls.len() >= CALLS) {
+            return None;
+        }
+        let entry = self.calls.entry(id.clone()).or_default();
+        entry.call.id = id;
+        change(entry);
+        let after = entry.snapshot();
+        if before.is_none() {
+            self.interrupted = true;
+        }
+        (before.as_ref() != Some(&after)).then_some(after)
+    }
+
+    fn content(&self, content: Vec<ToolCallContent>) -> Vec<ToolContent> {
+        content
+            .into_iter()
+            .filter_map(|block| match block {
+                ToolCallContent::Content(content) => match content.content {
+                    ContentBlock::Text(text) => {
+                        let text = unfenced(&text.text);
+                        (!text.trim().is_empty()).then(|| ToolContent::Text(keep_start(text, TEXT)))
+                    }
+                    _ => None,
+                },
+                ToolCallContent::Diff(diff) => Some(ToolContent::Diff {
+                    path: self.shown(&diff.path),
+                    old: diff.old_text.map(|old| keep_start(&old, DIFF)),
+                    new: keep_start(&diff.new_text, DIFF),
+                }),
+                _ => None,
+            })
+            .take(BLOCKS)
+            .collect()
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        let relative = self
+            .folders
+            .iter()
+            .find_map(|folder| path.strip_prefix(folder).ok());
+        keep_start(&relative.unwrap_or(path).to_string_lossy(), TITLE)
+    }
+}
+
+/// New content replaces the old. A result without a diff (the error of a
+/// rejected edit, say) keeps the change that was proposed.
+fn replace(current: &mut Vec<ToolContent>, new: Vec<ToolContent>) {
+    if new.is_empty() {
+        return;
+    }
+    if new.iter().any(|c| matches!(c, ToolContent::Diff { .. })) {
+        *current = new;
+    } else {
+        current.retain(|c| matches!(c, ToolContent::Diff { .. }));
+        current.extend(new);
+    }
+}
+
+/// Codex streams command output in `_meta`, the convention of Zed.
+fn output_delta(meta: Option<&Meta>) -> Option<String> {
+    let meta = meta?;
+    let chunk = meta
+        .get("terminal_output_delta")
+        .or_else(|| meta.get("terminal_output"))?;
+    Some(chunk.get("data")?.as_str()?.to_owned())
+}
+
+/// Claude wraps results in a Markdown fence; the row shows them as plain text.
+fn unfenced(text: &str) -> &str {
+    let trimmed = text.trim();
+    trimmed
+        .strip_prefix("```")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .and_then(|rest| rest.split_once('\n'))
+        .map_or(text, |(_, body)| body.trim_end_matches('\n'))
+}
+
+fn keep_start(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(limit);
+    format!("{}\n{CUT}", &text[..end])
+}
+
+fn keep_end(text: &mut String, limit: usize) {
+    if text.len() <= limit {
+        return;
+    }
+    // Cut a quarter more, so a stream does not shift the text on every chunk.
+    let start = text.ceil_char_boundary(text.len() - limit * 3 / 4);
+    *text = format!("{CUT}\n{}", &text[start..]);
+}
+
+fn bounded_title(title: &str) -> String {
+    if title.chars().count() <= TITLE {
+        return title.to_owned();
+    }
+    let start: String = title.chars().take(TITLE).collect();
+    format!("{start} {CUT}")
+}
+
+fn kind(kind: AcpToolKind) -> ToolKind {
+    match kind {
+        AcpToolKind::Read => ToolKind::Read,
+        AcpToolKind::Edit => ToolKind::Edit,
+        AcpToolKind::Delete => ToolKind::Delete,
+        AcpToolKind::Move => ToolKind::Move,
+        AcpToolKind::Search => ToolKind::Search,
+        AcpToolKind::Execute => ToolKind::Execute,
+        AcpToolKind::Think => ToolKind::Think,
+        AcpToolKind::Fetch => ToolKind::Fetch,
+        _ => ToolKind::Other,
+    }
+}
+
+fn status(status: ToolCallStatus) -> ToolStatus {
+    match status {
+        ToolCallStatus::InProgress => ToolStatus::Running,
+        ToolCallStatus::Completed => ToolStatus::Done,
+        ToolCallStatus::Failed => ToolStatus::Failed,
+        _ => ToolStatus::Pending,
+    }
+}

@@ -1,4 +1,6 @@
+mod activity;
 mod assets;
+mod diff;
 mod fonts;
 mod identity;
 mod menus;
@@ -8,11 +10,12 @@ mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
 
+use activity::{Block, Used};
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
     ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
-    PermissionRequest, Picks, Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun,
-    ThreadInfo, Workdir,
+    PermissionRequest, Picks, Place, Profile, Session, SessionOptions, SessionPlan, Setting,
+    StoredRun, ThreadInfo, ToolCall, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -106,12 +109,62 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
 
 struct Turn {
     question: String,
-    answer: Entity<TextViewState>,
+    /// The answer, split where a tool call or a question came in between.
+    parts: Vec<Part>,
     plain: String,
+    tools: Vec<Used>,
     permissions: Vec<Asked>,
     notice: Option<String>,
     /// First turn of a new agent session in a thread that already has turns.
     fresh_session: bool,
+    /// Long outputs and diffs the user opened in full.
+    shown_whole: HashSet<usize>,
+}
+
+/// A stretch of the answer, from byte `start` to the next part.
+struct Part {
+    start: usize,
+    text: Entity<TextViewState>,
+}
+
+impl Part {
+    fn new(start: usize, text: &str, cx: &mut App) -> Self {
+        Self {
+            start,
+            text: cx.new(|cx| TextViewState::markdown(text, cx).selectable(true)),
+        }
+    }
+}
+
+/// What a turn shows, top to bottom: indexes into its parts, tools and cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    Text(usize),
+    Tool(usize),
+    Asked(usize),
+}
+
+/// Interleaves the text parts, given by their start offsets, with the items.
+fn sequence(starts: &[usize], end: usize, tools: &[Place], asked: &[Place]) -> Vec<Piece> {
+    let mut items: Vec<(Place, Piece)> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, place)| (*place, Piece::Tool(i)))
+        .chain(asked.iter().enumerate().map(|(i, p)| (*p, Piece::Asked(i))))
+        .collect();
+    items.sort_by_key(|(place, _)| *place);
+    let mut items = items.into_iter().peekable();
+    let mut pieces = Vec::new();
+    for (i, start) in starts.iter().enumerate() {
+        while let Some((_, piece)) = items.next_if(|(place, _)| place.at <= *start) {
+            pieces.push(piece);
+        }
+        if starts.get(i + 1).copied().unwrap_or(end) > *start {
+            pieces.push(Piece::Text(i));
+        }
+    }
+    pieces.extend(items.map(|(_, piece)| piece));
+    pieces
 }
 
 /// A permission card. Buttons stay active until the user picks an option or the
@@ -119,6 +172,10 @@ struct Turn {
 struct Asked {
     id: u64,
     title: String,
+    place: Place,
+    /// The change the user is asked to approve; empty for cards from history,
+    /// whose tool row holds it.
+    blocks: Vec<Block>,
     options: Vec<PermissionOption>,
     /// Present while the agent waits; `None` for cards read from history.
     live: Option<PermissionRequest>,
@@ -155,35 +212,116 @@ impl Turn {
     fn new(question: String, cx: &mut App) -> Self {
         Self {
             question,
-            answer: cx.new(|cx| TextViewState::markdown("", cx).selectable(true)),
+            parts: vec![Part::new(0, "", cx)],
             plain: String::new(),
+            tools: Vec::new(),
             permissions: Vec::new(),
             notice: None,
             fresh_session: false,
+            shown_whole: HashSet::new(),
         }
     }
 
     fn stored(run: StoredRun, cx: &mut App) -> Self {
         let answer = run.answer;
+        // Items stored without a place follow the answer.
+        let within = |place: Place| Place {
+            at: answer.floor_char_boundary(place.at.min(answer.len())),
+            ..place
+        };
+        let tools: Vec<Used> = run
+            .tools
+            .into_iter()
+            .map(|t| Used::new(t.call, within(t.place)))
+            .collect();
+        let permissions: Vec<Asked> = run
+            .permissions
+            .into_iter()
+            .map(|p| Asked {
+                id: p.id,
+                title: p.title,
+                place: within(p.place),
+                blocks: Vec::new(),
+                options: Vec::new(),
+                live: None,
+                choice: p.choice,
+                done: true,
+            })
+            .collect();
+        let cuts: std::collections::BTreeSet<usize> = std::iter::once(0)
+            .chain(tools.iter().map(|t| t.place.at))
+            .chain(permissions.iter().map(|p| p.place.at))
+            .filter(|at| *at == 0 || *at < answer.len())
+            .collect();
+        let ends = cuts.iter().copied().skip(1).chain([answer.len()]);
+        let parts = cuts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| Part::new(start, &answer[start..end], cx))
+            .collect();
         Self {
             question: run.prompt,
-            answer: cx.new(|cx| TextViewState::markdown(&answer, cx).selectable(true)),
+            parts,
             notice: outcome_notice(run.status, answer.is_empty()),
             plain: answer,
-            permissions: run
-                .permissions
-                .into_iter()
-                .map(|p| Asked {
-                    id: p.id,
-                    title: p.title,
-                    options: Vec::new(),
-                    live: None,
-                    choice: p.choice,
-                    done: true,
-                })
-                .collect(),
+            tools,
+            permissions,
             fresh_session: false,
+            shown_whole: HashSet::new(),
         }
+    }
+
+    /// The place of an item that happens now, as the store records it.
+    fn here(&self) -> Place {
+        Place {
+            at: self.plain.len(),
+            order: (self.tools.len() + self.permissions.len()) as u32,
+        }
+    }
+
+    fn push_text(&mut self, text: &str, cx: &mut App) {
+        let start = self.plain.len();
+        let interrupted = self.parts.last().is_none_or(|part| {
+            part.start < start
+                && (self.tools.iter().any(|t| t.place.at == start)
+                    || self.permissions.iter().any(|p| p.place.at == start))
+        });
+        self.plain.push_str(text);
+        if interrupted {
+            self.parts.push(Part::new(start, text, cx));
+        } else if let Some(part) = self.parts.last() {
+            part.text.update(cx, |s, cx| s.push_str(text, cx));
+        }
+    }
+
+    fn use_tool(&mut self, call: ToolCall) {
+        match self.tools.iter_mut().find(|t| t.call.id == call.id) {
+            Some(known) => known.update(call),
+            None => {
+                let place = self.here();
+                self.tools.push(Used::new(call, place));
+            }
+        }
+    }
+
+    fn ask(&mut self, request: PermissionRequest) {
+        self.permissions.push(Asked {
+            id: request.id,
+            title: request.title.clone(),
+            place: self.here(),
+            blocks: Block::all(&request.content),
+            options: request.options.clone(),
+            live: Some(request),
+            choice: None,
+            done: false,
+        });
+    }
+
+    fn pieces(&self) -> Vec<Piece> {
+        let starts: Vec<usize> = self.parts.iter().map(|p| p.start).collect();
+        let tools: Vec<Place> = self.tools.iter().map(|t| t.place).collect();
+        let asked: Vec<Place> = self.permissions.iter().map(|p| p.place).collect();
+        sequence(&starts, self.plain.len(), &tools, &asked)
     }
 
     fn close_permissions(&mut self) {
@@ -480,18 +618,9 @@ impl Chat {
             return;
         };
         match event {
-            Event::Text(_, text) => {
-                turn.plain.push_str(&text);
-                turn.answer.update(cx, |s, cx| s.push_str(&text, cx));
-            }
-            Event::PermissionRequested(_, request) => turn.permissions.push(Asked {
-                id: request.id,
-                title: request.title.clone(),
-                options: request.options.clone(),
-                live: Some(request),
-                choice: None,
-                done: false,
-            }),
+            Event::Text(_, text) => turn.push_text(&text, cx),
+            Event::Tool(_, call) => turn.use_tool(call),
+            Event::PermissionRequested(_, request) => turn.ask(request),
             Event::PermissionResolved(_, id, _) => {
                 if let Some(asked) = turn.permissions.iter_mut().find(|a| a.id == id) {
                     asked.done = true;
@@ -1219,7 +1348,7 @@ fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: Sessio
 
 #[cfg(test)]
 mod tests {
-    use super::{Choices, ModelPreference, Picks, initial_picks, view};
+    use super::{Choices, ModelPreference, Picks, Piece, Place, initial_picks, sequence, view};
 
     #[test]
     fn new_chat_uses_explicit_model_without_inheriting_unrelated_effort() {
@@ -1261,5 +1390,28 @@ mod tests {
             view::short_name(&list, &list.choices[1].name),
             "Amazon: Nova"
         );
+    }
+
+    #[test]
+    fn tools_and_cards_stay_where_they_happened() {
+        let place = |at, order| Place { at, order };
+        // Text, a tool with its question, text, another tool.
+        let pieces = sequence(&[0, 4], 8, &[place(4, 0), place(8, 2)], &[place(4, 1)]);
+        assert_eq!(
+            pieces,
+            [
+                Piece::Text(0),
+                Piece::Tool(0),
+                Piece::Asked(0),
+                Piece::Text(1),
+                Piece::Tool(1)
+            ]
+        );
+        // A tool before any text; no empty paragraph for an empty answer.
+        assert_eq!(
+            sequence(&[0], 3, &[place(0, 0)], &[]),
+            [Piece::Tool(0), Piece::Text(0)]
+        );
+        assert_eq!(sequence(&[0], 0, &[place(0, 0)], &[]), [Piece::Tool(0)]);
     }
 }

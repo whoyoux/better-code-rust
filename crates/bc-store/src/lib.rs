@@ -2,8 +2,9 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, ChoiceName, ColorMode, ModelPreference, Picks, Setting, StateStore, StoredPermission,
-    StoredRun, ThreadInfo,
+    Change, ChoiceName, ColorMode, ModelPreference, Picks, Place, Setting, StateStore,
+    StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind,
+    ToolStatus,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -16,7 +17,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 9;
+const SCHEMA: i32 = 10;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -92,6 +93,35 @@ CREATE TABLE choice_names (
 CREATE TABLE app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+) STRICT;
+"#,
+    // `position` is a byte offset in the answer; `ord` orders items at one
+    // offset. Permissions stored earlier have neither and follow the answer.
+    r#"
+ALTER TABLE permissions ADD COLUMN position INTEGER;
+ALTER TABLE permissions ADD COLUMN ord INTEGER;
+
+CREATE TABLE tool_calls (
+    run_id TEXT NOT NULL REFERENCES runs (id),
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (run_id, id)
+) STRICT;
+
+-- A diff when `path` is set, else text in `new_text`.
+CREATE TABLE tool_content (
+    run_id TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    path TEXT,
+    old_text TEXT,
+    new_text TEXT NOT NULL,
+    PRIMARY KEY (run_id, tool_id, seq),
+    FOREIGN KEY (run_id, tool_id) REFERENCES tool_calls (run_id, id)
 ) STRICT;
 "#,
 ];
@@ -264,10 +294,14 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         }
         Change::PermissionAsked { run, id, title } => {
             tx.execute(
-                "INSERT OR IGNORE INTO permissions (run_id, id, title) VALUES (?1, ?2, ?3)",
+                &format!(
+                    "INSERT OR IGNORE INTO permissions (run_id, id, title, position, ord)
+                     VALUES (?1, ?2, ?3, {HERE})"
+                ),
                 params![id_text(run.0), id as i64, title],
             )?;
         }
+        Change::Tool { run, call } => store_tool(tx, &id_text(run.0), call)?,
         Change::PermissionAnswered { run, id, choice } => {
             let (label, allowed) = choice.unzip();
             tx.execute(
@@ -343,6 +377,94 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Position and order of an item that happens now in run `?1`.
+const HERE: &str = "(SELECT length(CAST(answer AS BLOB)) FROM runs WHERE id = ?1),
+    (SELECT COUNT(*) FROM tool_calls WHERE run_id = ?1)
+        + (SELECT COUNT(*) FROM permissions WHERE run_id = ?1)";
+
+/// An update keeps the place the call got when it first appeared.
+fn store_tool(tx: &Transaction, run: &str, call: ToolCall) -> Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO tool_calls (run_id, id, kind, status, title, position, ord)
+             VALUES (?1, ?2, ?3, ?4, ?5, {HERE})
+             ON CONFLICT (run_id, id) DO UPDATE SET kind = ?3, status = ?4, title = ?5"
+        ),
+        params![
+            run,
+            call.id,
+            call.kind.name(),
+            call.status.name(),
+            call.title
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM tool_content WHERE run_id = ?1 AND tool_id = ?2",
+        params![run, call.id],
+    )?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO tool_content (run_id, tool_id, seq, path, old_text, new_text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (seq, content) in call.content.into_iter().enumerate() {
+        let (path, old, new) = match content {
+            ToolContent::Text(text) => (None, None, text),
+            ToolContent::Diff { path, old, new } => (Some(path), old, new),
+        };
+        insert.execute(params![run, call.id, seq as i64, path, old, new])?;
+    }
+    Ok(())
+}
+
+/// A missing position (a row from before schema 10) sorts after the answer.
+fn place(position: Option<i64>, order: Option<i64>, row: i64) -> Place {
+    Place {
+        at: position.map_or(usize::MAX, |at| at as usize),
+        order: order.unwrap_or(row) as u32,
+    }
+}
+
+fn tools(connection: &Connection, run: &str) -> Result<Vec<StoredTool>> {
+    let mut calls = connection.prepare_cached(
+        "SELECT id, kind, status, title, position, ord FROM tool_calls
+         WHERE run_id = ?1 ORDER BY ord",
+    )?;
+    let mut contents = connection.prepare_cached(
+        "SELECT path, old_text, new_text FROM tool_content
+         WHERE run_id = ?1 AND tool_id = ?2 ORDER BY seq",
+    )?;
+    let mut tools = calls
+        .query_map([run], |row| {
+            Ok(StoredTool {
+                call: ToolCall {
+                    id: row.get(0)?,
+                    kind: ToolKind::parse(&row.get::<_, String>(1)?),
+                    status: ToolStatus::parse(&row.get::<_, String>(2)?),
+                    title: row.get(3)?,
+                    content: Vec::new(),
+                },
+                place: place(row.get(4)?, row.get(5)?, 0),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for tool in &mut tools {
+        tool.call.content = contents
+            .query_map(params![run, tool.call.id], |row| {
+                let new = row.get(2)?;
+                Ok(match row.get::<_, Option<String>>(0)? {
+                    Some(path) => ToolContent::Diff {
+                        path,
+                        old: row.get(1)?,
+                        new,
+                    },
+                    None => ToolContent::Text(new),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(tools)
 }
 
 impl StateStore for SqliteStore {
@@ -449,7 +571,8 @@ impl StateStore for SqliteStore {
                 "SELECT id, prompt, answer, status FROM runs WHERE thread_id = ?1 ORDER BY seq",
             )?;
             let mut permissions = connection.prepare_cached(
-                "SELECT id, title, choice, allowed FROM permissions WHERE run_id = ?1 ORDER BY id",
+                "SELECT id, title, choice, allowed, position, ord FROM permissions
+                 WHERE run_id = ?1 ORDER BY id",
             )?;
             let rows = runs
                 .query_map([id_text(thread.0)], |row| {
@@ -471,6 +594,7 @@ impl StateStore for SqliteStore {
                             id: row.get::<_, i64>(0)? as u64,
                             title: row.get(1)?,
                             choice: choice.zip(allowed),
+                            place: place(row.get(4)?, row.get(5)?, row.get(0)?),
                         })
                     })?
                     .collect::<rusqlite::Result<_>>()?;
@@ -481,6 +605,7 @@ impl StateStore for SqliteStore {
                     status: parse_status(&status)
                         .with_context(|| format!("Nieznany stan tury: {status}"))?,
                     permissions: asked,
+                    tools: tools(connection, &id)?,
                 });
             }
             Ok(history)

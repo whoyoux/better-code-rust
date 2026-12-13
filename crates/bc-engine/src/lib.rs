@@ -3,6 +3,7 @@ pub mod providers;
 mod pump;
 pub mod secrets;
 pub mod store;
+mod tools;
 
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
@@ -26,8 +27,9 @@ pub use providers::{
 };
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelPreference, StateStore,
-    StoredPermission, StoredRun, ThreadInfo,
+    StoredPermission, StoredRun, StoredTool, ThreadInfo,
 };
+pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 
 /// A session setting the agent offers as a list of choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -233,6 +235,8 @@ pub struct PermissionRequest {
     pub id: u64,
     pub title: String,
     pub options: Vec<PermissionOption>,
+    /// The change or details the user is asked to approve.
+    pub content: Vec<ToolContent>,
     reply: Arc<Mutex<Option<oneshot::Sender<String>>>>,
 }
 
@@ -247,9 +251,15 @@ impl PermissionRequest {
             id,
             title,
             options,
+            content: Vec::new(),
             reply: Arc::new(Mutex::new(Some(reply))),
         };
         (request, answer)
+    }
+
+    pub fn with_content(mut self, content: Vec<ToolContent>) -> Self {
+        self.content = content;
+        self
     }
 
     /// Sends the chosen option. False if it is unknown, already answered or expired.
@@ -293,6 +303,8 @@ pub enum Event {
     Ready(Ready),
     Started(RunId),
     Text(RunId, String),
+    /// A tool call started or changed.
+    Tool(RunId, ToolCall),
     PermissionRequested(RunId, PermissionRequest),
     /// The agent got an answer for this request id: the chosen option id, or
     /// `None` when it was cancelled.
@@ -655,6 +667,7 @@ impl Session {
             Event::Ready(_) => self.ready = true,
             Event::Started(id)
             | Event::Text(id, _)
+            | Event::Tool(id, _)
             | Event::PermissionRequested(id, _)
             | Event::PermissionResolved(id, ..) => {
                 return self.busy() && self.run.is_some_and(|run| run.id == *id);

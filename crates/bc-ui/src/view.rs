@@ -1,6 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
+use crate::activity::{permission_card, tool_row};
 use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
@@ -49,96 +50,6 @@ fn action_row(
         .child(Icon::new(icon).small().text_color(p.text_muted))
         .child(div().flex_1().child(label))
         .child(div().text_xs().text_color(p.secondary_label).child(hint))
-}
-
-/// One tool-permission request. Open requests are a card with the agent's
-/// options; answered ones shrink to a single log line.
-fn permission_card(
-    asked: &Asked,
-    place: (usize, usize, usize),
-    view: WeakEntity<Workspace>,
-    cx: &App,
-) -> AnyElement {
-    let p = palette(cx);
-    let mono = cx.theme().mono_font_family.clone();
-    let (key, turn, card) = place;
-    if !asked.waiting() {
-        let (icon, color, label) = match &asked.choice {
-            Some((label, true)) => (Glyph::CircleCheck, p.success_foreground, label.clone()),
-            Some((label, false)) => (Glyph::Ban, p.text_muted, label.clone()),
-            None => (Glyph::Ban, p.text_muted, "Anulowano".to_owned()),
-        };
-        return h_flex()
-            .w_full()
-            .gap_2()
-            .text_xs()
-            .text_color(p.text_muted)
-            .child(Icon::new(icon).xsmall().text_color(color))
-            .child(div().flex_shrink_0().child(label))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono)
-                    .text_color(p.secondary_label)
-                    .child(asked.title.clone()),
-            )
-            .into_any_element();
-    }
-    let buttons = asked.options.iter().enumerate().map(|(i, option)| {
-        let view = view.clone();
-        let button = Button::new(("permission", (key * 1_000 + turn) * 1_000 + card * 50 + i))
-            .px_3()
-            .label(option.label.clone())
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) {
-                        chat.answer(turn, card, i, cx);
-                        cx.notify();
-                    }
-                });
-            });
-        match option.kind {
-            bc_engine::PermissionKind::AllowOnce => button.primary(),
-            bc_engine::PermissionKind::RejectOnce | bc_engine::PermissionKind::RejectAlways => {
-                button.ghost()
-            }
-            _ => button.outline(),
-        }
-    });
-    v_flex()
-        .w_full()
-        .gap_2p5()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(p.warning.opacity(0.35))
-        .bg(p.warning_surface)
-        .p_3()
-        .child(
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.warning_foreground)
-                .child(Icon::new(Glyph::CircleAlert).small())
-                .child("Agent prosi o zgodę"),
-        )
-        .child(
-            div()
-                .w_full()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.code_background)
-                .px_2p5()
-                .py_1p5()
-                .text_sm()
-                .font_family(mono)
-                .text_color(p.text)
-                .child(asked.title.clone()),
-        )
-        .child(h_flex().flex_wrap().gap_2().children(buttons))
-        .into_any_element()
 }
 
 impl Workspace {
@@ -923,8 +834,34 @@ impl Workspace {
             let p = palette(cx).clone();
             let plain = turn.plain.clone();
             let last = ix + 1 == chat.turns.len();
-            let pending = chat.busy() && last && plain.is_empty();
-            let finished = !(chat.busy() && last);
+            let running = chat.busy() && last;
+            let finished = !running;
+            let pieces = turn.pieces();
+            // Nothing else on screen shows that the agent is still at work.
+            let pending = running
+                && !matches!(pieces.last(), Some(Piece::Text(_)))
+                && turn.tools.iter().all(|t| t.call.status.finished())
+                && !turn.permissions.iter().any(Asked::waiting);
+            let shown: Vec<AnyElement> = pieces
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Text(i) => TextView::new(&turn.parts[i].text)
+                        .stream_fade(true)
+                        .into_any_element(),
+                    Piece::Tool(i) => {
+                        let id = (key * 1_000 + ix) * 1_000 + i;
+                        let all = turn.shown_whole.contains(&id);
+                        let spot = (key, ix, i);
+                        tool_row(&turn.tools[i], spot, running, all, view.downgrade(), cx)
+                    }
+                    Piece::Asked(i) => {
+                        let id = (key * 1_000 + ix) * 1_000 + 500 + i;
+                        let all = turn.shown_whole.contains(&id);
+                        let spot = (key, ix, i);
+                        permission_card(&turn.permissions[i], spot, all, view.downgrade(), cx)
+                    }
+                })
+                .collect();
             div()
                 .w_full()
                 .flex()
@@ -965,6 +902,7 @@ impl Workspace {
                                     ),
                             )
                         })
+                        .children(shown)
                         .when(pending, |s| {
                             s.child(
                                 h_flex()
@@ -975,10 +913,6 @@ impl Workspace {
                                     .child(chat.status()),
                             )
                         })
-                        .child(TextView::new(&turn.answer).stream_fade(true))
-                        .children(turn.permissions.iter().enumerate().map(|(card, asked)| {
-                            permission_card(asked, (key, ix, card), view.downgrade(), cx)
-                        }))
                         .when_some(turn.notice.clone(), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })

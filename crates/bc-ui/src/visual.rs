@@ -77,17 +77,35 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 let chat = &mut workspace.chats[fresh];
                 let answer = "W katalogu projektu uruchom **cargo test**.\n\n```sh\ncargo test --workspace --locked\n```";
                 let mut turn = Turn::new("Jak sprawdzić wszystkie pakiety w workspace?".into(), cx);
-                turn.answer = cx.new(|cx| TextViewState::markdown(answer, cx).selectable(true));
-                turn.plain = answer.into();
+                turn.push_text("Najpierw sprawdzę testy, potem dopiszę brakujący.", cx);
+                let diff = |old: Option<&str>, new: &str| bc_engine::ToolContent::Diff {
+                    path: "src/lib.rs".into(),
+                    old: old.map(Into::into),
+                    new: new.into(),
+                };
+                let tool = |id: &str, kind, status, title: &str, content| bc_engine::ToolCall {
+                    id: id.into(),
+                    kind,
+                    status,
+                    title: title.into(),
+                    content,
+                };
+                turn.use_tool(tool("1", bc_engine::ToolKind::Execute, bc_engine::ToolStatus::Done, "cargo test --workspace --locked", vec![bc_engine::ToolContent::Text("running 2 tests\ntest adds ... ok\ntest result: ok. 2 passed".into())]));
+                turn.use_tool(tool("2", bc_engine::ToolKind::Edit, bc_engine::ToolStatus::Done, "Edit src/lib.rs", vec![diff(Some("pub fn add(a: u32, b: u32) -> u32 {\n    a - b\n}\n"), "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n")]));
+                turn.tools[1].open = true;
+                turn.push_text(&format!("\n\n{answer}"), cx);
                 let options = || {
                     use bc_engine::{PermissionKind::*, PermissionOption};
                     [("allow", "Zezwól", AllowOnce), ("always", "Zawsze zezwalaj", AllowAlways), ("reject", "Odrzuć", RejectOnce)]
                         .map(|(id, label, kind)| PermissionOption { id: id.into(), label: label.into(), kind })
                         .to_vec()
                 };
-                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), options: Vec::new(), live: None, choice: Some(("Zezwól".into(), true)), done: true });
-                let (request, _) = PermissionRequest::new(2, "cargo test --workspace --locked".into(), options());
-                turn.permissions.push(Asked { id: 2, title: request.title.clone(), options: request.options.clone(), live: Some(request), choice: None, done: false });
+                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), place: turn.here(), blocks: Vec::new(), options: Vec::new(), live: None, choice: Some(("Zezwól".into(), true)), done: true });
+                let new_test = "#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n";
+                let proposed = bc_engine::ToolContent::Diff { path: "tests/add.rs".into(), old: None, new: new_test.into() };
+                turn.use_tool(tool("3", bc_engine::ToolKind::Edit, bc_engine::ToolStatus::Pending, "Write tests/add.rs", vec![proposed.clone()]));
+                let (request, _) = PermissionRequest::new(2, "Write tests/add.rs".into(), options());
+                turn.ask(request.with_content(vec![proposed]));
                 chat.turns.push(turn);
                 chat.picks = bc_engine::Picks {
                     mode: Some("default".into()),

@@ -82,6 +82,13 @@ pub struct StoredPermission {
     /// Label of the chosen option and whether it allowed the tool.
     /// `None`: cancelled, or still open when the application stopped.
     pub choice: Option<(String, bool)>,
+    pub place: crate::Place,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTool {
+    pub call: crate::ToolCall,
+    pub place: crate::Place,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +98,8 @@ pub struct StoredRun {
     pub answer: String,
     pub status: RunStatus,
     pub permissions: Vec<StoredPermission>,
+    /// In the order they first appeared.
+    pub tools: Vec<StoredTool>,
 }
 
 /// One state change. A batch commits atomically.
@@ -111,6 +120,11 @@ pub enum Change {
         run: RunId,
         id: u64,
         title: String,
+    },
+    /// Adds a tool call at the end of the answer so far, or updates it in place.
+    Tool {
+        run: RunId,
+        call: crate::ToolCall,
     },
     PermissionAnswered {
         run: RunId,
@@ -182,6 +196,14 @@ impl MemoryStore {
         self.state.lock().unwrap().fail = true;
     }
 
+    /// The place of an item that happens now.
+    fn here(run: &StoredRun) -> crate::Place {
+        crate::Place {
+            at: run.answer.len(),
+            order: (run.permissions.len() + run.tools.len()) as u32,
+        }
+    }
+
     fn run_mut(memory: &mut Memory, run: RunId) -> Result<&mut StoredRun> {
         match memory.runs.iter_mut().find(|(_, r)| r.id == run) {
             Some((_, run)) => Ok(run),
@@ -227,19 +249,31 @@ impl StateStore for MemoryStore {
                                 answer: String::new(),
                                 status: RunStatus::Running,
                                 permissions: Vec::new(),
+                                tools: Vec::new(),
                             },
                         ));
                     }
                     Change::AppendText { run, text } => {
                         Self::run_mut(&mut memory, run)?.answer.push_str(&text)
                     }
-                    Change::PermissionAsked { run, id, title } => Self::run_mut(&mut memory, run)?
-                        .permissions
-                        .push(StoredPermission {
+                    Change::PermissionAsked { run, id, title } => {
+                        let run = Self::run_mut(&mut memory, run)?;
+                        let place = Self::here(run);
+                        run.permissions.push(StoredPermission {
                             id,
                             title,
                             choice: None,
-                        }),
+                            place,
+                        });
+                    }
+                    Change::Tool { run, call } => {
+                        let run = Self::run_mut(&mut memory, run)?;
+                        let place = Self::here(run);
+                        match run.tools.iter_mut().find(|t| t.call.id == call.id) {
+                            Some(known) => known.call = call,
+                            None => run.tools.push(StoredTool { call, place }),
+                        }
+                    }
                     Change::PermissionAnswered { run, id, choice } => {
                         let run = Self::run_mut(&mut memory, run)?;
                         if let Some(p) = run.permissions.iter_mut().find(|p| p.id == id) {

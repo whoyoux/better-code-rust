@@ -2,14 +2,34 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches.
 use crate::{
-    Command, Event, PermissionRequest, Picks, Prompt, Setting,
+    Command, Event, PermissionRequest, Picks, Prompt, Setting, ToolCall,
     store::{Change, StateStore, ThreadInfo, now},
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::mpsc, time::MissedTickBehavior};
 
 const FLUSH: Duration = Duration::from_millis(500);
+
+/// The turn's tool calls: which are stored, and updates waiting for a flush.
+#[derive(Default)]
+struct Tools {
+    known: HashSet<String>,
+    changed: HashMap<String, ToolCall>,
+}
+
+impl Tools {
+    fn flush(&mut self, run: RunId) -> Vec<Change> {
+        self.changed
+            .drain()
+            .map(|(_, call)| Change::Tool { run, call })
+            .collect()
+    }
+}
 
 pub(crate) struct Pump {
     pub store: Arc<dyn StateStore>,
@@ -54,8 +74,9 @@ impl Pump {
             .map_err(|e| format!("Nie udało się zapisać rozmowy: {e:#}. Agent zatrzymany."))
     }
 
-    fn finish(run: RunId, text: &mut String, status: RunStatus) -> Vec<Change> {
-        let mut changes = Vec::new();
+    fn finish(run: RunId, text: &mut String, tools: &mut Tools, status: RunStatus) -> Vec<Change> {
+        let mut changes = tools.flush(run);
+        tools.known.clear();
         if !text.is_empty() {
             changes.push(Change::AppendText {
                 run,
@@ -80,6 +101,7 @@ impl Pump {
         let mut held: Option<Prompt> = None;
         let mut active: Option<RunId> = None;
         let mut text = String::new();
+        let mut tools = Tools::default();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
         // Thread settings to remember (agent session, mode, model, effort);
         // repeated with the next stored prompt because a new thread only
@@ -138,17 +160,22 @@ impl Pump {
                     // Never left this process: nothing to ask the agent.
                     let Some(prompt) = held.take() else { continue };
                     let outcome = AgentOutcome::Cancelled;
-                    self.commit(Self::finish(prompt.id, &mut text, RunStatus::Finished(outcome)))
+                    let status = RunStatus::Finished(outcome);
+                    self.commit(Self::finish(prompt.id, &mut text, &mut tools, status))
                         .await?;
                     active = None;
                     if self.ui.send(Event::Finished(prompt.id, outcome)).await.is_err() {
                         return Ok(());
                     }
                 }
-                _ = flush.tick(), if !text.is_empty() => {
+                _ = flush.tick(), if !text.is_empty() || !tools.changed.is_empty() => {
                     if let Some(run) = active {
-                        let text = std::mem::take(&mut text);
-                        self.commit(vec![Change::AppendText { run, text }]).await?;
+                        let mut changes = tools.flush(run);
+                        if !text.is_empty() {
+                            let text = std::mem::take(&mut text);
+                            changes.push(Change::AppendText { run, text });
+                        }
+                        self.commit(changes).await?;
                     }
                 }
                 event = from_driver.recv() => {
@@ -202,6 +229,30 @@ impl Pump {
                             }
                         }
                         Event::Text(run, chunk) if current(run) => text.push_str(chunk),
+                        Event::Tool(run, call) if current(run) => {
+                            if tools.known.insert(call.id.clone()) {
+                                // Its place is after the text streamed so far.
+                                let mut changes = Vec::new();
+                                if !text.is_empty() {
+                                    changes.push(Change::AppendText {
+                                        run: *run,
+                                        text: std::mem::take(&mut text),
+                                    });
+                                }
+                                changes.push(Change::Tool {
+                                    run: *run,
+                                    call: call.clone(),
+                                });
+                                self.commit(changes).await?;
+                            } else {
+                                // Output can stream; keep only the latest
+                                // snapshot until the next flush.
+                                tools.changed.insert(call.id.clone(), call.clone());
+                                if call.status.finished() {
+                                    self.commit(tools.flush(*run)).await?;
+                                }
+                            }
+                        }
                         Event::PermissionRequested(run, request) if current(run) => {
                             let mut changes = Vec::new();
                             if !text.is_empty() {
@@ -232,7 +283,8 @@ impl Pump {
                             .await?;
                         }
                         Event::Finished(run, outcome) if current(run) => {
-                            self.commit(Self::finish(*run, &mut text, RunStatus::Finished(*outcome)))
+                            let status = RunStatus::Finished(*outcome);
+                            self.commit(Self::finish(*run, &mut text, &mut tools, status))
                                 .await?;
                             active = None;
                             asked.clear();
@@ -240,8 +292,9 @@ impl Pump {
                         Event::Disconnected(_) => {
                             if let Some(run) = active {
                                 // Best effort: on restart an open run is marked the same way.
+                                let status = RunStatus::Interrupted;
                                 let _ = self
-                                    .commit(Self::finish(run, &mut text, RunStatus::Interrupted))
+                                    .commit(Self::finish(run, &mut text, &mut tools, status))
                                     .await;
                             }
                             let _ = self.ui.send(event).await;

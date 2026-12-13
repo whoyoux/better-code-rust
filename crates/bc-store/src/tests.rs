@@ -116,11 +116,13 @@ fn a_turn_round_trips_with_text_and_permissions() {
                 id: 1,
                 title: "cargo test".into(),
                 choice: Some(("Allow".into(), true)),
+                place: history[0].permissions[0].place,
             },
             StoredPermission {
                 id: 2,
                 title: "rm -rf target".into(),
                 choice: None,
+                place: history[0].permissions[1].place,
             },
         ]
     );
@@ -397,4 +399,60 @@ fn the_color_mode_survives_restart_and_defaults_to_the_system() {
     drop(store);
     let reopened = SqliteStore::open(dir.path()).unwrap();
     assert_eq!(block(reopened.color_mode()).unwrap(), ColorMode::Light);
+}
+
+#[test]
+fn tool_calls_keep_their_place_and_take_later_content() {
+    use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let call = |status, content| Change::Tool {
+        run: RunId(10),
+        call: ToolCall {
+            id: "t1".into(),
+            kind: ToolKind::Edit,
+            status,
+            title: "Write todo.js".into(),
+            content,
+        },
+    };
+    let text = |text: &str| Change::AppendText {
+        run: RunId(10),
+        text: text.into(),
+    };
+    let diff = ToolContent::Diff {
+        path: "todo.js".into(),
+        old: None,
+        new: "x = 1\n".into(),
+    };
+    {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        block(store.commit(vec![
+            start(1, 10, "x", 1),
+            // Two bytes per letter: the place counts bytes, not characters.
+            text("Zażółć"),
+            call(ToolStatus::Pending, vec![]),
+            Change::PermissionAsked {
+                run: RunId(10),
+                id: 1,
+                title: "Write todo.js".into(),
+            },
+            text("Gotowe."),
+            call(
+                ToolStatus::Done,
+                vec![diff.clone(), ToolContent::Text("ok".into())],
+            ),
+        ]))
+        .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let run = block(store.history(ThreadId(1))).unwrap().remove(0);
+    let at = "Zażółć".len();
+    assert_eq!(run.tools.len(), 1);
+    assert_eq!(run.tools[0].place, Place { at, order: 0 });
+    assert_eq!(run.permissions[0].place, Place { at, order: 1 });
+    assert_eq!(run.tools[0].call.status, ToolStatus::Done);
+    assert_eq!(
+        run.tools[0].call.content,
+        vec![diff, ToolContent::Text("ok".into())]
+    );
 }

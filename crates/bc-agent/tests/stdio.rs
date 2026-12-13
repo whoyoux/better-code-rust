@@ -8,8 +8,9 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Process, Profile, Ready,
-    Session, SessionPlan, Setting, StateStore, StoredRun, Workdir,
+    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Place, Process, Profile,
+    Ready, Session, SessionPlan, Setting, StateStore, StoredRun, ToolCall, ToolContent, ToolKind,
+    ToolStatus, Workdir,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -919,4 +920,136 @@ async fn a_limit_error_ends_the_turn_and_keeps_the_session() {
         let next = chat.read().await;
         assert_eq!(next["method"], "session/prompt", "same connection");
     }
+}
+
+fn update(update: Value) -> Value {
+    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"chat","update":update}})
+}
+
+async fn text(chat: &mut TestChat) -> String {
+    match chat.event().await {
+        Event::Text(_, text) => text,
+        other => panic!("expected text, got {other:?}"),
+    }
+}
+
+async fn tool(chat: &mut TestChat) -> ToolCall {
+    match chat.event().await {
+        Event::Tool(_, call) => call,
+        other => panic!("expected a tool call, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn tool_calls_split_the_answer_and_keep_their_place() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.send(chunk("Tworzę pliki.")).await;
+    assert_eq!(text(&mut chat).await, "Tworzę pliki.");
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"w","title":"Write todo.js",
+        "kind":"edit","status":"pending"}),
+    ))
+    .await;
+    let call = tool(&mut chat).await;
+    assert_eq!(
+        (call.kind, call.status, call.content.len()),
+        (ToolKind::Edit, ToolStatus::Pending, 0)
+    );
+
+    // The permission request adds the change the user is asked to approve.
+    let file = std::env::temp_dir().join("todo.js");
+    chat.send(
+        json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{
+            "sessionId":"chat",
+            "toolCall":{"toolCallId":"w","content":[
+                {"type":"diff","path":file,"oldText":null,"newText":"let a = 1;\n"}]},
+            "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
+        }}),
+    )
+    .await;
+    let proposed = ToolContent::Diff {
+        path: "todo.js".into(),
+        old: None,
+        new: "let a = 1;\n".into(),
+    };
+    assert_eq!(tool(&mut chat).await.content, vec![proposed.clone()]);
+    let request = requested(&mut chat).await;
+    assert_eq!(request.title, "Write todo.js");
+    assert_eq!(request.content, vec![proposed.clone()]);
+    assert!(request.answer("allow"));
+    assert_eq!(chat.read().await["id"], 7);
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+
+    // A result without a diff keeps the proposed change.
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"w",
+        "status":"completed",
+        "content":[{"type":"content","content":{"type":"text","text":"```\nzapisano\n```"}}]}),
+    ))
+    .await;
+    let done = tool(&mut chat).await;
+    assert_eq!(done.status, ToolStatus::Done);
+    assert_eq!(
+        done.content,
+        vec![proposed, ToolContent::Text("zapisano".into())]
+    );
+
+    chat.send(chunk("Aplikacja ")).await;
+    chat.send(chunk("działa.")).await;
+    assert_eq!(text(&mut chat).await, "\n\nAplikacja ");
+    assert_eq!(text(&mut chat).await, "działa.");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let run = chat.stored().await.remove(0);
+    assert_eq!(run.answer, "Tworzę pliki.\n\nAplikacja działa.");
+    let at = "Tworzę pliki.".len();
+    assert_eq!(run.tools.len(), 1);
+    assert_eq!(run.tools[0].call, done);
+    assert_eq!(run.tools[0].place, Place { at, order: 0 });
+    assert_eq!(run.permissions[0].place, Place { at, order: 1 });
+}
+
+/// Codex streams command output in `_meta`, not in the content.
+#[tokio::test]
+async fn streamed_command_output_is_collected() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"npm test",
+        "kind":"execute","status":"in_progress",
+        "content":[{"type":"terminal","terminalId":"c"}]}),
+    ))
+    .await;
+    assert_eq!(tool(&mut chat).await.status, ToolStatus::Running);
+    for data in ["ok 1\n", "ok 2\n"] {
+        chat.send(update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"c",
+            "_meta":{"terminal_output_delta":{"data":data,"terminal_id":"c"}}}),
+        ))
+        .await;
+        tool(&mut chat).await;
+    }
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let run = chat.stored().await.remove(0);
+    assert_eq!(
+        run.tools[0].call.content,
+        vec![ToolContent::Text("ok 1\nok 2\n".into())]
+    );
+}
+
+#[tokio::test]
+async fn two_messages_do_not_run_together() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    for (message, part) in [("1", "Pierwsza."), ("2", "Druga.")] {
+        chat.send(update(
+            json!({"sessionUpdate":"agent_message_chunk","messageId":message,
+            "content":{"type":"text","text":part}}),
+        ))
+        .await;
+    }
+    assert_eq!(text(&mut chat).await, "Pierwsza.");
+    assert_eq!(text(&mut chat).await, "\n\nDruga.");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
 }

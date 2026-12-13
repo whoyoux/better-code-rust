@@ -101,7 +101,9 @@ pub const PROFILES: [Profile; 3] = [
 pub mod auth;
 mod keepalive;
 mod options;
+mod transcript;
 use options::Controls;
+use transcript::Transcript;
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
 
@@ -228,8 +230,9 @@ impl AgentDriver for AcpDriver {
                 next: Arc::new(AtomicU64::new(1)),
             };
             let waiting = permissions.waiting.clone();
-            let said = Said::default();
-            let heard = said.clone();
+            let turns = Turns::new(std::sync::Mutex::new(Transcript::new(&cwd)));
+            let heard = turns.clone();
+            let asked = turns.clone();
             let client = acp::Client
                 .v1()
                 .on_receive_notification(
@@ -251,11 +254,23 @@ impl AgentDriver for AcpDriver {
                             return Ok(());
                         };
                         chunks.0.send_modify(|_| {});
-                        if let SessionUpdate::AgentMessageChunk(chunk) = note.update
-                            && let ContentBlock::Text(text) = chunk.content
-                        {
-                            heard.lock().unwrap().push_str(&text.text);
-                            let _ = chunks.1.send(Event::Text(id, text.text)).await;
+                        let event = {
+                            let mut turn = heard.lock().unwrap();
+                            match note.update {
+                                SessionUpdate::AgentMessageChunk(chunk) => {
+                                    turn.text(chunk).map(|text| Event::Text(id, text))
+                                }
+                                SessionUpdate::ToolCall(call) => {
+                                    turn.start(call).map(|call| Event::Tool(id, call))
+                                }
+                                SessionUpdate::ToolCallUpdate(update) => {
+                                    turn.update(update).map(|call| Event::Tool(id, call))
+                                }
+                                _ => None,
+                            }
+                        };
+                        if let Some(event) = event {
+                            let _ = chunks.1.send(event).await;
                         }
                         Ok(())
                     },
@@ -272,15 +287,14 @@ impl AgentDriver for AcpDriver {
                             ));
                         };
                         let id = permissions.next.fetch_add(1, Ordering::Relaxed);
-                        let title = req
-                            .tool_call
-                            .fields
-                            .title
-                            .clone()
-                            .filter(|title| !title.trim().is_empty())
-                            .unwrap_or_else(|| "Użycie narzędzia".to_owned());
-                        let (request, answer) =
-                            PermissionRequest::new(id, title, permission_options(&req));
+                        let options = permission_options(&req);
+                        let (title, content, row) = asked.lock().unwrap().asked(req.tool_call);
+                        let title = title.unwrap_or_else(|| "Użycie narzędzia".to_owned());
+                        let (request, answer) = PermissionRequest::new(id, title, options);
+                        let request = request.with_content(content);
+                        if let Some(row) = row {
+                            let _ = permissions.events.send(Event::Tool(run, row)).await;
+                        }
                         let waiting = Waiting::enter(&permissions.waiting);
                         let _ = permissions
                             .events
@@ -317,7 +331,7 @@ impl AgentDriver for AcpDriver {
                             active,
                             waiting,
                             opened,
-                            said,
+                            turns,
                         },
                         commands,
                         events,
@@ -453,15 +467,15 @@ struct Opening {
 
 type Opened = Arc<std::sync::Mutex<Option<(SessionId, Controls)>>>;
 
-/// The text the agent has streamed in the turn in flight.
-type Said = Arc<std::sync::Mutex<String>>;
+/// What the agent has reported in the turn in flight.
+type Turns = Arc<std::sync::Mutex<Transcript>>;
 
 /// State shared with the connection's handlers.
 struct Links {
     active: Active,
     waiting: Arc<AtomicUsize>,
     opened: Opened,
-    said: Said,
+    turns: Turns,
 }
 
 /// Loads the saved agent session if the agent supports it. Any failure falls
@@ -498,7 +512,7 @@ async fn conversation(
         active,
         waiting,
         opened,
-        said,
+        turns,
     } = links;
     let init = timeout(
         Duration::from_secs(30),
@@ -571,7 +585,7 @@ async fn conversation(
             }
         };
         let id = prompt.id;
-        said.lock().unwrap().clear();
+        turns.lock().unwrap().next_turn();
         active.send_replace(Some(Turn {
             session: session.clone(),
             run: id,
@@ -622,9 +636,9 @@ async fn conversation(
             // the session. Codex also streams the message, so show it once.
             Err(error) if is_limit(&error) => {
                 let text = {
-                    let said = said.lock().unwrap();
-                    let gap = if said.is_empty() { "" } else { "\n\n" };
-                    (!said.contains(error.message.trim()))
+                    let turn = turns.lock().unwrap();
+                    let gap = if turn.said().is_empty() { "" } else { "\n\n" };
+                    (!turn.said().contains(error.message.trim()))
                         .then(|| format!("{gap}{}", readable(&error)))
                 };
                 if let Some(text) = text {
