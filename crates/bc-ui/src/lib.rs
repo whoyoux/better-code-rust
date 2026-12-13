@@ -1,6 +1,7 @@
 mod assets;
 mod fonts;
 mod identity;
+mod menus;
 mod settings;
 mod theme;
 mod view;
@@ -62,6 +63,9 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
             ]);
+            if cfg!(target_os = "macos") {
+                menus::install(cx);
+            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
