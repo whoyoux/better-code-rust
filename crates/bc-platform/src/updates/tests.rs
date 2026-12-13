@@ -698,23 +698,32 @@ async fn redirects_are_followed_but_plain_http_is_refused_in_production() {
 }
 
 #[test]
-fn cargo_builds_and_builds_without_a_pinned_key_are_disabled() {
-    // `cargo xtask release` runs the tests with the release marker, plain
-    // `cargo test` without it. Neither may update while no key is pinned.
-    let expected = if is_packaged_build() {
-        DisabledReason::NoTrustedKey
-    } else {
-        DisabledReason::DevelopmentBuild
-    };
-    assert_eq!(source_for_this_build("0.2.1").err(), Some(expected));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let updates = start("0.2.1", UpdateMode::Automatic, runtime.handle());
-    assert_eq!(updates.state().phase, UpdatePhase::Disabled(expected));
-    // No production key exists yet, so even a packaged build stays disabled.
-    assert!(PRODUCTION_KEYS.is_empty());
+fn only_packaged_builds_check_the_stable_channel_with_the_pinned_key() {
+    assert!(!PRODUCTION_KEYS.is_empty());
     assert!(current_target().is_some_and(|t| t.installation == ARCHIVE_INSTALLATION));
+    if !is_packaged_build() {
+        // Plain `cargo test`: Cargo builds never download anything.
+        let expected = DisabledReason::DevelopmentBuild;
+        assert_eq!(source_for_this_build("0.2.1").err(), Some(expected));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let updates = start("0.2.1", UpdateMode::Automatic, runtime.handle());
+        assert_eq!(updates.state().phase, UpdatePhase::Disabled(expected));
+        return;
+    }
+    // `cargo xtask release` runs the tests with the release marker. Check the
+    // configuration only: `start` would ask GitHub for real.
+    let config = production_config("0.2.1").unwrap();
+    assert_eq!(config.trusted_keys, PRODUCTION_KEYS);
+    assert_eq!(config.releases_url, RELEASES_URL);
+    assert!(!config.allow_loopback_http);
+    assert_eq!(config.installed, Version::new(0, 2, 1));
+    assert!(config.directory.ends_with("updates"));
+    assert_eq!(
+        production_config("not a version").err(),
+        Some(DisabledReason::DevelopmentBuild)
+    );
 }
 
 /// A Velopack release downloaded and ready, as the installer finds it.

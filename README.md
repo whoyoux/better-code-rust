@@ -177,7 +177,11 @@ kontrolnymi pozostają dostępne przez 14 dni.
 Tag wymaga obecności `bc-app` i dokładnej zgodności z `v<wersja pakietu>`.
 Taką samą kontrolę można wymusić lokalnie opcją `--tag v0.1.0`.
 Po poprawnym zbudowaniu trzech paczek dla tagu zadanie `publish` publikuje
-wersję testową (pre-release) z archiwami i sumami SHA-256 w GitHub Releases.
+wydanie w GitHub Releases z archiwami i sumami SHA-256. Tag `vX.Y.Z` daje
+wydanie stabilne z podpisanym `update-v1.json` (klucz w sekrecie
+`BC_UPDATE_SIGNING_KEY`, bez niego publikacja się przerywa). Tylko takie
+wydania aplikacja proponuje jako aktualizacje. Tag z przyrostkiem, na przykład
+`v0.3.0-rc.1`, daje wersję testową (pre-release) bez manifestu.
 
 **Plan na pierwsze wydanie aplikacji.** Po zainstalowaniu Better Code program
 ma pobierać podpisane aktualizacje w tle i instalować je po bezpiecznym

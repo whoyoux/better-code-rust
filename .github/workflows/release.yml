@@ -109,22 +109,25 @@ jobs:
           path: dist
           pattern: better-code-*
           merge-multiple: true
-      # The signing key exists only as a secret of tag releases. Without it
-      # the release is published as before, without update-v1.json.
+      # vMAJOR.MINOR.PATCH is a stable release: GitHub returns it from
+      # releases/latest, so it must carry a signed update-v1.json. Tags with
+      # a suffix (v1.2.0-rc.1) are pre-releases without a manifest.
       - name: Check for the update signing key
         id: update-key
         env:
           CONFIGURED: ${{ secrets.BC_UPDATE_SIGNING_KEY != '' }}
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "$CONFIGURED" != true ]]; then
-            echo "::warning::BC_UPDATE_SIGNING_KEY is not set: publishing without update-v1.json."
+          if [[ "$TAG" == *-* || "$TAG" == *+* ]]; then
+            echo "::notice::$TAG is a pre-release: publishing without update-v1.json."
             echo "sign=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$TAG" == *-* || "$TAG" == *+* ]]; then
-            echo "::warning::$TAG is not a stable version: publishing without update-v1.json."
-            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$CONFIGURED" != true ]]; then
+            echo "::error::BC_UPDATE_SIGNING_KEY is not set: a stable release needs update-v1.json."
+            exit 1
           else
             echo "sign=true" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.update-key.outputs.sign == 'true'
@@ -146,14 +149,27 @@ jobs:
           TAG: ${{ github.ref_name }}
         # Use the binary built above. Cargo and build scripts never see the key.
         run: ./source/target/debug/xtask update-manifest --tag "$TAG" --dist dist
-      - name: Create pre-release with the three archives
+      - name: Create the release with the three archives
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ steps.update-key.outputs.prerelease }}
         run: |
           ls -l dist
-          cat > notes.md <<'NOTES'
-          Wersja testowa zapisuje dane lokalnie. Aplikacja dla macOS ma podpis
+          if [[ "$PRERELEASE" == true ]]; then
+            echo "Wersja testowa. Aplikacja nie proponuje jej jako aktualizacji." > notes.md
+            echo >> notes.md
+            kind=(--prerelease)
+          else
+            [[ -f dist/update-v1.json && -f dist/update-v1.json.sig ]] || {
+              echo "::error::A stable release needs the signed update-v1.json."
+              exit 1
+            }
+            : > notes.md
+            kind=(--latest)
+          fi
+          cat >> notes.md <<'NOTES'
+          Better Code zapisuje dane lokalnie. Aplikacja dla macOS ma podpis
           Developer ID Application i potwierdzoną notaryzację Apple.
           Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
 
@@ -171,5 +187,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Better Code $TAG" \
             --notes-file notes.md \
-            --prerelease \
+            "${kind[@]}" \
             --verify-tag

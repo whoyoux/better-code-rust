@@ -40,9 +40,17 @@ pub const RELEASES_URL: &str =
 
 /// Ed25519 public keys trusted for `update-v1.json`, from
 /// `cargo xtask update-keygen`. During a key change, ship a version that
-/// trusts both keys first. Empty until the owner creates the production key,
-/// which disables updates.
-pub const PRODUCTION_KEYS: &[[u8; 32]] = &[];
+/// trusts both keys first. An empty list disables updates.
+pub const PRODUCTION_KEYS: &[[u8; 32]] = &[
+    // 04c63a8999b1d19ec568dce409449d29aad9dd2d04f1a45c0b1b3091cc514bf2, created
+    // 13 December 2026 (DSK-03c). The private key is the GitHub secret
+    // BC_UPDATE_SIGNING_KEY; the owner keeps the only other copy.
+    [
+        0x04, 0xc6, 0x3a, 0x89, 0x99, 0xb1, 0xd1, 0x9e, 0xc5, 0x68, 0xdc, 0xe4, 0x09, 0x44, 0x9d,
+        0x29, 0xaa, 0xd9, 0xdd, 0x2d, 0x04, 0xf1, 0xa4, 0x5c, 0x0b, 0x1b, 0x30, 0x91, 0xcc, 0x51,
+        0x4b, 0xf2,
+    ],
+];
 
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const SIGNATURE_LIMIT: usize = 1024;
