@@ -9,6 +9,7 @@ fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
         updated_at: at,
         project: None,
         agent_session: None,
+        context: None,
         picks: Picks::default(),
     }
 }
@@ -538,4 +539,107 @@ fn tool_calls_keep_their_place_and_take_later_content() {
         run.tools[0].call.content,
         vec![diff, ToolContent::Text("ok".into())]
     );
+}
+
+#[test]
+fn usage_migrates_from_v11_and_survives_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    let db = Connection::open(&path)?;
+    for sql in &MIGRATIONS[..11] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "user_version", 11)?;
+    db.execute("INSERT INTO threads (id,profile,title,created_at,updated_at) VALUES (?1,'Codex','test',1,1)",[id_text(1)])?;
+    db.execute("INSERT INTO runs (id,thread_id,seq,prompt,status,started_at) VALUES (?1,?2,1,'test','completed',1)",[id_text(1),id_text(1)])?;
+    drop(db);
+    let store = SqliteStore::open(dir.path())?;
+    assert_eq!(
+        Connection::open(path)?.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))?,
+        12
+    );
+    let thread = ThreadId(1);
+    assert_eq!(block(store.history(thread))?[0].usage, RunUsage::default());
+    assert_eq!(block(store.threads())?[0].context, None);
+    assert!(block(store.quotas())?.is_empty());
+    let cost = Cost {
+        micros: 12345,
+        currency: "USD".into(),
+    };
+    let usage = RunUsage {
+        cost: Some(Cost {
+            micros: 0,
+            ..cost.clone()
+        }),
+        tokens: Some(Tokens {
+            total: 150,
+            input: 100,
+            output: 50,
+            cache_read: Some(20),
+            cache_write: Some(1),
+            thought: None,
+        }),
+    };
+    let context = Some(ContextWindow {
+        used: 53000,
+        size: 200000,
+    });
+    let windows = vec![QuotaWindow {
+        basis_points: 2350,
+        window: Some("PT5H".into()),
+        resets_at: Some("2026-12-15T12:34:56Z".into()),
+    }];
+    block(store.commit(vec![
+        start(1, 2, "new", 2),
+        Change::BindSession {
+            thread,
+            session: "saved".into(),
+        },
+        Change::Usage {
+            run: RunId(2),
+            usage: usage.clone(),
+        },
+        Change::SessionUsage {
+            thread,
+            context,
+            session_cost: Some(cost.clone()),
+        },
+        Change::FinishRun {
+            run: RunId(2),
+            status: RunStatus::Finished(AgentOutcome::Completed),
+            at: 3,
+        },
+        Change::Quota {
+            profile: "Codex".into(),
+            windows: windows.clone(),
+        },
+        Change::Quota {
+            profile: "Claude Code".into(),
+            windows: windows.clone(),
+        },
+        Change::Quota {
+            profile: "Codex".into(),
+            windows: Vec::new(),
+        },
+    ]))?;
+    drop(store);
+    let store = SqliteStore::open(dir.path())?;
+    assert_eq!(block(store.history(thread))?[1].usage, usage);
+    assert_eq!(block(store.threads())?[0].context, context);
+    assert_eq!(
+        block(store.quotas())?,
+        Quotas::from([("Claude Code".into(), windows)])
+    );
+    block(store.commit(vec![Change::BindSession {
+        thread,
+        session: "saved".into(),
+    }]))?;
+    assert_eq!(block(store.session_cost(thread))?, Some(cost));
+    block(store.commit(vec![Change::BindSession {
+        thread,
+        session: "fresh".into(),
+    }]))?;
+    assert_eq!(block(store.session_cost(thread))?, None);
+    assert_eq!(block(store.threads())?[0].context, None);
+    Ok(())
 }

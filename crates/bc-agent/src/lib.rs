@@ -102,6 +102,7 @@ pub mod auth;
 mod keepalive;
 mod options;
 mod transcript;
+mod usage;
 use options::Controls;
 use transcript::Transcript;
 
@@ -218,6 +219,8 @@ impl AgentDriver for AcpDriver {
                     active.subscribe(),
                 )))
             });
+            let quota = usage::Quota::new(events.clone());
+            let pushed = quota.clone();
             let chunks = (active.clone(), events.clone());
             // The open session and how its settings are set, for setting
             // notifications that arrive outside a turn.
@@ -251,12 +254,28 @@ impl AgentDriver for AcpDriver {
                             return Ok(());
                         }
                         let Some(id) = current(&chunks.0, &note.session_id) else {
+                            // Context changes and autonomous activity can arrive between prompts.
+                            // Ignore history replay before session/load has completed.
+                            let opened = settings_watch
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_some_and(|(session, _)| *session == note.session_id);
+                            if opened && let SessionUpdate::UsageUpdate(update) = note.update {
+                                let _ = chunks
+                                    .1
+                                    .send(Event::Usage(None, usage::context(update)))
+                                    .await;
+                            }
                             return Ok(());
                         };
                         chunks.0.send_modify(|_| {});
                         let event = {
                             let mut turn = heard.lock().unwrap();
                             match note.update {
+                                SessionUpdate::UsageUpdate(update) => {
+                                    Some(Event::Usage(Some(id), usage::context(update)))
+                                }
                                 SessionUpdate::AgentMessageChunk(chunk) => {
                                     turn.text(chunk).map(|text| Event::Text(id, text))
                                 }
@@ -272,6 +291,13 @@ impl AgentDriver for AcpDriver {
                         if let Some(event) = event {
                             let _ = chunks.1.send(event).await;
                         }
+                        Ok(())
+                    },
+                    acp::on_receive_notification!(),
+                )
+                .on_receive_notification(
+                    async move |note: acp::v1::schema::QuotaStatusUpdateNotification, _cx| {
+                        pushed.pushed(note.pools).await;
                         Ok(())
                     },
                     acp::on_receive_notification!(),
@@ -332,6 +358,7 @@ impl AgentDriver for AcpDriver {
                             waiting,
                             opened,
                             turns,
+                            quota,
                         },
                         commands,
                         events,
@@ -476,6 +503,7 @@ struct Links {
     waiting: Arc<AtomicUsize>,
     opened: Opened,
     turns: Turns,
+    quota: usage::Quota,
 }
 
 /// Loads the saved agent session if the agent supports it. Any failure falls
@@ -513,6 +541,7 @@ async fn conversation(
         waiting,
         opened,
         turns,
+        quota,
     } = links;
     let init = timeout(
         Duration::from_secs(30),
@@ -526,6 +555,7 @@ async fn conversation(
         init.protocol_version == ProtocolVersion::V1,
         "Nieobsługiwana wersja ACP."
     );
+    let quota = init.agent_capabilities.quota.is_some().then_some(quota);
     let loaded = match plan.resume {
         Some(saved) if init.agent_capabilities.load_session => load(&cx, &cwd, saved).await,
         _ => None,
@@ -567,6 +597,9 @@ async fn conversation(
             options: options.clone(),
         }))
         .await?;
+    if let Some(quota) = &quota {
+        quota.refresh(&cx);
+    }
     while let Some(command) = commands.recv().await {
         let prompt = match command {
             Command::Prompt(prompt) => prompt,
@@ -630,11 +663,16 @@ async fn conversation(
         };
         active.send_replace(None);
         let outcome = match result {
-            Ok(response) => match response.stop_reason {
-                StopReason::EndTurn => AgentOutcome::Completed,
-                StopReason::Cancelled => AgentOutcome::Cancelled,
-                _ => AgentOutcome::Failed,
-            },
+            Ok(response) => {
+                if let Some(update) = response.usage.and_then(usage::tokens) {
+                    events.send(Event::Usage(Some(id), update)).await?;
+                }
+                match response.stop_reason {
+                    StopReason::EndTurn => AgentOutcome::Completed,
+                    StopReason::Cancelled => AgentOutcome::Cancelled,
+                    _ => AgentOutcome::Failed,
+                }
+            }
             // The account ran out, not the connection: end the turn and keep
             // the session. Codex also streams the message, so show it once.
             Err(error) if is_limit(&error) => {
@@ -652,6 +690,9 @@ async fn conversation(
             Err(error) => return Err(explain(error)),
         };
         events.send(Event::Finished(id, outcome)).await?;
+        if let Some(quota) = &quota {
+            quota.refresh(&cx);
+        }
     }
     Ok(())
 }

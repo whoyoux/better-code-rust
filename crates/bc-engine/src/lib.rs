@@ -6,6 +6,7 @@ pub mod secrets;
 pub mod store;
 mod tools;
 pub mod updates;
+pub mod usage;
 
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
@@ -320,6 +321,9 @@ pub enum Event {
     Ready(Ready),
     Started(RunId),
     Text(RunId, String),
+    /// Between turns only the session's context and spend can change.
+    Usage(Option<RunId>, usage::UsageUpdate),
+    Quota(usage::QuotaSource, Vec<usage::QuotaWindow>),
     /// A tool call started or changed.
     Tool(RunId, ToolCall),
     PermissionRequested(RunId, PermissionRequest),
@@ -451,6 +455,11 @@ impl EngineHandle {
     pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {
         let changes = names.into_iter().map(Change::ChoiceName).collect();
         self.on_runtime(self.store.commit(changes))
+    }
+
+    /// Last reported quota windows by provider.
+    pub fn quotas(&self) -> BoxFuture<'static, Result<usage::Quotas>> {
+        self.on_runtime(self.store.quotas())
     }
 
     /// The model catalogs saved from earlier sessions.
@@ -748,6 +757,7 @@ impl Session {
         match event {
             Event::Ready(_) => self.ready = true,
             Event::Started(id)
+            | Event::Usage(Some(id), _)
             | Event::Text(id, _)
             | Event::Tool(id, _)
             | Event::PermissionRequested(id, _)
@@ -766,7 +776,7 @@ impl Session {
             }
             // A session/update may precede the reply and cover unrelated settings.
             // Only our command's response can release the pending switch.
-            Event::Changed(..) => {}
+            Event::Changed(..) | Event::Quota(..) | Event::Usage(None, _) => {}
             Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;

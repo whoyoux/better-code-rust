@@ -10,6 +10,7 @@ mod theme;
 pub use theme::{Reloaded, ThemeFiles};
 mod updates;
 pub use updates::{AppUpdates, SaveMode};
+mod usage;
 mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
@@ -57,6 +58,7 @@ pub struct Startup {
     /// Display names of choices seen in earlier sessions.
     pub choice_names: Vec<ChoiceName>,
     pub color_mode: ColorMode,
+    /// The update coordinator and the mode setting (DSK-03).
     pub updates: AppUpdates,
 }
 
@@ -120,6 +122,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
 }
 
 struct Turn {
+    usage: bc_engine::usage::RunUsage,
     question: String,
     /// The answer, split where a tool call or a question came in between.
     parts: Vec<Part>,
@@ -223,6 +226,7 @@ fn outcome_notice(status: RunStatus, empty: bool) -> Option<String> {
 impl Turn {
     fn new(question: String, cx: &mut App) -> Self {
         Self {
+            usage: Default::default(),
             question,
             parts: vec![Part::new(0, "", cx)],
             plain: String::new(),
@@ -272,6 +276,7 @@ impl Turn {
             .map(|(&start, end)| Part::new(start, &answer[start..end], cx))
             .collect();
         Self {
+            usage: run.usage,
             question: run.prompt,
             parts,
             notice: outcome_notice(run.status, answer.is_empty()),
@@ -353,6 +358,7 @@ enum History {
 }
 
 struct Chat {
+    context: Option<bc_engine::usage::ContextWindow>,
     key: usize,
     thread: ThreadId,
     /// Project folder the agent works in; `None` for the thread's own directory.
@@ -388,6 +394,7 @@ impl Chat {
     fn new(key: usize, profile: Profile, cx: &mut App) -> Self {
         Self {
             key,
+            context: None,
             thread: EngineHandle::new_thread_id(),
             project: None,
             agent_session: None,
@@ -412,6 +419,7 @@ impl Chat {
 
     fn saved(key: usize, info: ThreadInfo, profile: Profile, cx: &mut App) -> Self {
         Self {
+            context: info.context,
             thread: info.id,
             project: info.project,
             agent_session: info.agent_session,
@@ -577,6 +585,10 @@ impl Chat {
             return;
         }
         match &event {
+            Event::Usage(None, update) => {
+                self.context = update.context.or(self.context);
+                return;
+            }
             Event::Changed(setting, id) => {
                 if let Some(choices) = self.options.get_mut(*setting) {
                     choices.current = id.clone();
@@ -625,6 +637,7 @@ impl Chat {
                     ));
                 }
                 take_options(&mut self.picks, &mut self.options, info.options.clone());
+                self.context = self.context.filter(|_| info.resumed);
                 self.agent_session = Some(info.session.clone());
                 if let Some(model) = queued {
                     match session.set(Setting::Model, model.id.clone()) {
@@ -648,6 +661,8 @@ impl Chat {
             return;
         };
         match event {
+            Event::Usage(_, update) => usage::apply(turn, &mut self.context, update),
+            Event::Quota(..) => return,
             Event::Text(_, text) => turn.push_text(&text, cx),
             Event::Tool(_, call) => turn.use_tool(call),
             Event::PermissionRequested(_, request) => turn.ask(request),
@@ -687,6 +702,7 @@ impl Chat {
 }
 
 struct Workspace {
+    quotas: bc_engine::usage::Quotas,
     engine: EngineHandle,
     profiles: &'static [Profile],
     warning: Option<String>,
@@ -722,6 +738,7 @@ struct Workspace {
     /// The file panel beside the conversation, for the active chat's folder.
     files_open: bool,
     files: Option<Entity<files::FilePanel>>,
+    /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
     _subscriptions: [Subscription; 3],
 }
@@ -761,6 +778,7 @@ impl Workspace {
         }
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Szukaj modelu…"));
         let search_subscription = cx.observe(&model_search, |_, _, cx| cx.notify());
+        Self::load_quotas(&engine, cx);
         let saved = engine.model_catalogs();
         cx.spawn(async move |this, cx| {
             // Without them the menu waits for the agent, as on a first run.
@@ -820,6 +838,7 @@ impl Workspace {
         Self {
             engine,
             profiles,
+            quotas: Default::default(),
             warning: startup.warning,
             active: chats.len() - 1,
             next_key: key + 1,
@@ -1236,6 +1255,7 @@ impl Workspace {
     }
 
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
+        self.receive_quota(key, &event);
         // The agent may have changed files: show them as they are now.
         let touched = match &event {
             Event::Finished(..) => true,

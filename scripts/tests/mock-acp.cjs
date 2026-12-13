@@ -12,18 +12,24 @@ const options = currentValue => ({
     options: [{ value: "fast", name: "Fast" }, { value: "deep", name: "Deep" }],
   }],
 });
-let sessionId, word, pending;
+const quota = () => ({ pools: [{ poolId: "mock", meters: [
+  { meterId: "short", window: "PT5H", usedPercent: 68, resetsAt: "2030-01-02T18:45:00Z" },
+  { meterId: "week", window: "P7D", usedPercent: 34, resetsAt: "2030-01-05T07:30:00Z" },
+] }] });
+let sessionId, word, pending, turns = 0;
 createInterface({ input: process.stdin }).on("line", line => {
   if (!line.trim()) return;
   const { id, method, params } = JSON.parse(line);
   switch (method) {
     case "initialize":
-      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: true, quota: {} } });
+    case "quota/status":
+      return reply(id, quota());
     case "session/new":
       sessionId = randomUUID();
       return reply(id, { sessionId, ...options("fast") });
     case "session/load":
-      ({ sessionId, word } = JSON.parse(readFileSync(memory, "utf8")));
+      ({ sessionId, word, turns } = JSON.parse(readFileSync(memory, "utf8")));
       if (params.sessionId !== sessionId) throw Error("Session mismatch");
       return reply(id, options("fast"));
     case "session/set_config_option":
@@ -35,16 +41,25 @@ createInterface({ input: process.stdin }).on("line", line => {
         pending = id;
         return;
       }
+      turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);
       if (match) {
         word = match[1];
-        writeFileSync(memory, JSON.stringify({ sessionId, word }));
+        writeFileSync(memory, JSON.stringify({ sessionId, word, turns }));
       }
       const text = !match && word ? word : "OK";
       send({ method: "session/update", params: { sessionId, update: {
         sessionUpdate: "agent_message_chunk", content: { type: "text", text },
       } } });
-      return reply(id, { stopReason: "end_turn" });
+      const usage = { sessionUpdate: "usage_update", size: 200000, used: 52000 + 500 * turns };
+      send({ method: "session/update", params: { sessionId, update: usage } });
+      send({ method: "session/update", params: { sessionId, update: {
+        ...usage, cost: { amount: 0.125 * turns, currency: "USD" },
+      } } });
+      send({ method: "quota/status_update", params: quota() });
+      return reply(id, { stopReason: "end_turn", usage: {
+        inputTokens: 1150, outputTokens: 350, totalTokens: 1500, cachedReadTokens: 400,
+      } });
     }
     case "session/cancel":
       if (pending === undefined) throw Error("No pending prompt");

@@ -6,6 +6,7 @@ use bc_engine::{
     StateStore, StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent,
     ToolKind, ToolStatus,
     store::{now, parse_status, status_name},
+    usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
 use futures::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -17,7 +18,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 11;
+const SCHEMA: i32 = 12;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -133,6 +134,29 @@ CREATE TABLE model_catalog (
     name TEXT NOT NULL,
     description TEXT,
     group_name TEXT,
+    PRIMARY KEY (profile, position)
+) STRICT;
+"#,
+    r#"
+ALTER TABLE threads ADD COLUMN context_used INTEGER;
+ALTER TABLE threads ADD COLUMN context_size INTEGER;
+ALTER TABLE threads ADD COLUMN session_micros INTEGER;
+ALTER TABLE threads ADD COLUMN session_currency TEXT;
+ALTER TABLE runs ADD COLUMN cost_micros INTEGER;
+ALTER TABLE runs ADD COLUMN currency TEXT;
+ALTER TABLE runs ADD COLUMN total_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN input_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN output_tokens INTEGER;
+ALTER TABLE runs ADD COLUMN cache_read INTEGER;
+ALTER TABLE runs ADD COLUMN cache_write INTEGER;
+ALTER TABLE runs ADD COLUMN thought_tokens INTEGER;
+
+CREATE TABLE quota_windows (
+    profile TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    basis_points INTEGER NOT NULL,
+    window TEXT,
+    resets_at TEXT,
     PRIMARY KEY (profile, position)
 ) STRICT;
 "#,
@@ -297,6 +321,60 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![run, id, prompt, thread.updated_at],
             )?;
         }
+        Change::Usage { run, usage } => {
+            let id = id_text(run.0);
+            let tokens = usage.tokens;
+            let (amount, unit) = usage.cost.map(|c| (c.micros, c.currency)).unzip();
+            let changed = tx.execute(
+                "UPDATE runs SET cost_micros=?2, currency=?3, total_tokens=?4, input_tokens=?5,
+                 output_tokens=?6, cache_read=?7, cache_write=?8, thought_tokens=?9 WHERE id=?1",
+                params![
+                    id,
+                    amount,
+                    unit,
+                    tokens.map(|t| t.total),
+                    tokens.map(|t| t.input),
+                    tokens.map(|t| t.output),
+                    tokens.and_then(|t| t.cache_read),
+                    tokens.and_then(|t| t.cache_write),
+                    tokens.and_then(|t| t.thought)
+                ],
+            )?;
+            ensure!(changed == 1, "Nieznana tura.");
+        }
+        Change::SessionUsage {
+            thread,
+            context,
+            session_cost,
+        } => {
+            let (amount, unit) = session_cost.map(|c| (c.micros, c.currency)).unzip();
+            tx.execute(
+                "UPDATE threads SET context_used=COALESCE(?2, context_used),
+                 context_size=COALESCE(?3, context_size), session_micros=?4, session_currency=?5
+                 WHERE id=?1",
+                params![
+                    id_text(thread.0),
+                    context.map(|c| c.used),
+                    context.map(|c| c.size),
+                    amount,
+                    unit
+                ],
+            )?;
+        }
+        Change::Quota { profile, windows } => {
+            tx.execute("DELETE FROM quota_windows WHERE profile=?1", [&profile])?;
+            let mut insert =
+                tx.prepare_cached("INSERT INTO quota_windows VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for (position, window) in windows.into_iter().enumerate() {
+                insert.execute(params![
+                    profile,
+                    position as i64,
+                    window.basis_points,
+                    window.window,
+                    window.resets_at
+                ])?;
+            }
+        }
         Change::AppendText { run, text } => {
             let changed = tx.execute(
                 "UPDATE runs SET answer = answer || ?2 WHERE id = ?1",
@@ -335,7 +413,8 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         }
         Change::BindSession { thread, session } => {
             tx.execute(
-                "UPDATE threads SET agent_session = ?2 WHERE id = ?1",
+                "UPDATE threads SET agent_session = ?2, context_used=NULL, context_size=NULL,
+                 session_micros=NULL, session_currency=NULL WHERE id = ?1 AND agent_session IS NOT ?2",
                 params![id_text(thread.0), session],
             )?;
         }
@@ -536,7 +615,8 @@ impl StateStore for SqliteStore {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>> {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
-                "SELECT id, profile, title, updated_at, project, agent_session, mode, model, effort FROM threads
+                "SELECT id, profile, title, updated_at, project, agent_session, mode, model, effort,
+                 context_used, context_size FROM threads
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -547,6 +627,10 @@ impl StateStore for SqliteStore {
                     updated_at: row.get(3)?,
                     project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                     agent_session: row.get(5)?,
+                    context: row
+                        .get::<_, Option<i64>>(9)?
+                        .zip(row.get(10)?)
+                        .map(|(used, size)| ContextWindow { used, size }),
                     picks: Picks {
                         mode: row.get(6)?,
                         model: row.get(7)?,
@@ -555,6 +639,32 @@ impl StateStore for SqliteStore {
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn quotas(&self) -> BoxFuture<'static, Result<Quotas>> {
+        self.call(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT profile, basis_points, window, resets_at FROM quota_windows ORDER BY profile, position")?;
+            let mut result = Quotas::new();
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                result.entry(row.get(0)?).or_default().push(QuotaWindow {
+                    basis_points: row.get(1)?,
+                    window: row.get(2)?,
+                    resets_at: row.get(3)?,
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    fn session_cost(&self, thread: ThreadId) -> BoxFuture<'static, Result<Option<Cost>>> {
+        self.call(move |connection| {
+            Ok(connection.query_row(
+                "SELECT session_micros, session_currency FROM threads WHERE id=?1 AND session_micros IS NOT NULL",
+                [id_text(thread.0)], |row| Ok(Cost {micros: row.get(0)?, currency: row.get(1)?})
+            ).optional()?)
         })
     }
 
@@ -637,7 +747,8 @@ impl StateStore for SqliteStore {
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
         self.call(move |connection| {
             let mut runs = connection.prepare_cached(
-                "SELECT id, prompt, answer, status FROM runs WHERE thread_id = ?1 ORDER BY seq",
+                "SELECT id, prompt, answer, status, cost_micros, currency, total_tokens, input_tokens,
+                 output_tokens, cache_read, cache_write, thought_tokens FROM runs WHERE thread_id = ?1 ORDER BY seq",
             )?;
             let mut permissions = connection.prepare_cached(
                 "SELECT id, title, choice, allowed, position, ord FROM permissions
@@ -650,11 +761,26 @@ impl StateStore for SqliteStore {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        RunUsage {
+                            cost: row.get::<_, Option<i64>>(4)?.zip(row.get(5)?)
+                                .map(|(micros, currency)| Cost { micros, currency }),
+                            tokens: match row.get(6)? {
+                                None => None,
+                                Some(total) => Some(Tokens {
+                                    total,
+                                    input: row.get(7)?,
+                                    output: row.get(8)?,
+                                    cache_read: row.get(9)?,
+                                    cache_write: row.get(10)?,
+                                    thought: row.get(11)?,
+                                }),
+                            },
+                        },
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut history = Vec::with_capacity(rows.len());
-            for (id, prompt, answer, status) in rows {
+            for (id, prompt, answer, status, usage) in rows {
                 let asked = permissions
                     .query_map([&id], |row| {
                         let choice: Option<String> = row.get(2)?;
@@ -674,6 +800,7 @@ impl StateStore for SqliteStore {
                     status: parse_status(&status)
                         .with_context(|| format!("Nieznany stan tury: {status}"))?,
                     permissions: asked,
+                    usage,
                     tools: tools(connection, &id)?,
                 });
             }

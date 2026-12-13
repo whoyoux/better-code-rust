@@ -495,7 +495,8 @@ impl Workspace {
                                 .flex_wrap()
                                 .gap_1()
                                 .children(settings)
-                                .child(folder),
+                                .child(folder)
+                                .children(self.composer_usage(chat, &p)),
                         )
                         .child(send),
                 ),
@@ -958,7 +959,7 @@ impl Workspace {
                         .when_some(turn.notice.clone(), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })
-                        .when(finished && !plain.is_empty(), |s| {
+                        .when(finished && (!plain.is_empty() || usage::reported(turn)), |s| {
                             s.child(
                                 h_flex()
                                     .gap_1()
@@ -970,7 +971,8 @@ impl Workspace {
                                             .mr_0p5()
                                             .child(agent_label(chat.profile.name).to_owned()),
                                     )
-                                    .child(
+                                    .children(usage::reply(turn, ix))
+                                    .when(!plain.is_empty(), |s| s.child(
                                         Button::new(("copy", ix))
                                             .ghost()
                                             .xsmall()
@@ -981,7 +983,7 @@ impl Workspace {
                                                     plain.clone(),
                                                 ))
                                             }),
-                                    ),
+                                    )),
                             )
                         }),
                 )

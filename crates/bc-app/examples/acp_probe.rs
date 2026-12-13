@@ -1,3 +1,5 @@
+//! `--usage`: capabilities and measurement types only. No account keys.
+//! Sends two prompts only if the installed entry matches the bundled offline fixture.
 //! Explicit live test. No prompt or paid inference by default.
 //! `--live`: prompt, then stop a second prompt. `--cancel`: stop the first prompt.
 //! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
@@ -30,15 +32,29 @@ fn main() -> Result<()> {
         } else {
             std::sync::Arc::new(bc_engine::MemoryStore::default())
         };
-    let engine = bc_app::engine(&runtime, store);
     let mut args = std::env::args().skip(1);
     let filter = args.next().unwrap_or_else(|| "all".to_owned());
     let mode = args.next();
+    let engine = if mode.as_deref() == Some("--usage") {
+        ensure!(
+            std::env::var_os("BETTER_CODE_DATA_DIR").is_some()
+                && std::env::var_os("BETTER_CODE_AGENTS_DIR").is_some(),
+            "--usage needs isolated BETTER_CODE_DATA_DIR and BETTER_CODE_AGENTS_DIR"
+        );
+        EngineHandle::new(
+            runtime.handle().clone(),
+            std::sync::Arc::new(bc_agent::AcpDriver(std::sync::Arc::new(PlainLauncher))),
+            store,
+        )
+    } else {
+        bc_app::engine(&runtime, store)
+    };
     ensure!(
         matches!(
             mode.as_deref(),
             None | Some(
                 "--live"
+                    | "--usage"
                     | "--cancel"
                     | "--permission"
                     | "--resume"
@@ -49,7 +65,7 @@ fn main() -> Result<()> {
                     | "--install"
             )
         ),
-        "Expected --live, --cancel, --permission, --resume, --settings, --providers(-deep) or --install"
+        "Expected --usage, --live, --cancel, --permission, --resume, --settings, --providers(-deep) or --install"
     );
     ensure!(
         mode.as_deref() != Some("--install")
@@ -73,7 +89,9 @@ fn main() -> Result<()> {
                 async {
                     let folder = tempfile::tempdir()?;
                     let workdir = Workdir::Project(folder.path().canonicalize()?);
-                    if mode.as_deref() == Some("--install") {
+                    if mode.as_deref() == Some("--usage") {
+                        usage(&engine, profile, workdir).await
+                    } else if mode.as_deref() == Some("--install") {
                         install(&engine, profile).await
                     } else if let Some(deep) = mode.as_deref().and_then(|m| match m {
                         "--providers" => Some(false),
@@ -239,6 +257,9 @@ async fn resume(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Re
 async fn next(session: &mut Session, events: &mut mpsc::Receiver<Event>) -> Result<Event> {
     while let Some(event) = events.recv().await {
         if session.apply(&event) {
+            if matches!(event, Event::Quota(..) | Event::Usage(..)) {
+                continue;
+            }
             if let Event::Disconnected(reason) = &event {
                 bail!("{reason}");
             }
@@ -440,4 +461,91 @@ async fn check(
         }
     }
     bail!("Lost event stream")
+}
+
+// The usage probe must never request the user's stored key.
+struct PlainLauncher;
+impl bc_engine::Launcher for PlainLauncher {
+    fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<bc_engine::Process> {
+        bc_platform::LocalLauncher.launch(profile, workdir)
+    }
+}
+
+async fn usage(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Result<()> {
+    let Some(adapter) = bc_platform::providers::find_adapter(profile)? else {
+        bail!("adapter missing");
+    };
+    let fixture = std::fs::read(adapter.script(profile.entry))?
+        == include_bytes!("../../../scripts/tests/mock-acp.cjs");
+    let Workdir::Project(path) = &workdir else {
+        unreachable!()
+    };
+    let info = bc_agent::auth::inspect(&PlainLauncher, profile, &Default::default(), path, false)
+        .await
+        .map_err(|_| anyhow::anyhow!("initialize failed"))?;
+    println!("  quota capability: {}", info.quota);
+    let (mut session, mut events) = engine.connect(
+        EngineHandle::new_thread_id(),
+        profile,
+        SessionPlan {
+            workdir,
+            resume: None,
+            picks: Picks::default(),
+        },
+    );
+    let mut turns = 0;
+    let mut opened = false;
+    loop {
+        let duration = Duration::from_secs(if opened { 10 } else { 85 });
+        let Ok(Some(event)) = tokio::time::timeout(duration, events.recv()).await else {
+            ensure!(opened && !fixture, "usage probe timed out");
+            println!("  no further usage events");
+            break;
+        };
+        if !session.apply(&event) {
+            continue;
+        }
+        match event {
+            Event::Ready(_) => {
+                opened = true;
+                println!("  session/new OK");
+                if fixture {
+                    session.send("Sprawdź działanie atrapy.".into())?;
+                } else if !info.quota {
+                    break;
+                }
+            }
+            Event::Quota(source, windows) => {
+                println!("  quota {source:?}, measurements: {}", !windows.is_empty());
+                if !fixture && opened || turns == 2 {
+                    break;
+                }
+            }
+            Event::Usage(_, update) => {
+                if update.context.is_some() {
+                    println!("  usage_update, cost: {}", update.session_cost.is_some());
+                }
+                if let Some(t) = update.run.tokens {
+                    println!(
+                        "  session/prompt usage, cache read: {}, write: {}",
+                        t.cache_read.is_some(),
+                        t.cache_write.is_some()
+                    );
+                }
+            }
+            Event::Finished(_, AgentOutcome::Completed) => {
+                turns += 1;
+                if turns == 1 {
+                    session.send("Powtórz próbę.".into())?;
+                }
+            }
+            Event::Disconnected(_) => {
+                ensure!(!fixture, "fixture disconnected");
+                println!("  session unavailable");
+                break;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }

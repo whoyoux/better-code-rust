@@ -4,6 +4,7 @@
 use crate::{
     Command, Event, PermissionRequest, Picks, Prompt, Setting, ToolCall,
     store::{Change, StateStore, ThreadInfo, now},
+    usage::Meter,
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use std::{
@@ -74,13 +75,32 @@ impl Pump {
             .map_err(|e| format!("Nie udało się zapisać rozmowy: {e:#}. Agent zatrzymany."))
     }
 
-    fn finish(run: RunId, text: &mut String, tools: &mut Tools, status: RunStatus) -> Vec<Change> {
+    fn finish(
+        &self,
+        run: RunId,
+        text: &mut String,
+        tools: &mut Tools,
+        status: RunStatus,
+        meter: &mut Meter,
+    ) -> Vec<Change> {
         let mut changes = tools.flush(run);
         tools.known.clear();
         if !text.is_empty() {
             changes.push(Change::AppendText {
                 run,
                 text: std::mem::take(text),
+            });
+        }
+        // A prompt cancelled while connecting never reached the agent.
+        if meter.started {
+            changes.push(Change::Usage {
+                run,
+                usage: std::mem::take(&mut meter.run),
+            });
+            changes.push(Change::SessionUsage {
+                thread: self.thread,
+                context: meter.context,
+                session_cost: meter.finish(),
             });
         }
         changes.push(Change::FinishRun {
@@ -97,6 +117,7 @@ impl Pump {
         mut from_driver: mpsc::Receiver<Event>,
     ) -> Result<(), String> {
         let mut ready = false;
+        let mut meter = Meter::default();
         // A stored prompt waiting for the agent to finish connecting.
         let mut held: Option<Prompt> = None;
         let mut active: Option<RunId> = None;
@@ -141,6 +162,7 @@ impl Pump {
                             updated_at: now(),
                             project: self.project.clone(),
                             agent_session: None,
+                            context: None,
                             picks: Picks::default(),
                         },
                         run: prompt.id,
@@ -161,7 +183,7 @@ impl Pump {
                     let Some(prompt) = held.take() else { continue };
                     let outcome = AgentOutcome::Cancelled;
                     let status = RunStatus::Finished(outcome);
-                    self.commit(Self::finish(prompt.id, &mut text, &mut tools, status))
+                    self.commit(self.finish(prompt.id, &mut text, &mut tools, status, &mut meter))
                         .await?;
                     active = None;
                     if self.ui.send(Event::Finished(prompt.id, outcome)).await.is_err() {
@@ -179,11 +201,11 @@ impl Pump {
                     }
                 }
                 event = from_driver.recv() => {
-                    let Some(event) = event else {
+                    let Some(mut event) = event else {
                         return Err("Utracono połączenie z agentem.".into());
                     };
                     let current = |run: &RunId| active == Some(*run);
-                    match &event {
+                    match &mut event {
                         Event::Ready(info) => {
                             let change = Change::BindSession {
                                 thread: self.thread,
@@ -194,12 +216,19 @@ impl Pump {
                             known = info.options.current();
                             changes.extend(self.remember(&known));
                             self.commit(changes).await?;
+                            let baseline = if info.resumed {
+                                self.store.session_cost(self.thread).await.ok().flatten()
+                            } else {
+                                None
+                            };
+                            meter.open(info.resumed, baseline);
                             ready = true;
                             if let Some(prompt) = held.take() {
                                 self.forward(prompt).await?;
                             }
                         }
-                        Event::Started(_) | Event::ChangeFailed(..) => {}
+                        Event::Started(run) if current(run) => meter.started = true,
+                        Event::ChangeFailed(..) => {}
                         Event::Options(options) => {
                             let current = options.current();
                             let changes: Vec<Change> = self
@@ -227,6 +256,26 @@ impl Pump {
                                 }])
                                 .await?;
                             }
+                        }
+                        Event::Quota(_, windows) => {
+                            // Optional telemetry must never end a turn.
+                            let _ = self.store.commit(vec![Change::Quota {
+                                profile: self.profile.to_owned(),
+                                windows: windows.clone(),
+                            }]).await;
+                        }
+                        Event::Usage(None, update) => {
+                            self.commit(vec![meter.idle(self.thread, update)]).await?;
+                        }
+                        Event::Usage(Some(run), update) if current(run) => {
+                            meter.context = update.context.or(meter.context);
+                            if let Some(cost) = &update.session_cost {
+                                meter.update(cost.clone());
+                            }
+                            if let Some(tokens) = update.run.tokens {
+                                meter.run.tokens = Some(tokens);
+                            }
+                            update.run = meter.run.clone();
                         }
                         Event::Text(run, chunk) if current(run) => text.push_str(chunk),
                         Event::Tool(run, call) if current(run) => {
@@ -284,7 +333,7 @@ impl Pump {
                         }
                         Event::Finished(run, outcome) if current(run) => {
                             let status = RunStatus::Finished(*outcome);
-                            self.commit(Self::finish(*run, &mut text, &mut tools, status))
+                            self.commit(self.finish(*run, &mut text, &mut tools, status, &mut meter))
                                 .await?;
                             active = None;
                             asked.clear();
@@ -294,7 +343,7 @@ impl Pump {
                                 // Best effort: on restart an open run is marked the same way.
                                 let status = RunStatus::Interrupted;
                                 let _ = self
-                                    .commit(Self::finish(run, &mut text, &mut tools, status))
+                                    .commit(self.finish(run, &mut text, &mut tools, status, &mut meter))
                                     .await;
                             }
                             let _ = self.ui.send(event).await;

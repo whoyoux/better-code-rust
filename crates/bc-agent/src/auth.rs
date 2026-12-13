@@ -25,6 +25,7 @@ pub struct Inspection {
     pub methods: Vec<AuthMethod>,
     /// The adapter advertised ACP `logout` (`agentCapabilities.auth.logout`).
     pub logout: bool,
+    pub quota: bool,
     pub session: Option<SessionProbe>,
 }
 
@@ -94,6 +95,9 @@ pub async fn inspect(
     Ok(Inspection {
         methods: methods(&init, profile, adapter),
         logout: offers_logout(&init),
+        quota: init
+            .pointer("/agentCapabilities/quota")
+            .is_some_and(Value::is_object),
         session,
     })
 }

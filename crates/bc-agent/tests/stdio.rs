@@ -1091,3 +1091,214 @@ async fn a_silent_agent_is_still_disconnected() {
     };
     assert!(reason.contains("Brak aktywności"), "{reason}");
 }
+
+#[tokio::test]
+async fn context_without_spend_and_per_turn_costs_and_tokens_are_distinct() {
+    let mut chat = TestChat::new();
+    chat.initialize().await;
+    for (spend, expected) in [
+        (Some(0.013), Some(13000)),
+        (Some(0.021), Some(8000)),
+        (Some(0.021), Some(0)),
+        (None, None),
+    ] {
+        let run = chat.session.send("hello".into()).unwrap();
+        let request = chat.read().await;
+        // No quota capability: neither opening nor the previous turn asked for it.
+        assert_eq!(request["method"], "session/prompt");
+        assert!(matches!(chat.event().await, Event::Started(_)));
+        chat.send(update(
+            json!({"sessionUpdate":"usage_update","used":50000,"size":200000}),
+        ))
+        .await;
+        let Event::Usage(_, data) = chat.event().await else {
+            panic!()
+        };
+        assert_eq!(data.context.unwrap().used, 50000);
+        assert!(data.run.cost.is_none());
+        if let Some(amount) = spend {
+            chat.send(update(
+                json!({"sessionUpdate":"usage_update","used":53000,"size":200000,
+                "cost":{"amount":amount,"currency":"USD"}}),
+            ))
+            .await;
+            let Event::Usage(_, data) = chat.event().await else {
+                panic!()
+            };
+            assert_eq!(data.run.cost.unwrap().currency, "USD");
+        }
+        chat.send(
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"stopReason":"end_turn",
+            "usage":{"totalTokens":1320,"inputTokens":1200,"outputTokens":120,
+                "cachedReadTokens":900,"cachedWriteTokens":6,"thoughtTokens":8}}}),
+        )
+        .await;
+        let Event::Usage(_, data) = chat.event().await else {
+            panic!()
+        };
+        assert_eq!(data.run.cost.as_ref().map(|c| c.micros), expected);
+        assert!(matches!(
+            chat.event().await,
+            Event::Finished(_, AgentOutcome::Completed)
+        ));
+        let saved = chat.stored_run(run).await;
+        assert_eq!(saved.usage, data.run);
+        assert_eq!(
+            saved.usage.tokens,
+            Some(bc_engine::usage::Tokens {
+                total: 1320,
+                input: 1200,
+                output: 120,
+                cache_read: Some(900),
+                cache_write: Some(6),
+                thought: Some(8)
+            })
+        );
+        let context = chat.store.threads().await.unwrap()[0].context.unwrap();
+        assert_eq!(context.size, 200000);
+        assert_eq!(context.used, if spend.is_some() { 53000 } else { 50000 });
+    }
+}
+
+async fn quota_chat() -> (TestChat, Value) {
+    let mut chat = TestChat::new();
+    let init = chat.read().await;
+    chat.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{
+        "protocolVersion":1,"agentCapabilities":{"quota":{}}}}))
+        .await;
+    let new = chat.read().await;
+    assert_eq!(new["method"], "session/new");
+    chat.send(json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"chat"}}))
+        .await;
+    ready(&mut chat).await;
+    let request = chat.read().await;
+    assert_eq!(request["method"], "quota/status");
+    (chat, request["id"].clone())
+}
+
+#[tokio::test]
+async fn quota_push_replaces_all_windows_and_discards_labels_and_stale_replies() {
+    use bc_engine::usage::{QuotaSource, QuotaWindow};
+    let (mut chat, id) = quota_chat().await;
+    chat.send(json!({"jsonrpc":"2.0","method":"quota/status_update","params":{
+        "pools":[{"poolId":"private","label":"private","meters":[
+            {"meterId":"private","label":"private","usedPercent":74.5,"window":"PT5H","resetsAt":"2030-01-01T10:00:00.000Z"},
+            {"meterId":"other","used":20,"limit":100,"window":"private","resetsAt":"private"},
+            {"meterId":"unmeasured","window":"P7D"}]}]}})).await;
+    let Event::Quota(QuotaSource::Update, windows) = chat.event().await else {
+        panic!()
+    };
+    assert_eq!(
+        windows,
+        vec![
+            QuotaWindow {
+                basis_points: 7450,
+                window: Some("PT5H".into()),
+                resets_at: Some("2030-01-01T10:00:00.000Z".into())
+            },
+            QuotaWindow {
+                basis_points: 2000,
+                window: None,
+                resets_at: None
+            },
+        ]
+    );
+    assert_eq!(
+        chat.store.quotas().await.unwrap()[PROFILES[0].name],
+        windows
+    );
+    chat.send(json!({"jsonrpc":"2.0","id":id,"result":{"pools":[]}}))
+        .await;
+    chat.session.send("next".into()).unwrap();
+    let prompt = chat.read().await;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    let request = chat.read().await;
+    assert_eq!(request["method"], "quota/status");
+    chat.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"pools":[]}}))
+        .await;
+    assert!(
+        matches!(chat.event().await, Event::Quota(QuotaSource::Status,windows) if windows.is_empty())
+    );
+    assert!(chat.store.quotas().await.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn quota_failure_and_timeout_never_block_a_prompt() {
+    let (mut chat, id) = quota_chat().await;
+    chat.session.send("first".into()).unwrap();
+    let prompt = chat.read().await;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    chat.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"unavailable"}}))
+        .await;
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    let pending = chat.read().await;
+    assert_eq!(pending["method"], "quota/status");
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let cancelled = chat.read().await;
+    assert_eq!(cancelled["method"], "$/cancel_request");
+    assert_eq!(cancelled["params"]["requestId"], pending["id"]);
+    chat.session.send("second".into()).unwrap();
+    let prompt = chat.read().await;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    assert_eq!(chat.read().await["method"], "quota/status");
+}
+
+#[tokio::test]
+async fn idle_usage_sets_the_next_baseline_without_rewriting_the_previous_run() {
+    let mut chat = TestChat::new();
+    let first = start_turn(&mut chat).await;
+    finish_turn(&mut chat, &first, "end_turn", AgentOutcome::Completed).await;
+    let snapshot = |amount| {
+        update(json!({"sessionUpdate":"usage_update","used":100,"size":400,
+        "cost":{"amount":amount,"currency":"USD"}}))
+    };
+    chat.send(snapshot(0.7)).await;
+    assert!(matches!(chat.event().await, Event::Usage(None, _)));
+    assert!(chat.stored().await[0].usage.cost.is_none());
+    assert_eq!(
+        chat.store.threads().await.unwrap()[0].context.unwrap().used,
+        100
+    );
+    chat.session.send("again".into()).unwrap();
+    let prompt = chat.read().await;
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    chat.send(snapshot(0.9)).await;
+    let Event::Usage(Some(_), update) = chat.event().await else {
+        panic!()
+    };
+    assert_eq!(update.run.cost.unwrap().micros, 200000);
+    finish_turn(
+        &mut chat,
+        &prompt["id"],
+        "end_turn",
+        AgentOutcome::Completed,
+    )
+    .await;
+    assert_eq!(
+        chat.stored().await[1].usage.cost.as_ref().unwrap().micros,
+        200000
+    );
+}

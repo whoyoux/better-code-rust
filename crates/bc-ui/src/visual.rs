@@ -1,6 +1,9 @@
 //! Opt-in render test. Only BC_UI_AGENT and BC_UI_CACHED open an ACP session,
 //! without a prompt.
 //!
+//! `BC_UI_HISTORY=1 BC_UI_USAGE=1` checks the stored answer and composer
+//! measurements after an offline `acp_probe --usage` run. Optional `BC_UI_LIGHT=1`.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -240,6 +243,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         if std::env::var_os("BC_UI_HISTORY").is_some() {
             // Open the most recent saved thread (listed right below the fresh chat).
             view.update(cx, |workspace, cx| {
+                if std::env::var_os("BC_UI_USAGE").is_some() {
+                    let light = std::env::var_os("BC_UI_LIGHT").is_some();
+                    workspace.color_mode = if light {ColorMode::Light} else {ColorMode::Dark};
+                    theme::apply(!light, cx);
+                }
                 let Some(saved) = workspace.active.checked_sub(1) else {
                     fail("BC_UI_HISTORY requires a saved thread");
                 };
@@ -300,6 +308,24 @@ fn save_when_loaded(
         if !ready || !files_ready {
             save_when_loaded(view, output, window, cx);
             return;
+        }
+        if std::env::var_os("BC_UI_USAGE").is_some() {
+            if chat.context.is_none()
+                || !chat
+                    .turns
+                    .iter()
+                    .any(|turn| turn.usage.tokens.is_some() && turn.usage.cost.is_some())
+            {
+                fail("expected saved context, tokens and cost");
+            }
+            if !workspace
+                .quotas
+                .get(chat.profile.name)
+                .is_some_and(|windows| !windows.is_empty())
+            {
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
         }
         if let (Some(panel), Ok(file)) = (files, std::env::var("BC_UI_FILE")) {
             // Once: the next round waits for the preview and saves.

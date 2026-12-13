@@ -1,4 +1,5 @@
 //! The persistence port. `bc-store` implements it with SQLite; tests use [`MemoryStore`].
+use crate::usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage};
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use futures::future::BoxFuture;
@@ -80,6 +81,7 @@ pub struct ThreadInfo {
     pub project: Option<std::path::PathBuf>,
     /// Last agent session id, set by [`Change::BindSession`].
     pub agent_session: Option<String>,
+    pub context: Option<ContextWindow>,
     /// Mode, model and effort last in effect, set by [`Change::Remember`].
     pub picks: crate::Picks,
 }
@@ -105,6 +107,7 @@ pub struct StoredRun {
     pub id: RunId,
     pub prompt: String,
     pub answer: String,
+    pub usage: RunUsage,
     pub status: RunStatus,
     pub permissions: Vec<StoredPermission>,
     /// In the order they first appeared.
@@ -120,6 +123,19 @@ pub enum Change {
         thread: ThreadInfo,
         run: RunId,
         prompt: String,
+    },
+    Usage {
+        run: RunId,
+        usage: RunUsage,
+    },
+    SessionUsage {
+        thread: ThreadId,
+        context: Option<ContextWindow>,
+        session_cost: Option<Cost>,
+    },
+    Quota {
+        profile: String,
+        windows: Vec<QuotaWindow>,
     },
     AppendText {
         run: RunId,
@@ -179,6 +195,8 @@ pub trait StateStore: Send + Sync {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
     /// All runs of a thread, oldest first.
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
+    fn quotas(&self) -> BoxFuture<'static, Result<Quotas>>;
+    fn session_cost(&self, thread: ThreadId) -> BoxFuture<'static, Result<Option<Cost>>>;
     /// Profile names switched off by the user, sorted. Others are enabled.
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>>;
@@ -201,6 +219,8 @@ struct Memory {
     catalogs: std::collections::BTreeMap<String, Vec<crate::Choice>>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
+    quotas: Quotas,
+    costs: std::collections::HashMap<ThreadId, Cost>,
     disabled: Vec<String>,
     fail: bool,
 }
@@ -262,11 +282,37 @@ impl StateStore for MemoryStore {
                                 id: run,
                                 prompt,
                                 answer: String::new(),
+                                usage: RunUsage::default(),
                                 status: RunStatus::Running,
                                 permissions: Vec::new(),
                                 tools: Vec::new(),
                             },
                         ));
+                    }
+                    Change::Usage { run, usage } => {
+                        Self::run_mut(&mut memory, run)?.usage = usage;
+                    }
+                    Change::SessionUsage {
+                        thread,
+                        context,
+                        session_cost,
+                    } => {
+                        if let Some((info, _)) =
+                            memory.threads.iter_mut().find(|(t, _)| t.id == thread)
+                        {
+                            info.context = context.or(info.context);
+                            memory.costs.remove(&thread);
+                            if let Some(cost) = session_cost {
+                                memory.costs.insert(thread, cost);
+                            }
+                        }
+                    }
+                    Change::Quota { profile, windows } => {
+                        if windows.is_empty() {
+                            memory.quotas.remove(&profile);
+                        } else {
+                            memory.quotas.insert(profile, windows);
+                        }
                     }
                     Change::AppendText { run, text } => {
                         Self::run_mut(&mut memory, run)?.answer.push_str(&text)
@@ -302,6 +348,10 @@ impl StateStore for MemoryStore {
                         if let Some((known, _)) =
                             memory.threads.iter_mut().find(|(t, _)| t.id == thread)
                         {
+                            if known.agent_session.as_ref() != Some(&session) {
+                                known.context = None;
+                                memory.costs.remove(&thread);
+                            }
                             known.agent_session = Some(session);
                         }
                     }
@@ -366,6 +416,16 @@ impl StateStore for MemoryStore {
             threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
             Ok(threads)
         })
+    }
+
+    fn quotas(&self) -> BoxFuture<'static, Result<Quotas>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().quotas.clone()) })
+    }
+
+    fn session_cost(&self, thread: ThreadId) -> BoxFuture<'static, Result<Option<Cost>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().costs.get(&thread).cloned()) })
     }
 
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
