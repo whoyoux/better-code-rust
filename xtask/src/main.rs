@@ -1,6 +1,7 @@
 mod macos;
 mod package;
 mod update;
+mod velopack;
 
 use anyhow::{Context, Result, bail, ensure};
 use macos::Mode;
@@ -15,6 +16,7 @@ use std::{
 
 const HELP: &str = "\
 cargo xtask release [--tag vVERSION] [--macos-sign | --notary-profile NAME | --stage-macos DIR]
+                    [--velopack]   (Windows: also the Velopack package; vpk from VPK or PATH)
 cargo xtask test-release
 cargo xtask install-agents [claude] [codex] [kilo]
 cargo xtask sign-macos DIR --mode developer-id|notarized   (GitHub Actions only)
@@ -131,6 +133,7 @@ struct Options {
     sign: bool,
     profile: Option<String>,
     stage: Option<PathBuf>,
+    velopack: bool,
 }
 
 impl Options {
@@ -150,6 +153,7 @@ impl Options {
                     opts.profile = Some(value()?.clone())
                 }
                 "--stage-macos" if opts.stage.is_none() => opts.stage = Some(value()?.into()),
+                "--velopack" if !opts.velopack => opts.velopack = true,
                 _ => bail!("Unknown or repeated argument {flag}\n{HELP}"),
             }
         }
@@ -160,6 +164,11 @@ impl Options {
         ensure!(
             opts.stage.is_none() || (!opts.sign && opts.profile.is_none()),
             "Staging and signing are separate steps"
+        );
+        // TODO M0d: macOS (.app, after notarization) and Linux (AppImage).
+        ensure!(
+            !opts.velopack || cfg!(windows),
+            "--velopack is tried only on Windows so far"
         );
         Ok(opts)
     }
@@ -222,8 +231,9 @@ fn build(package: &Package, host: &str) -> Result<PathBuf> {
     let flags = ["--workspace", "--locked", "--release", "--target", host];
     // Marks a packaged build: only these may download updates (bc-platform
     // reads it with option_env!). Test and build use the same value so the
-    // release build is not compiled twice.
-    let distribution = ("BETTER_CODE_DISTRIBUTION", "archive");
+    // release build is not compiled twice. The same binary goes into the
+    // archive and the Velopack package; it detects its installation at run time.
+    let distribution = ("BETTER_CODE_DISTRIBUTION", "release");
     check(
         cargo()
             .arg("test")
@@ -279,6 +289,7 @@ fn release(opts: Options) -> Result<()> {
     );
     let package = select(&metadata, opts.tag.as_deref())?;
     let is_app = package.binary.is_some();
+    ensure!(!opts.velopack || is_app, "--velopack requires bc-app");
     let mac_app = cfg!(target_os = "macos") && is_app;
     ensure!(
         mac_app || (!opts.sign && opts.profile.is_none() && opts.stage.is_none()),
@@ -318,7 +329,11 @@ fn release(opts: Options) -> Result<()> {
         };
         macos::package(&folder, &dist, mode, opts.profile.as_deref())
     } else {
-        publish(&package::archive(&folder)?, &dist)
+        publish(&package::archive(&folder)?, &dist)?;
+        if opts.velopack {
+            velopack::pack(root, &folder, &dist, &package.version, host)?;
+        }
+        Ok(())
     }
 }
 

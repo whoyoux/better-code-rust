@@ -51,13 +51,26 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release packaging
         run: cargo xtask test-release
+      # DSK-03d: the Velopack package (Setup.exe, *-full.nupkg and its index)
+      # next to the ZIP. vpk is a .NET tool installed only for this job; it
+      # must match the velopack crate in bc-platform.
+      # TODO M0d: macOS (after notarization) and Linux (AppImage) once the
+      # update has been tried on each system.
+      - name: Install vpk for the Velopack package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dotnet tool install vpk --version 1.2.161 --tool-path "$RUNNER_TEMP/vpk"
+          echo "VPK=$RUNNER_TEMP/vpk/vpk.exe" >> "$GITHUB_ENV"
+          echo "VELOPACK=--velopack" >> "$GITHUB_ENV"
       - name: Build native archive
         if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
-        run: cargo xtask release
+        shell: bash
+        run: cargo xtask release ${VELOPACK:-}
       - name: Build versioned application archive
         if: github.ref_type == 'tag' && runner.os != 'macOS'
         shell: bash
-        run: cargo xtask release --tag "$GITHUB_REF_NAME"
+        run: cargo xtask release --tag "$GITHUB_REF_NAME" ${VELOPACK:-}
       - name: Stage macOS app without signing credentials
         if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
         shell: bash
@@ -148,6 +161,9 @@ jobs:
           zainstaluj wybrane adaptery ACP i zaloguj się narzędziami dostawców.
           Każda paczka zawiera `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
           NOTES
+          if compgen -G "dist/*-Setup.exe" > /dev/null; then
+            echo "Plik \`*-Setup.exe\` instaluje Better Code dla Windows bez uprawnień administratora, z aktualizacjami po zamknięciu aplikacji. Pliki \`*-full.nupkg\` i \`releases.*.json\` służą aktualizacjom." >> notes.md
+          fi
           if [[ -f dist/update-v1.json ]]; then
             echo "Pliki \`update-v1.json\` i \`update-v1.json.sig\` to podpisany manifest aktualizacji." >> notes.md
           fi

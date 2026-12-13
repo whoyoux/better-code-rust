@@ -3,9 +3,11 @@
 //! Only a file whose size and SHA-256 match the signed manifest gets its
 //! final name. A complete file found on disk is verified again before it is
 //! reported as ready, and a partial one is resumed and the whole file hashed.
+//! The installer index is small: fetched again each time and checked before
+//! it is written.
 use super::{Offer, client};
 use bc_engine::{DownloadEvent, UpdateError};
-use bc_update::{MANIFEST_NAME, SIGNATURE_SUFFIX};
+use bc_update::{MANIFEST_NAME, SIGNATURE_SUFFIX, verify_velopack_index};
 use http::{HeaderValue, StatusCode, header};
 use std::{
     fs,
@@ -37,6 +39,20 @@ pub(super) async fn package(
         &offer.signature,
     )
     .map_err(storage)?;
+    if let Some(index) = offer.verified.index() {
+        let url = offer
+            .index_url
+            .as_deref()
+            .ok_or_else(|| UpdateError::Verification("brak indeksu instalatora".into()))?;
+        let response = http.get(url, &[]).await?;
+        if !response.status().is_success() {
+            return Err(client::status_error(&response));
+        }
+        let bytes = client::read_limited(response, super::installer::INDEX_LIMIT).await?;
+        verify_velopack_index(index, &bytes, asset, offer.verified.version())
+            .map_err(|error| UpdateError::Verification(error.to_string()))?;
+        fs::write(folder.join(index.name()), &bytes).map_err(storage)?;
+    }
 
     let target = folder.join(asset.name());
     let partial = folder.join(format!("{}.part", asset.name()));

@@ -62,7 +62,7 @@ fn collect_sources(config: &Path) -> (Vec<Source>, Vec<String>, bool) {
 }
 
 /// `settings.json` as an object, or `None` when the file does not exist.
-fn read_settings(config: &Path) -> Result<Option<Json>> {
+pub(crate) fn read_settings(config: &Path) -> Result<Option<Json>> {
     let path = config.join("settings.json");
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),

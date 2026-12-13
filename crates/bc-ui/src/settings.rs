@@ -35,15 +35,18 @@ const NOT_AFFILIATED: &str = "Better Code nie jest powiązany z Anthropic, OpenA
 pub(crate) enum Page {
     Providers,
     Appearance,
+    /// Application updates (DSK-03), in `crate::updates`.
+    Updates,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 2] = [Page::Providers, Page::Appearance];
+    pub(crate) const ALL: [Page; 3] = [Page::Providers, Page::Appearance, Page::Updates];
 
     fn title(self) -> &'static str {
         match self {
             Page::Providers => "Dostawcy",
             Page::Appearance => "Wygląd",
+            Page::Updates => "Aktualizacje",
         }
     }
 }
@@ -88,10 +91,19 @@ impl Settings {
             });
         }
         let subscription = cx.observe(&key_input, |_, _, cx| cx.notify());
+        // BC_UI_PAGE=updates opens Settings → Updates (with BC_UI_UPDATE).
+        #[cfg(feature = "visual-test")]
+        let page = if std::env::var("BC_UI_PAGE").as_deref() == Ok("updates") {
+            Page::Updates
+        } else {
+            Page::Providers
+        };
+        #[cfg(not(feature = "visual-test"))]
+        let page = Page::Providers;
         Self {
             key_input,
             _key_subscription: subscription,
-            page: Page::Providers,
+            page,
             selected: 0,
             providers: (0..count).map(|_| Provider::default()).collect(),
             log_scroll: ScrollHandle::new(),
@@ -615,6 +627,7 @@ impl Workspace {
                                 .child(match current {
                                     Page::Providers => self.providers_page(&p, cx),
                                     Page::Appearance => self.appearance_page(&p, cx),
+                                    Page::Updates => self.updates_page(&p, cx),
                                 }),
                         ),
                     ),

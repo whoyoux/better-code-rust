@@ -1,8 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod themes;
+mod update_mode;
 
 fn main() -> anyhow::Result<()> {
+    // Velopack's install and uninstall hooks may exit here, before any window.
+    bc_platform::updates::run_installer_hooks();
     let runtime = tokio::runtime::Runtime::new()?;
     let (store, mut warning) = bc_app::open_store();
     let threads = runtime.block_on(store.threads()).unwrap_or_else(|error| {
@@ -37,6 +40,27 @@ fn main() -> anyhow::Result<()> {
     let theme_files = bc_platform::config_dir().ok().map(|dir| {
         std::sync::Arc::new(themes::ConfigThemes(dir)) as std::sync::Arc<dyn bc_ui::ThemeFiles>
     });
+    let config = bc_platform::config_dir().ok();
+    let mode = config
+        .as_deref()
+        .map(update_mode::load)
+        .transpose()
+        .unwrap_or_else(|error| {
+            warning.get_or_insert(format!("Ustawienia aktualizacji: {error:#}"));
+            None
+        })
+        .unwrap_or_default();
+    let version = env!("CARGO_PKG_VERSION");
+    let updates = bc_ui::AppUpdates {
+        // Disabled with a reason in Cargo builds and without a pinned key.
+        updates: bc_platform::updates::start(version, mode, runtime.handle()),
+        version,
+        save_mode: config.map(|dir| {
+            std::sync::Arc::new(move |mode| {
+                update_mode::save(&dir, mode).map_err(|error| format!("{error:#}"))
+            }) as bc_ui::SaveMode
+        }),
+    };
     bc_ui::run(
         bc_app::engine(&runtime, store),
         &bc_agent::PROFILES,
@@ -49,6 +73,7 @@ fn main() -> anyhow::Result<()> {
             disabled_providers,
             choice_names,
             color_mode,
+            updates,
         },
     );
     Ok(())

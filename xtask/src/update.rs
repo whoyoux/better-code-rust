@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bc_update::{
     ARCHIVE_INSTALLATION, MANIFEST_NAME, PRODUCT, Release, SIGNATURE_SUFFIX, Target,
-    verify_manifest,
+    VELOPACK_INSTALLATION, verify_manifest, verify_velopack_index,
 };
 use ring::{
     rand::SystemRandom,
@@ -33,6 +33,19 @@ struct Archive {
     sha256: String,
 }
 
+/// A Velopack full package with its index, from `cargo xtask release --velopack`.
+struct Velopack {
+    triple: String,
+    index: Archive,
+    package: Archive,
+}
+
+impl Archive {
+    fn json(&self) -> serde_json::Value {
+        json!({ "name": self.name, "size": self.size, "sha256": self.sha256 })
+    }
+}
+
 /// Write `update-v1.json` and its detached signature next to the archives.
 pub fn manifest(tag: &str, dist: &Path, key: Option<&str>, out: &mut impl Write) -> Result<()> {
     let version = tag
@@ -47,15 +60,23 @@ pub fn manifest(tag: &str, dist: &Path, key: Option<&str>, out: &mut impl Write)
     let pair = parse_key(key)?;
 
     let archives = archives(dist, &version)?;
-    let platforms: Vec<_> = archives
+    let velopack = velopack(dist, &version)?;
+    let mut platforms: Vec<_> = archives
         .iter()
         .map(|a| {
             json!({
                 "target": { "triple": a.triple, "installation": ARCHIVE_INSTALLATION },
-                "package": { "name": a.name, "size": a.size, "sha256": a.sha256 },
+                "package": a.json(),
             })
         })
         .collect();
+    platforms.extend(velopack.iter().map(|v| {
+        json!({
+            "target": { "triple": v.triple, "installation": VELOPACK_INSTALLATION },
+            "index": v.index.json(),
+            "package": v.package.json(),
+        })
+    }));
     let mut bytes = serde_json::to_vec_pretty(&json!({
         "schema": 1,
         "product": PRODUCT,
@@ -93,6 +114,32 @@ pub fn manifest(tag: &str, dist: &Path, key: Option<&str>, out: &mut impl Write)
             .verify_reader(&archive.name, File::open(dist.join(&archive.name))?)
             .with_context(|| format!("{} changed while signing", archive.name))?;
     }
+    for entry in &velopack {
+        let target = Target {
+            triple: entry.triple.clone(),
+            installation: VELOPACK_INSTALLATION.into(),
+        };
+        let verified = verify_manifest(
+            &bytes,
+            signature.as_ref(),
+            &[public],
+            release,
+            &Version::new(0, 0, 0),
+            &target,
+        )
+        .with_context(|| format!("Manifest does not verify for Velopack {}", entry.triple))?;
+        let index = verified.index().context("Missing Velopack index")?;
+        let index_bytes = fs::read(dist.join(&entry.index.name))?;
+        verify_velopack_index(index, &index_bytes, verified.package(), verified.version())
+            .with_context(|| format!("{} does not match its package", entry.index.name))?;
+        verified
+            .package()
+            .verify_reader(
+                &entry.package.name,
+                File::open(dist.join(&entry.package.name))?,
+            )
+            .with_context(|| format!("{} changed while signing", entry.package.name))?;
+    }
 
     let manifest = dist.join(MANIFEST_NAME);
     let sig = dist.join(format!("{MANIFEST_NAME}{SIGNATURE_SUFFIX}"));
@@ -123,6 +170,68 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("Cannot create {}", path.display()))?;
     file.write_all(bytes)?;
     Ok(())
+}
+
+/// A published file and its `.sha256`, as `crate::publish` writes them.
+fn published(dist: &Path, name: &str, triple: &str) -> Result<Archive> {
+    let path = dist.join(name);
+    ensure!(
+        fs::symlink_metadata(&path)
+            .with_context(|| format!("Missing {name}"))?
+            .is_file(),
+        "{name} is not a file"
+    );
+    let mut digest = Sha256::new();
+    let size = io::copy(&mut File::open(&path)?, &mut digest)?;
+    let sha256 = format!("{:x}", digest.finalize());
+    let checksum = fs::read_to_string(dist.join(format!("{name}.sha256")))
+        .with_context(|| format!("Missing {name}.sha256"))?;
+    ensure!(
+        checksum == format!("{sha256}  {name}\n"),
+        "{name}.sha256 does not match the file"
+    );
+    ensure!(size > 0, "{name} is empty");
+    Ok(Archive {
+        triple: triple.to_owned(),
+        name: name.to_owned(),
+        size,
+        sha256,
+    })
+}
+
+/// Each `releases.TRIPLE.json` with the `*-full.nupkg` it lists.
+fn velopack(dist: &Path, version: &Version) -> Result<Vec<Velopack>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dist).with_context(|| format!("Cannot read {}", dist.display()))? {
+        let Some(name) = entry?.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(triple) = name
+            .strip_prefix("releases.")
+            .and_then(|rest| rest.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        ensure!(
+            !triple.is_empty()
+                && triple
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+            "Unexpected index name {name}"
+        );
+        let index = published(dist, &name, triple)?;
+        let package = crate::velopack::package_name(&version.to_string(), triple);
+        let package = published(dist, &package, triple)?;
+        found.insert(
+            triple.to_owned(),
+            Velopack {
+                triple: triple.to_owned(),
+                index,
+                package,
+            },
+        );
+    }
+    Ok(found.into_values().collect())
 }
 
 /// Each `better-code-VERSION-TRIPLE.{zip,tar.gz}` with its matching `.sha256`.
@@ -441,6 +550,106 @@ mod tests {
         manifest("v2.0.0", dist.path(), Some(&key), &mut Vec::new())?;
         assert!(keygen(&path, &repo, &mut Vec::new()).is_err());
         assert_eq!(fs::read_to_string(&path)?, key);
+        Ok(())
+    }
+
+    #[test]
+    fn velopack_packages_get_signed_entries_with_their_index() -> Result<()> {
+        let dist = dist("1.4.0", &TRIPLES)?;
+        let triple = "x86_64-pc-windows-msvc";
+        let out = tempfile::tempdir()?;
+        crate::velopack::fake_output(out.path(), "1.4.0", triple, |_| {});
+        for file in crate::velopack::collect(out.path(), "1.4.0", triple)? {
+            crate::publish(&file, dist.path())?;
+        }
+        let key = test_key();
+        manifest("v1.4.0", dist.path(), Some(&key), &mut Vec::new())?;
+        let bytes = fs::read(dist.path().join(MANIFEST_NAME))?;
+        let sig = fs::read(dist.path().join("update-v1.json.sig"))?;
+        let release = Release {
+            tag: "v1.4.0",
+            draft: false,
+            prerelease: false,
+        };
+        let target = Target {
+            triple: triple.into(),
+            installation: VELOPACK_INSTALLATION.into(),
+        };
+        let installed = Version::new(1, 3, 9);
+        let update = verify_manifest(
+            &bytes,
+            &sig,
+            &[public_of(&key)],
+            release,
+            &installed,
+            &target,
+        )?;
+        let index = update.index().context("index")?;
+        assert_eq!(index.name(), "releases.x86_64-pc-windows-msvc.json");
+        let index_bytes = fs::read(dist.path().join(index.name()))?;
+        assert_eq!(
+            verify_velopack_index(index, &index_bytes, update.package(), update.version())?,
+            triple
+        );
+        let package = crate::velopack::package_name("1.4.0", triple);
+        update
+            .package()
+            .verify_reader(&package, File::open(dist.path().join(&package))?)?;
+        // The archive for the same triple stays a separate entry.
+        let archive = Target {
+            triple: triple.into(),
+            installation: ARCHIVE_INSTALLATION.into(),
+        };
+        let update = verify_manifest(
+            &bytes,
+            &sig,
+            &[public_of(&key)],
+            release,
+            &installed,
+            &archive,
+        )?;
+        assert!(update.index().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_velopack_index_changed_after_packing_is_not_signed() -> Result<()> {
+        let triple = "x86_64-pc-windows-msvc";
+        for broken in ["index", "checksum", "package"] {
+            let dist = dist("1.4.0", &TRIPLES[..1])?;
+            let out = tempfile::tempdir()?;
+            crate::velopack::fake_output(out.path(), "1.4.0", triple, |_| {});
+            for file in crate::velopack::collect(out.path(), "1.4.0", triple)? {
+                crate::publish(&file, dist.path())?;
+            }
+            let index = dist.path().join(crate::velopack::index_name(triple));
+            match broken {
+                "index" => {
+                    // A consistent .sha256 is not enough: the content must match.
+                    let text = fs::read_to_string(&index)?.replace("1.4.0", "1.4.1");
+                    fs::write(&index, &text)?;
+                    let name = index.file_name().unwrap().to_str().unwrap().to_owned();
+                    fs::remove_file(dist.path().join(format!("{name}.sha256")))?;
+                    let mut digest = Sha256::new();
+                    digest.update(text.as_bytes());
+                    fs::write(
+                        dist.path().join(format!("{name}.sha256")),
+                        format!("{:x}  {name}\n", digest.finalize()),
+                    )?;
+                }
+                "checksum" => fs::write(&index, b"{}")?,
+                _ => fs::remove_file(
+                    dist.path()
+                        .join(crate::velopack::package_name("1.4.0", triple)),
+                )?,
+            }
+            let key = test_key();
+            assert!(
+                manifest("v1.4.0", dist.path(), Some(&key), &mut Vec::new()).is_err(),
+                "{broken}"
+            );
+            assert!(!dist.path().join(MANIFEST_NAME).exists());
+        }
         Ok(())
     }
 

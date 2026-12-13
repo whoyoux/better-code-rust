@@ -199,6 +199,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .children(groups.into_iter().enumerate().map(group)),
             )
+            .children(self.update_pill(cx))
             .child(
                 h_flex()
                     .gap_1()

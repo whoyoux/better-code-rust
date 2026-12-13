@@ -8,6 +8,8 @@ mod menus;
 mod settings;
 mod theme;
 pub use theme::{Reloaded, ThemeFiles};
+mod updates;
+pub use updates::{AppUpdates, SaveMode};
 mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
@@ -55,6 +57,7 @@ pub struct Startup {
     /// Display names of choices seen in earlier sessions.
     pub choice_names: Vec<ChoiceName>,
     pub color_mode: ColorMode,
+    pub updates: AppUpdates,
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
@@ -719,6 +722,7 @@ struct Workspace {
     /// The file panel beside the conversation, for the active chat's folder.
     files_open: bool,
     files: Option<Entity<files::FilePanel>>,
+    updates: updates::UpdatesUi,
     _subscriptions: [Subscription; 3],
 }
 
@@ -837,6 +841,7 @@ impl Workspace {
             input,
             disabled,
             settings: settings::Settings::new(profiles.len(), startup.theme_files, window, cx),
+            updates: updates::UpdatesUi::new(startup.updates, cx),
             settings_open: false,
             files_open: false,
             files: None,

@@ -1,13 +1,17 @@
-//! DSK-03b, stage 1: the GitHub Releases [`UpdateSource`] (§6.14).
+//! DSK-03b/d: the GitHub Releases [`UpdateSource`] and the Velopack
+//! [`UpdateInstaller`](bc_engine::updates::UpdateInstaller) (§6.14).
 //!
 //! Checks `releases/latest` without a token, verifies the signed
 //! `update-v1.json` with [`bc_update`] against keys pinned in this file,
-//! then downloads the package for this target into a private directory
-//! under the data directory. Nothing here installs an update.
+//! then downloads the installer index and the package for this target into a
+//! private directory under the data directory. A Velopack installation
+//! installs exactly those files after exit, checked again from disk.
 use bc_engine::{
     DisabledReason, DownloadEvent, Schedule, UpdateError, UpdateMode, UpdateSource, UpdateSummary,
-    Updates,
+    Updates, updates::UpdateInstaller,
 };
+#[cfg(any(windows, test))]
+use bc_update::VELOPACK_INSTALLATION;
 use bc_update::{
     ARCHIVE_INSTALLATION, MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VerifiedManifest,
     VerifyError, verify_manifest,
@@ -16,10 +20,14 @@ use futures::future::BoxFuture;
 use http::{HeaderValue, header};
 use semver::Version;
 use serde_json::Value;
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 mod client;
 mod download;
+mod installer;
 #[cfg(test)]
 mod tests;
 
@@ -38,10 +46,29 @@ const SIGNATURE_LIMIT: usize = 1024;
 const RELEASE_LIMIT: usize = 4 * 1024 * 1024;
 const NOTES_LIMIT: usize = 20_000;
 
-/// Only archives produced by `cargo xtask release` may update themselves.
+/// Only builds made by `cargo xtask release` may update themselves.
 /// Cargo builds, including `cargo run --release`, never download anything.
 pub fn is_packaged_build() -> bool {
-    !cfg!(debug_assertions) && option_env!("BETTER_CODE_DISTRIBUTION") == Some("archive")
+    !cfg!(debug_assertions) && option_env!("BETTER_CODE_DISTRIBUTION") == Some("release")
+}
+
+/// Run Velopack's install, update and uninstall hooks. Call it first in
+/// `main`, before GPUI: a hook may exit the process. Elsewhere and outside
+/// a Velopack installation it returns at once.
+pub fn run_installer_hooks() {
+    #[cfg(windows)]
+    installer::run_hooks();
+}
+
+/// How this copy was installed: `velopack` from the Velopack setup, else
+/// `archive` (ZIP or tar.gz, also Cargo builds).
+pub fn installation() -> &'static str {
+    // TODO M0d: Velopack on macOS and Linux after a trial on each system.
+    #[cfg(windows)]
+    if installer::is_installed() {
+        return VELOPACK_INSTALLATION;
+    }
+    ARCHIVE_INSTALLATION
 }
 
 /// This build's Rust target triple, as used in archive names.
@@ -79,7 +106,7 @@ pub fn current_target() -> Option<Target> {
     };
     Some(Target {
         triple: triple.into(),
-        installation: ARCHIVE_INSTALLATION.into(),
+        installation: installation().into(),
     })
 }
 
@@ -94,8 +121,23 @@ pub struct UpdateConfig {
     allow_loopback_http: bool,
 }
 
+impl UpdateConfig {
+    fn expected(&self) -> installer::Expected {
+        installer::Expected {
+            trusted_keys: self.trusted_keys.clone(),
+            installed: self.installed.clone(),
+            target: self.target.clone(),
+            directory: self.directory.clone(),
+        }
+    }
+}
+
 /// The production source, or why this build has updates disabled.
 pub fn source_for_this_build(installed: &str) -> Result<GitHubSource, DisabledReason> {
+    production_config(installed).map(GitHubSource::new)
+}
+
+fn production_config(installed: &str) -> Result<UpdateConfig, DisabledReason> {
     if !is_packaged_build() {
         return Err(DisabledReason::DevelopmentBuild);
     }
@@ -107,21 +149,47 @@ pub fn source_for_this_build(installed: &str) -> Result<GitHubSource, DisabledRe
     let directory = crate::data_dir()
         .map_err(|_| DisabledReason::NoDataDirectory)?
         .join("updates");
-    Ok(GitHubSource::new(UpdateConfig {
+    Ok(UpdateConfig {
         installed,
         trusted_keys: PRODUCTION_KEYS.to_vec(),
         target,
         directory,
         releases_url: RELEASES_URL.into(),
         allow_loopback_http: false,
-    }))
+    })
+}
+
+/// The installer for this installation. An archive is updated by hand.
+fn installer_for(config: &UpdateConfig) -> Option<Arc<dyn UpdateInstaller>> {
+    #[cfg(windows)]
+    if config.target.installation == VELOPACK_INSTALLATION {
+        return Some(Arc::new(installer::VelopackInstaller {
+            expected: config.expected(),
+        }));
+    }
+    let _ = config;
+    None
+}
+
+fn start_with(
+    config: UpdateConfig,
+    mode: UpdateMode,
+    schedule: Schedule,
+    runtime: &tokio::runtime::Handle,
+) -> Updates {
+    let installer = installer_for(&config);
+    let updates = Updates::start(GitHubSource::new(config), mode, schedule, runtime);
+    match installer {
+        Some(installer) => updates.with_installer(installer),
+        None => updates,
+    }
 }
 
 /// Start the process-wide coordinator, or a disabled one with its reason.
 /// Never blocks: the first check runs about 15 s later on `runtime`.
 pub fn start(installed: &str, mode: UpdateMode, runtime: &tokio::runtime::Handle) -> Updates {
-    match source_for_this_build(installed) {
-        Ok(source) => Updates::start(source, mode, Schedule::default(), runtime),
+    match production_config(installed) {
+        Ok(config) => start_with(config, mode, Schedule::default(), runtime),
         Err(reason) => Updates::disabled(reason),
     }
 }
@@ -131,8 +199,10 @@ pub struct Offer {
     summary: UpdateSummary,
     manifest: Vec<u8>,
     signature: Vec<u8>,
-    verified: std::sync::Arc<VerifiedManifest>,
+    verified: Arc<VerifiedManifest>,
     package_url: String,
+    /// The installer index; `None` for archives.
+    index_url: Option<String>,
 }
 
 impl std::fmt::Debug for Offer {
@@ -264,6 +334,19 @@ impl GitHubSource {
             .ok_or_else(|| {
                 UpdateError::Verification("paczka nie zgadza się z manifestem".into())
             })?;
+        let index_url = match verified.index() {
+            Some(index) => Some(
+                release
+                    .asset(index.name())
+                    .filter(|asset| asset.size == index.size())
+                    .ok_or_else(|| {
+                        UpdateError::Verification("indeks nie zgadza się z manifestem".into())
+                    })?
+                    .url
+                    .clone(),
+            ),
+            None => None,
+        };
         let notes: String = release.body.chars().take(NOTES_LIMIT).collect();
         Ok(Some(Offer {
             summary: UpdateSummary {
@@ -273,9 +356,10 @@ impl GitHubSource {
                 notes,
             },
             package_url: asset.url.clone(),
+            index_url,
             manifest,
             signature,
-            verified: std::sync::Arc::new(verified),
+            verified: Arc::new(verified),
         }))
     }
 }

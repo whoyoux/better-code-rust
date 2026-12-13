@@ -1,13 +1,16 @@
-//! DSK-03b, stage 1: one update coordinator per process (§6.14).
+//! DSK-03b/d: one update coordinator per process (§6.14).
 //!
-//! States: `Idle → Checking → (Available) → Downloading → Verifying → Ready`,
-//! or `Failed` with a scheduled retry. Installing (`Applying`) is stage 2.
-//! The coordinator never blocks start-up: it runs on the runtime and only
-//! talks to the network through an [`UpdateSource`].
+//! States: `Idle → Checking → (Available) → Downloading → Verifying → Ready
+//! → Applying`, or `Failed` with a scheduled retry. The coordinator never
+//! blocks start-up: it runs on the runtime and only talks to the network
+//! through an [`UpdateSource`]. Installing goes through an
+//! [`UpdateInstaller`], only from `Ready` and only when nothing in
+//! [`Activity`] defers it.
 use futures::future::BoxFuture;
 use std::{
     fmt,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 use tokio::{
@@ -123,6 +126,75 @@ pub trait UpdateSource: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<PathBuf, UpdateError>>;
 }
 
+/// The port implemented by `bc_platform::updates` for installations that can
+/// replace themselves (Velopack).
+pub trait UpdateInstaller: Send + Sync + 'static {
+    /// Check the files of `ready` again against the signed manifest and hand
+    /// exactly those files to the system installer, which waits for this
+    /// process to exit. Never downloads anything. `restart` starts the new
+    /// version afterwards. On `Ok` the caller must quit soon: the installer
+    /// gives up if the process is still running about a minute later.
+    fn apply(&self, ready: &ReadyUpdate, restart: bool) -> Result<(), UpdateError>;
+}
+
+/// What is running in the application when an update would be installed.
+/// Collected by the UI from every window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// Turns an agent is still working on.
+    pub active_turns: usize,
+    /// Permission requests waiting for the user.
+    pub pending_approvals: usize,
+}
+
+/// Why installing waits. Shown to the user; the turn is never ended for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferReason {
+    ActiveTurns(usize),
+    PendingApprovals(usize),
+}
+
+impl Activity {
+    /// Empty when the update may be installed now.
+    pub fn defer_reasons(&self) -> Vec<DeferReason> {
+        let mut reasons = Vec::new();
+        if self.active_turns > 0 {
+            reasons.push(DeferReason::ActiveTurns(self.active_turns));
+        }
+        if self.pending_approvals > 0 {
+            reasons.push(DeferReason::PendingApprovals(self.pending_approvals));
+        }
+        reasons
+    }
+}
+
+impl fmt::Display for DeferReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ActiveTurns(1) => f.write_str("Agent wciąż pracuje nad odpowiedzią."),
+            Self::ActiveTurns(n) => write!(f, "Agenci wciąż pracują w {n} rozmowach."),
+            Self::PendingApprovals(1) => f.write_str("Agent czeka na Twoją zgodę."),
+            Self::PendingApprovals(n) => write!(f, "{n} prośby o zgodę czekają na decyzję."),
+        }
+    }
+}
+
+/// The result of [`Updates::apply`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// No verified update is waiting.
+    NothingReady,
+    /// This installation cannot replace itself (e.g. a ZIP archive). The
+    /// update stays `Ready` for a manual installation.
+    NoInstaller,
+    /// Nothing changed. The reasons are also kept in [`UpdateState::deferred`].
+    Deferred(Vec<DeferReason>),
+    /// The installer waits for this process to exit: quit now.
+    Started,
+    /// The files no longer verify or the installer did not start.
+    Failed(UpdateError),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdatePhase {
     Disabled(DisabledReason),
@@ -135,7 +207,12 @@ pub enum UpdatePhase {
     },
     Verifying(UpdateSummary),
     Ready(ReadyUpdate),
-    /// `retry_in` is `None` in manual mode.
+    /// Handed to the installer, which runs after this process exits.
+    Applying {
+        update: ReadyUpdate,
+        restart: bool,
+    },
+    /// `retry_in` is `None` in manual mode and after a failed installation.
     Failed {
         error: UpdateError,
         retry_in: Option<Duration>,
@@ -148,6 +225,8 @@ pub struct UpdateState {
     pub mode: UpdateMode,
     /// The last check that reached GitHub and returned an answer.
     pub last_checked: Option<SystemTime>,
+    /// Why the last attempt to install waited. Cleared once it starts.
+    pub deferred: Vec<DeferReason>,
 }
 
 /// Timing of automatic checks. The default follows §6.14.
@@ -195,6 +274,10 @@ enum Command {
 pub struct Updates {
     commands: Option<mpsc::UnboundedSender<Command>>,
     state: watch::Receiver<UpdateState>,
+    /// Shared with the coordinator. Installing runs on the caller's thread,
+    /// usually while the application quits.
+    publish: watch::Sender<UpdateState>,
+    installer: Option<Arc<dyn UpdateInstaller>>,
 }
 
 impl Updates {
@@ -210,12 +293,13 @@ impl Updates {
             phase: UpdatePhase::Idle,
             mode,
             last_checked: None,
+            deferred: Vec::new(),
         });
         let coordinator = Coordinator {
             source,
             schedule,
             mode,
-            state,
+            state: state.clone(),
             offer: None,
             failures: 0,
             next_check: None,
@@ -224,19 +308,93 @@ impl Updates {
         Self {
             commands: Some(commands),
             state: watcher,
+            publish: state,
+            installer: None,
         }
     }
 
     /// A build that never checks, with the reason shown in Settings.
     pub fn disabled(reason: DisabledReason) -> Self {
-        let (_, state) = watch::channel(UpdateState {
+        Self::fixed(UpdateState {
             phase: UpdatePhase::Disabled(reason),
             mode: UpdateMode::Manual,
             last_checked: None,
-        });
+            deferred: Vec::new(),
+        })
+    }
+
+    /// A handle that shows `state` and never checks or downloads, e.g. for
+    /// UI previews. [`Updates::apply`] still works from `Ready`.
+    pub fn fixed(state: UpdateState) -> Self {
+        let (publish, state) = watch::channel(state);
         Self {
             commands: None,
             state,
+            publish,
+            installer: None,
+        }
+    }
+
+    /// Installations that can replace themselves. Without an installer a
+    /// `Ready` update has to be installed by hand.
+    pub fn with_installer(mut self, installer: Arc<dyn UpdateInstaller>) -> Self {
+        self.installer = Some(installer);
+        self
+    }
+
+    pub fn can_install(&self) -> bool {
+        self.installer.is_some()
+    }
+
+    /// Install the `Ready` update unless `activity` defers it. Call it when
+    /// the user chooses to restart (`restart`) or when the application quits.
+    /// On [`ApplyOutcome::Started`] quit the process; a later call returns
+    /// `Started` again without starting a second installer.
+    pub fn apply(&self, activity: Activity, restart: bool) -> ApplyOutcome {
+        let ready = match &self.state.borrow().phase {
+            UpdatePhase::Ready(ready) => ready.clone(),
+            UpdatePhase::Applying { .. } => return ApplyOutcome::Started,
+            _ => return ApplyOutcome::NothingReady,
+        };
+        let Some(installer) = &self.installer else {
+            return ApplyOutcome::NoInstaller;
+        };
+        let reasons = activity.defer_reasons();
+        if !reasons.is_empty() {
+            self.publish
+                .send_modify(|state| state.deferred = reasons.clone());
+            return ApplyOutcome::Deferred(reasons);
+        }
+        // Only one caller moves the phase away from this exact Ready update.
+        let mut claimed = false;
+        self.publish.send_if_modified(|state| {
+            if state.phase == UpdatePhase::Ready(ready.clone()) {
+                state.phase = UpdatePhase::Applying {
+                    update: ready.clone(),
+                    restart,
+                };
+                state.deferred.clear();
+                claimed = true;
+            }
+            claimed
+        });
+        if !claimed {
+            return match self.state.borrow().phase {
+                UpdatePhase::Applying { .. } => ApplyOutcome::Started,
+                _ => ApplyOutcome::NothingReady,
+            };
+        }
+        match installer.apply(&ready, restart) {
+            Ok(()) => ApplyOutcome::Started,
+            Err(error) => {
+                self.publish.send_modify(|state| {
+                    state.phase = UpdatePhase::Failed {
+                        error: error.clone(),
+                        retry_in: None,
+                    };
+                });
+                ApplyOutcome::Failed(error)
+            }
         }
     }
 
@@ -303,7 +461,7 @@ impl<S: UpdateSource> Coordinator<S> {
             match command {
                 None | Some(Command::CheckNow) => self.check().await,
                 Some(Command::Download) => {
-                    if let Some(offer) = self.offer.take() {
+                    if let Some(offer) = self.offer.take().filter(|_| !self.holding()) {
                         self.download(offer).await;
                     }
                 }
@@ -342,13 +500,27 @@ impl<S: UpdateSource> Coordinator<S> {
             self.next_check = self.scheduled(self.schedule.first_check);
         }
         if mode == UpdateMode::Automatic
+            && !self.holding()
             && let Some(offer) = self.offer.take()
         {
             self.download(offer).await;
         }
     }
 
+    /// A verified update waits for installation, or is being installed.
+    fn holding(&self) -> bool {
+        matches!(
+            self.state.borrow().phase,
+            UpdatePhase::Ready(_) | UpdatePhase::Applying { .. }
+        )
+    }
+
     async fn check(&mut self) {
+        if self.holding() {
+            // Ready stays until it is installed; never replace it mid-exit.
+            self.next_check = None;
+            return;
+        }
         self.set_phase(UpdatePhase::Checking);
         let result = self.source.check().await;
         match result {
@@ -396,7 +568,7 @@ impl<S: UpdateSource> Coordinator<S> {
         match result {
             Ok(package) => {
                 self.failures = 0;
-                // Stage 2 installs this package. Until then stop checking.
+                // Installed after exit or on restart. Until then stop checking.
                 self.next_check = None;
                 self.set_phase(UpdatePhase::Ready(ReadyUpdate {
                     summary: update,
@@ -538,6 +710,7 @@ mod tests {
                 UpdatePhase::Downloading { .. } => "downloading",
                 UpdatePhase::Verifying(_) => "verifying",
                 UpdatePhase::Ready(_) => "ready",
+                UpdatePhase::Applying { .. } => "applying",
                 UpdatePhase::Failed { .. } => "failed",
             })
             .collect()
@@ -671,6 +844,156 @@ mod tests {
         sleep(Duration::from_secs(70)).await;
         assert_eq!(fake.counts(), (2, 2));
         assert!(matches!(updates.state().phase, UpdatePhase::Ready(_)));
+    }
+
+    /// Records each hand-over; `fail` makes the files "no longer verify".
+    #[derive(Default)]
+    struct Installer {
+        calls: Mutex<Vec<(PathBuf, bool)>>,
+        fail: bool,
+    }
+
+    impl UpdateInstaller for Installer {
+        fn apply(&self, ready: &ReadyUpdate, restart: bool) -> Result<(), UpdateError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((ready.package.clone(), restart));
+            if self.fail {
+                return Err(UpdateError::Verification("SHA-256".into()));
+            }
+            Ok(())
+        }
+    }
+
+    async fn ready_with(installer: &Arc<Installer>) -> (Fake, Updates) {
+        let fake = Fake::with([found("0.3.0")]);
+        let updates = start(&fake, UpdateMode::Automatic).with_installer(installer.clone());
+        sleep(Duration::from_secs(25)).await;
+        assert!(matches!(updates.state().phase, UpdatePhase::Ready(_)));
+        (fake, updates)
+    }
+
+    const IDLE: Activity = Activity {
+        active_turns: 0,
+        pending_approvals: 0,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn applying_hands_the_ready_package_over_once() {
+        let installer = Arc::new(Installer::default());
+        let (fake, updates) = ready_with(&installer).await;
+        let seen = record(&updates);
+        assert!(updates.can_install());
+        assert_eq!(updates.apply(IDLE, true), ApplyOutcome::Started);
+        let UpdatePhase::Applying { update, restart } = updates.state().phase else {
+            panic!("{:?}", updates.state());
+        };
+        assert!(restart);
+        assert_eq!(update.package, PathBuf::from("0.3.0.zip"));
+        // Quitting after "Restart now" asks again: no second installer.
+        assert_eq!(updates.clone().apply(IDLE, false), ApplyOutcome::Started);
+        assert_eq!(
+            *installer.calls.lock().unwrap(),
+            [(PathBuf::from("0.3.0.zip"), true)]
+        );
+        // Neither the schedule nor a request replaces Applying.
+        updates.check_now();
+        updates.download();
+        updates.set_mode(UpdateMode::NotifyOnly);
+        sleep(Duration::from_secs(3 * 60 * 60)).await;
+        assert!(matches!(
+            updates.state().phase,
+            UpdatePhase::Applying { .. }
+        ));
+        assert_eq!(fake.counts(), (1, 1));
+        tokio::task::yield_now().await;
+        assert_eq!(names(&seen.lock().unwrap()), ["ready", "applying"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_turns_and_approvals_defer_installation_as_data() {
+        let installer = Arc::new(Installer::default());
+        let (_fake, updates) = ready_with(&installer).await;
+        let busy = Activity {
+            active_turns: 2,
+            pending_approvals: 1,
+        };
+        let reasons = vec![
+            DeferReason::ActiveTurns(2),
+            DeferReason::PendingApprovals(1),
+        ];
+        assert_eq!(busy.defer_reasons(), reasons);
+        assert_eq!(
+            updates.apply(busy, false),
+            ApplyOutcome::Deferred(reasons.clone())
+        );
+        let state = updates.state();
+        assert!(matches!(state.phase, UpdatePhase::Ready(_)));
+        assert_eq!(state.deferred, reasons);
+        assert!(installer.calls.lock().unwrap().is_empty());
+        for reason in &reasons {
+            assert!(!reason.to_string().is_empty());
+        }
+        let waiting = Activity {
+            active_turns: 0,
+            pending_approvals: 1,
+        };
+        assert_eq!(
+            updates.apply(waiting, true),
+            ApplyOutcome::Deferred(vec![DeferReason::PendingApprovals(1)])
+        );
+        // Once the work is done the same update installs, reasons cleared.
+        assert_eq!(updates.apply(IDLE, false), ApplyOutcome::Started);
+        assert!(updates.state().deferred.is_empty());
+        assert_eq!(installer.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_hand_over_reports_the_error_and_allows_a_new_check() {
+        let installer = Arc::new(Installer {
+            fail: true,
+            ..Installer::default()
+        });
+        let (fake, updates) = ready_with(&installer).await;
+        let outcome = updates.apply(IDLE, false);
+        assert!(matches!(
+            outcome,
+            ApplyOutcome::Failed(UpdateError::Verification(_))
+        ));
+        assert!(matches!(
+            updates.state().phase,
+            UpdatePhase::Failed {
+                error: UpdateError::Verification(_),
+                retry_in: None
+            }
+        ));
+        assert_eq!(updates.apply(IDLE, false), ApplyOutcome::NothingReady);
+        // "Check now" downloads and verifies the release again.
+        fake.0.lock().unwrap().checks.push_back(found("0.3.0"));
+        updates.check_now();
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(fake.counts(), (2, 2));
+        assert!(matches!(updates.state().phase, UpdatePhase::Ready(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_an_installer_or_a_ready_update_nothing_is_applied() {
+        let fake = Fake::with([found("0.3.0")]);
+        let updates = start(&fake, UpdateMode::NotifyOnly);
+        assert_eq!(updates.apply(IDLE, false), ApplyOutcome::NothingReady);
+        sleep(Duration::from_secs(20)).await;
+        // Available is not verified on disk yet.
+        assert_eq!(updates.apply(IDLE, false), ApplyOutcome::NothingReady);
+        updates.download();
+        sleep(Duration::from_secs(10)).await;
+        assert!(!updates.can_install());
+        assert_eq!(updates.apply(IDLE, true), ApplyOutcome::NoInstaller);
+        assert!(matches!(updates.state().phase, UpdatePhase::Ready(_)));
+
+        let disabled = Updates::disabled(DisabledReason::DevelopmentBuild)
+            .with_installer(Arc::new(Installer::default()));
+        assert_eq!(disabled.apply(IDLE, true), ApplyOutcome::NothingReady);
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //!
 //! An `archive` installation (the ZIP or tar.gz published today) has no
 //! index. Every other installation kind, such as `velopack`, signs one.
+//! A Velopack index is checked with [`verify_velopack_index`] before it is
+//! handed to the installer.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -23,6 +25,12 @@ pub const MANIFEST_NAME: &str = "update-v1.json";
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 /// Plain ZIP or tar.gz packages without an installer index.
 pub const ARCHIVE_INSTALLATION: &str = "archive";
+/// A Velopack full package (`*-full.nupkg`) with its `releases.{channel}.json`.
+pub const VELOPACK_INSTALLATION: &str = "velopack";
+/// The Velopack package id, also the install folder `%LocalAppData%\better-code`.
+/// It must differ from the data folder `%LocalAppData%\BetterCode`: removing
+/// the installation deletes its whole folder.
+pub const VELOPACK_PACK_ID: &str = "better-code";
 /// The length of a detached Ed25519 signature.
 pub const SIGNATURE_LEN: usize = 64;
 
@@ -35,7 +43,7 @@ pub struct Release<'a> {
 }
 
 /// The client supplies its Rust target triple (including ABI) and installer.
-#[derive(Debug, Deserialize, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub triple: String,
@@ -58,6 +66,8 @@ pub enum VerifyError {
     NoPackage,
     #[error("file name, size or SHA-256 differs from the signed manifest")]
     FileMismatch,
+    #[error("the installer index does not list exactly the signed package")]
+    IndexMismatch,
 }
 
 // Serde's default struct visitor also accepts positional arrays. Require
@@ -300,4 +310,77 @@ fn safe_filename(name: &str) -> bool {
             stem.as_bytes(),
             [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
         )
+}
+
+/// The channel of a Velopack index named `releases.{channel}.json`.
+pub fn velopack_channel(index: &Asset) -> Option<&str> {
+    let channel = index
+        .name
+        .strip_prefix("releases.")?
+        .strip_suffix(".json")?;
+    valid_identifier(channel).then_some(channel)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VelopackFeed {
+    #[serde(rename = "Assets")]
+    assets: Vec<Object<VelopackAsset>>,
+}
+
+// Velopack reads these names case-insensitively. Accept only the exact
+// spelling `vpk` writes, so both parsers see the same single entry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VelopackAsset {
+    #[serde(rename = "PackageId")]
+    package_id: String,
+    #[serde(rename = "Version")]
+    version: String,
+    #[serde(rename = "Type")]
+    kind: String,
+    #[serde(rename = "FileName")]
+    file_name: String,
+    #[serde(rename = "SHA1")]
+    _sha1: String,
+    #[serde(rename = "SHA256")]
+    sha256: String,
+    #[serde(rename = "Size")]
+    size: u64,
+    #[serde(rename = "NotesMarkdown", default)]
+    _notes_markdown: Option<String>,
+    #[serde(rename = "NotesHtml", default)]
+    _notes_html: Option<String>,
+}
+
+/// Check the bytes of a signed Velopack index and require that it lists
+/// exactly one asset: the signed `package`, as the full release of `version`.
+/// Velopack then cannot pick another version, a delta or another file.
+/// Returns the channel to request from Velopack.
+pub fn verify_velopack_index<'a>(
+    index: &'a Asset,
+    bytes: &[u8],
+    package: &Asset,
+    version: &Version,
+) -> Result<&'a str, VerifyError> {
+    index.verify(&index.name, bytes)?;
+    let channel = velopack_channel(index).ok_or(VerifyError::IndexMismatch)?;
+    let Object(feed): Object<VelopackFeed> =
+        serde_json::from_slice(bytes).map_err(|_| VerifyError::IndexMismatch)?;
+    let [Object(asset)] = feed.assets.as_slice() else {
+        return Err(VerifyError::IndexMismatch);
+    };
+    let listed = Version::parse(&asset.version).map_err(|_| VerifyError::IndexMismatch)?;
+    let sha256 = hex::decode(&asset.sha256).map_err(|_| VerifyError::IndexMismatch)?;
+    if asset.kind != "Full"
+        || !valid_identifier(&asset.package_id)
+        || listed != *version
+        || asset.version != version.to_string()
+        || asset.file_name != package.name
+        || asset.size != package.size
+        || sha256 != package.sha256
+    {
+        return Err(VerifyError::IndexMismatch);
+    }
+    Ok(channel)
 }

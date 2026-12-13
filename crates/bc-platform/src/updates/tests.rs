@@ -4,6 +4,7 @@ use bc_engine::UpdatePhase;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
 use std::fs;
+use std::path::Path;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -16,6 +17,8 @@ use tokio::{
 
 const TRIPLE: &str = "x86_64-pc-windows-msvc";
 const PACKAGE: &str = "better-code-0.3.0-x86_64-pc-windows-msvc.zip";
+const NUPKG: &str = "better-code-0.3.0-x86_64-pc-windows-msvc-full.nupkg";
+const INDEX: &str = "releases.x86_64-pc-windows-msvc.json";
 
 #[derive(Clone)]
 struct Route {
@@ -161,6 +164,8 @@ struct Published {
     triple: String,
     package: Vec<u8>,
     signed_size: Option<u64>,
+    /// A Velopack package with its index instead of an archive.
+    velopack: bool,
 }
 
 impl Default for Published {
@@ -172,23 +177,56 @@ impl Default for Published {
             triple: TRIPLE.into(),
             package: package_bytes(),
             signed_size: None,
+            velopack: false,
         }
     }
 }
 
 impl Published {
+    fn velopack() -> Self {
+        Self {
+            velopack: true,
+            ..Self::default()
+        }
+    }
+
+    fn package_name(&self) -> &'static str {
+        if self.velopack { NUPKG } else { PACKAGE }
+    }
+
+    /// `releases.{channel}.json` as `vpk pack` writes it.
+    fn index(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({"Assets": [{
+            "PackageId": "better-code",
+            "Version": self.tag.trim_start_matches('v'),
+            "Type": "Full",
+            "FileName": NUPKG,
+            "SHA1": "",
+            "SHA256": sha256(&self.package).to_uppercase(),
+            "Size": self.package.len(),
+        }]}))
+        .unwrap()
+    }
+
     fn manifest(&self) -> Vec<u8> {
         let size = self.signed_size.unwrap_or(self.package.len() as u64);
+        let mut platform = json!({
+            "target": { "triple": self.triple, "installation": "archive" },
+            "package": { "name": self.package_name(), "size": size, "sha256": sha256(&self.package) },
+        });
+        if self.velopack {
+            let index = self.index();
+            platform["target"]["installation"] = "velopack".into();
+            platform["index"] =
+                json!({ "name": INDEX, "size": index.len(), "sha256": sha256(&index) });
+        }
         let mut bytes = serde_json::to_vec_pretty(&json!({
             "schema": 1,
             "product": bc_update::PRODUCT,
             "version": self.tag.trim_start_matches('v'),
             "channel": "stable",
             "tag": self.tag,
-            "platforms": [{
-                "target": { "triple": self.triple, "installation": "archive" },
-                "package": { "name": PACKAGE, "size": size, "sha256": sha256(&self.package) },
-            }],
+            "platforms": [platform],
         }))
         .unwrap();
         bytes.push(b'\n');
@@ -204,17 +242,25 @@ impl Published {
                 "browser_download_url": format!("{}/download/{name}", server.base),
             })
         };
-        let release = json!({
+        let mut release = json!({
             "tag_name": self.tag,
             "draft": self.draft,
             "prerelease": self.prerelease,
             "body": "Poprawki.",
             "assets": [
-                asset(PACKAGE, size as usize),
+                asset(self.package_name(), size as usize),
                 asset("update-v1.json", manifest.len()),
                 asset("update-v1.json.sig", signature.len()),
             ],
         });
+        if self.velopack {
+            let index = self.index();
+            release["assets"]
+                .as_array_mut()
+                .unwrap()
+                .push(asset(INDEX, index.len()));
+            server.route(&format!("/download/{INDEX}"), Route::ok(index));
+        }
         server.route(
             "/releases/latest",
             Route::ok(serde_json::to_vec(&release).unwrap()),
@@ -222,7 +268,7 @@ impl Published {
         server.route("/download/update-v1.json", Route::ok(manifest));
         server.route("/download/update-v1.json.sig", Route::ok(signature));
         server.route(
-            &format!("/download/{PACKAGE}"),
+            &format!("/download/{}", self.package_name()),
             Route::ok(self.package.clone()),
         );
     }
@@ -252,18 +298,26 @@ impl Fixture {
         self.dir.path().join("data/updates")
     }
 
-    fn source(&self) -> GitHubSource {
-        GitHubSource::new(UpdateConfig {
+    fn config(&self, installation: &str) -> UpdateConfig {
+        UpdateConfig {
             installed: Version::new(0, 2, 1),
             trusted_keys: vec![public(&key(1))],
             target: Target {
                 triple: TRIPLE.into(),
-                installation: ARCHIVE_INSTALLATION.into(),
+                installation: installation.into(),
             },
             directory: self.directory(),
             releases_url: format!("{}/releases/latest", self.server.base),
             allow_loopback_http: true,
-        })
+        }
+    }
+
+    fn source(&self) -> GitHubSource {
+        GitHubSource::new(self.config(ARCHIVE_INSTALLATION))
+    }
+
+    fn velopack_source(&self) -> GitHubSource {
+        GitHubSource::new(self.config(VELOPACK_INSTALLATION))
     }
 
     fn ready_file(&self) -> PathBuf {
@@ -661,4 +715,146 @@ fn cargo_builds_and_builds_without_a_pinned_key_are_disabled() {
     // No production key exists yet, so even a packaged build stays disabled.
     assert!(PRODUCTION_KEYS.is_empty());
     assert!(current_target().is_some_and(|t| t.installation == ARCHIVE_INSTALLATION));
+}
+
+/// A Velopack release downloaded and ready, as the installer finds it.
+async fn velopack_ready(fixture: &Fixture) -> bc_engine::ReadyUpdate {
+    Published::velopack().publish(&fixture.server);
+    let source = fixture.velopack_source();
+    let offer = source.check().await.unwrap().unwrap();
+    let package = source.download(&offer, &|_| {}).await.unwrap();
+    bc_engine::ReadyUpdate {
+        summary: source.summary(&offer),
+        package,
+    }
+}
+
+#[tokio::test]
+async fn velopack_releases_download_the_signed_index_next_to_the_package() {
+    let fixture = Fixture::new().await;
+    let ready = velopack_ready(&fixture).await;
+    let folder = fixture.directory().join("v0.3.0");
+    assert_eq!(ready.package, folder.join(NUPKG));
+    assert_eq!(
+        fs::read(folder.join(INDEX)).unwrap(),
+        Published::velopack().index()
+    );
+    // The installer's check from disk accepts exactly these files.
+    let expected = fixture.config(VELOPACK_INSTALLATION).expected();
+    let checked = installer::check(&ready, &expected).unwrap();
+    assert_eq!(checked.channel, TRIPLE);
+    assert_eq!(checked.folder, folder);
+    assert_eq!(checked.package, ready.package);
+}
+
+#[tokio::test]
+async fn a_changed_index_on_the_server_blocks_the_download() {
+    let fixture = Fixture::new().await;
+    let published = Published::velopack();
+    published.publish(&fixture.server);
+    let mut index: Value = serde_json::from_slice(&published.index()).unwrap();
+    index["Assets"][0]["Version"] = "9.0.0".into();
+    fixture.server.route(
+        &format!("/download/{INDEX}"),
+        Route::ok(serde_json::to_vec(&index).unwrap()),
+    );
+    let source = fixture.velopack_source();
+    let offer = source.check().await.unwrap().unwrap();
+    let error = source.download(&offer, &|_| {}).await.unwrap_err();
+    assert!(matches!(error, UpdateError::Verification(_)), "{error:?}");
+    assert!(!fixture.directory().join("v0.3.0").join(NUPKG).exists());
+    assert!(
+        fixture
+            .server
+            .hits(&format!("/download/{NUPKG}"))
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn files_changed_after_the_download_block_the_installer() {
+    type Edit = fn(&Path);
+    let edits: [(&str, Edit); 7] = [
+        ("package", |folder| {
+            let mut bytes = fs::read(folder.join(NUPKG)).unwrap();
+            bytes[10] ^= 1;
+            fs::write(folder.join(NUPKG), bytes).unwrap();
+        }),
+        ("package removed", |folder| {
+            fs::remove_file(folder.join(NUPKG)).unwrap()
+        }),
+        ("index", |folder| {
+            let text = fs::read_to_string(folder.join(INDEX)).unwrap();
+            fs::write(folder.join(INDEX), text.replace("0.3.0", "0.3.1")).unwrap();
+        }),
+        ("index removed", |folder| {
+            fs::remove_file(folder.join(INDEX)).unwrap()
+        }),
+        ("manifest", |folder| {
+            let path = folder.join("update-v1.json");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace("\"stable\"", "\"stable\" ")).unwrap();
+        }),
+        ("signature", |folder| {
+            let path = folder.join("update-v1.json.sig");
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(path, bytes).unwrap();
+        }),
+        ("index replaced by a folder", |folder| {
+            fs::remove_file(folder.join(INDEX)).unwrap();
+            fs::create_dir(folder.join(INDEX)).unwrap();
+        }),
+    ];
+    for (name, edit) in edits {
+        let fixture = Fixture::new().await;
+        let ready = velopack_ready(&fixture).await;
+        let expected = fixture.config(VELOPACK_INSTALLATION).expected();
+        assert!(installer::check(&ready, &expected).is_ok());
+        edit(&fixture.directory().join("v0.3.0"));
+        let error = installer::check(&ready, &expected).unwrap_err();
+        assert!(
+            matches!(error, UpdateError::Verification(_)),
+            "{name}: {error:?}"
+        );
+    }
+
+    // Another key, version or target, or a package outside the folder.
+    let fixture = Fixture::new().await;
+    let ready = velopack_ready(&fixture).await;
+    let expected = fixture.config(VELOPACK_INSTALLATION).expected();
+    let mut other_key = expected.clone();
+    other_key.trusted_keys = vec![public(&key(2))];
+    let mut newer = expected.clone();
+    newer.installed = Version::new(0, 3, 0);
+    let mut archive = expected.clone();
+    archive.target.installation = ARCHIVE_INSTALLATION.into();
+    for expected in [other_key, newer, archive] {
+        assert!(installer::check(&ready, &expected).is_err());
+    }
+    let mut moved = ready.clone();
+    moved.package = fixture.dir.path().join(NUPKG);
+    fs::copy(&ready.package, &moved.package).unwrap();
+    assert!(installer::check(&moved, &expected).is_err());
+    let mut renamed = ready.clone();
+    renamed.summary.version = "0.3.1".into();
+    assert!(installer::check(&renamed, &expected).is_err());
+}
+
+#[test]
+fn the_install_folder_never_contains_the_data_folder() {
+    // Removing a Velopack installation deletes %LocalAppData%\<pack id>.
+    // The data lives in %LocalAppData%\BetterCode\data (see data_dir).
+    assert!(!bc_update::VELOPACK_PACK_ID.eq_ignore_ascii_case("BetterCode"));
+    if !cfg!(windows) || std::env::var_os("BETTER_CODE_DATA_DIR").is_some() {
+        return;
+    }
+    let data = crate::data_dir().unwrap();
+    let local = directories::BaseDirs::new()
+        .unwrap()
+        .data_local_dir()
+        .to_owned();
+    let install = local.join(bc_update::VELOPACK_PACK_ID);
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    assert!(!lower(&data).starts_with(&lower(&install)));
 }
