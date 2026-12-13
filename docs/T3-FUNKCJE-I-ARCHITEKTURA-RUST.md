@@ -69,15 +69,15 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
 | I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
 | J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 5 | 4 | 3 | 1 |
-| K. Zużycie i koszty | USG | 4 | 0 | 0 | 3 | 1 | 0 |
+| K. Zużycie i koszty | USG | 5 | 0 | 1 | 3 | 1 | 0 |
 | L. Głos | VOI | 3 | 0 | 0 | 0 | 3 | 0 |
 | M. Automatyzacje | AUT | 4 | 0 | 0 | 1 | 3 | 0 |
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
 | O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **215** | **50** | **57** | **60** | **47** | **1** |
+| **Razem w katalogu** | | **216** | **50** | **58** | **60** | **47** | **1** |
 
-**214 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 107 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**215 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 108 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
 **Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
@@ -326,6 +326,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | USG-02 | Cennik + własne ceny | wbudowany JSON + nadpisania | `bc-engine/usage` | P2 |
 | USG-03 | Limity subskrypcji, źródła quota (CLIProxyAPI, HTTP) | zdarzenia adaptera + opcjonalne źródła HTTP | `bc-engine/usage` | P3 |
 | USG-04 | Widok usage: dzień/tydzień/miesiąc/kwartał, tokeny/koszt/limity, wykresy | prosty wykres słupkowy jako `canvas` GPUI | `bc-ui/usage` | P2 |
+| USG-05 | Zużycie w rozmowie: zajęty kontekst, koszt i tokeny każdej odpowiedzi, limity konta (5 h, tydzień) przy polu wpisywania | Wyłącznie dane z ACP: `usage_update` (zajęty i pełny kontekst, łączny koszt sesji), zużycie tokenów z odpowiedzi tury (`unstable_end_turn_token_usage`), `quota/status` i `quota/status_update` (`unstable_quota`, wysyłane przez adaptery Claude i Codex). Koszt odpowiedzi to przyrost kosztu sesji, zapisany przy przebiegu w SQLite. Koszt nieznany różni się od zerowego. Nie czytamy danych logowania ani lokalnej historii agentów. Obejmuje wskaźnik kontekstu z AGT-15 i koszt tury z TML-20. Wzór: karta szczegółów wątku i `/usage-limits` w T3 Code. | `bc-engine/usage`, `bc-ui/composer` | P1 |
 
 ### L. Głos (VOI)
 
@@ -845,7 +846,7 @@ Migracja przebiega po jednej funkcji z testem zachowania. Prototyp pozostaje nie
 | M0d · próba aktualizacji | Dwie wersje minimalnego `bc-app`, testowe klucze i odseparowane wydania próbne. Sprawdzić pakowanie i instalację z §6.14, zanim wybierzemy instalator na stałe. | Na Windows, macOS i Linuksie wersja N pobiera N+1, aktualizuje się po wyjściu i potrafi wrócić po nieudanym starcie. |
 | **M1 · pierwsze wydanie użytkowe** | Wszystkie P0, w tym instalacja i logowanie, opcje sesji, kolejka, załączniki, zgody, selektor motywu, aktualizacje z GitHub Releases oraz diagnostyka | Pełny odbiór z §10. Pierwsza publiczna instalacja zawiera mechanizm aktualizacji i klucz weryfikacyjny. Brak wyniku na jednym systemie albo dla jednego agenta blokuje deklarację dnia 0. |
 | M2 · praca z kodem i personalizacja | Worktree, punkty przywracania, diff tury, terminal interaktywny, commit i push, generator palety i edytor motywów | Pełna ścieżka od promptu do przejrzenia i zatwierdzenia zmian. Zapisany motyw można przenieść między systemami. |
-| M3 · integracje agentów | Dodatkowe profile, konta, przenoszenie kontekstu, zużycie | Czwarty agent ACP dodany bez zmian w widoku rozmowy. Przeniesienie historii wymaga podglądu zakresu. |
+| M3 · integracje agentów | Dodatkowe profile, konta, przenoszenie kontekstu, pełny widok zużycia (USG-01…04). Wskaźniki w rozmowie (USG-05) wchodzą wcześniej, zaraz po M1-owych aktualizacjach. | Czwarty agent ACP dodany bez zmian w widoku rozmowy. Przeniesienie historii wymaga podglądu zakresu. |
 | M4 · narzędzia | Konfiguracja serwerów, własne MCP, `html_render`, delegowanie i bezpieczne prośby o wartości | Narzędzie przechodzi testy uprawnień, limitów, nieznanego wyniku i cofnięcia dostępu po zamknięciu sesji. |
 | M5–M6 · dalsze funkcje | Wyszukiwanie, organizacja wątków, kolejne okna, PR i CI, opcjonalne automatyzacje, głos | Osobne kryteria odbioru dla wybranych funkcji. |
 
