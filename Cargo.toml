@@ -11,7 +11,7 @@ bc-ui = { path = "crates/bc-ui" }
 bc-theme = { path = "crates/bc-theme" }
 bc-update = { path = "crates/bc-update" }
 gpui-kit = "=0.13.0"
-agent-client-protocol = "=5.9.0"
+agent-client-protocol = { version = "=5.9.0", features = ["unstable_quota", "unstable_end_turn_token_usage"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "process", "io-util", "sync", "macros"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 process-wrap = { version = "11.1", features = ["tokio1"] }
