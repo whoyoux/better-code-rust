@@ -10,6 +10,7 @@ gpui_kit::assets::icon_assets!(
         Square,
         Sun,
         Moon,
+        Monitor,
         Copy,
         X,
         Clock3,
