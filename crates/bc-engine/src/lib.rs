@@ -334,6 +334,9 @@ pub enum Event {
     /// Everything the session offers after a change we asked for (a new
     /// model can bring other effort levels).
     Options(SessionOptions),
+    /// An updated session catalog, e.g. a new model list. A user-requested
+    /// change stays pending until its own result arrives.
+    Offered(SessionOptions),
     /// The value now in effect after the agent switched it itself.
     Changed(Setting, String),
     /// A requested change did not happen; the reason is for the user.
@@ -776,7 +779,7 @@ impl Session {
             }
             // A session/update may precede the reply and cover unrelated settings.
             // Only our command's response can release the pending switch.
-            Event::Changed(..) | Event::Quota(..) | Event::Usage(None, _) => {}
+            Event::Offered(_) | Event::Changed(..) | Event::Quota(..) | Event::Usage(None, _) => {}
             Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;

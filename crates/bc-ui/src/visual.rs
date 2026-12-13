@@ -12,6 +12,8 @@
 //! With `BC_UI_SETTLE` the run also waits for the last provider's session (an
 //! adapter must be installed) and requires the choice and the session's own
 //! list to be in effect.
+//! With `BC_UI_AGENT`, `BC_UI_LIVE_MODEL` waits for a model that the test
+//! adapter adds after opening the session.
 use super::*;
 use std::time::Duration;
 
@@ -399,6 +401,15 @@ fn save_when_loaded(
             else {
                 fail(format_args!("{agent}: empty ACP model catalog"));
             };
+            if let Ok(model) = std::env::var("BC_UI_LIVE_MODEL")
+                && workspace
+                    .model_list()
+                    .and_then(|list| list.get(&model))
+                    .is_none()
+            {
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
             if let Ok(filter) = std::env::var("BC_UI_FILTER") {
                 let matches: Vec<_> = models
                     .choices

@@ -660,6 +660,14 @@ async fn legacy_modes_are_used_without_a_mode_option() {
     assert!(
         matches!(chat.event().await, Event::Options(o) if o.mode.as_ref().unwrap().current == "read-only")
     );
+    chat.send(offer(mode_config("auto"))).await;
+    assert!(
+        matches!(chat.event().await, Event::Offered(o) if o.current().mode.as_deref() == Some("auto"))
+    );
+    chat.send(offer(model_config("fast", "low"))).await;
+    assert!(
+        matches!(chat.event().await, Event::Offered(o) if o.current().mode.as_deref() == Some("read-only"))
+    );
 }
 
 #[tokio::test]
@@ -710,15 +718,114 @@ async fn setting_notifications_do_not_acknowledge_a_pending_model_request() {
     chat.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"chat",
         "update":{"sessionUpdate":"config_option_update","configOptions":model_config("fast", "high")}
     }})).await;
-    for setting in [Setting::Model, Setting::Effort] {
-        assert!(matches!(chat.event().await, Event::Changed(s, _) if s == setting));
-        assert!(chat.session.switching());
-        assert!(chat.session.set(Setting::Model, "fast".into()).is_err());
-    }
+    assert!(
+        matches!(chat.event().await, Event::Offered(o) if o.current().effort.as_deref() == Some("high"))
+    );
+    assert!(chat.session.switching());
+    assert!(chat.session.set(Setting::Model, "fast".into()).is_err());
     chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "high")}}))
         .await;
     assert!(matches!(chat.event().await, Event::Options(o) if o.model() == Some("deep")));
     assert!(!chat.session.switching());
+}
+
+/// The models of `model_config` and one the agent added later.
+fn extended_config(model: &str) -> Value {
+    let mut config = model_config(model, "low");
+    config[0]["options"][0]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value":"new","name":"New"}));
+    config
+}
+
+fn offer(config: Value) -> Value {
+    update(json!({"sessionUpdate":"config_option_update","configOptions":config}))
+}
+
+fn offers_new_model(event: Event) -> bool {
+    matches!(event, Event::Offered(o) if o.model.as_ref().is_some_and(|m| m.get("new").is_some()))
+}
+
+#[tokio::test]
+async fn a_model_list_the_agent_sends_later_is_offered_and_usable() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "low")).await;
+    ready(&mut chat).await;
+    // An unchanged or unreadable list says nothing.
+    chat.send(offer(model_config("fast", "low"))).await;
+    chat.send(offer(json!([]))).await;
+    chat.send(offer(extended_config("fast"))).await;
+    assert!(offers_new_model(chat.event().await));
+    assert!(!chat.session.switching());
+    let catalog = &chat.store.model_catalogs().await.unwrap()[0];
+    assert!(catalog.models.iter().any(|model| model.id == "new"));
+
+    // A snapshot can drop the model control without erasing the saved catalog.
+    let effort_only = json!([model_config("fast", "low")[1]]);
+    chat.send(offer(effort_only)).await;
+    assert!(matches!(chat.event().await, Event::Offered(o) if o.model.is_none()));
+    assert_eq!(&chat.store.model_catalogs().await.unwrap()[0], catalog);
+
+    chat.send(offer(extended_config("fast"))).await;
+    assert!(offers_new_model(chat.event().await));
+    chat.session.set(Setting::Model, "new".into()).unwrap();
+    let set = chat.read().await;
+    assert_eq!(set["params"]["value"], "new");
+    chat.send(
+        json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":extended_config("new")}}),
+    )
+    .await;
+    assert!(matches!(chat.event().await, Event::Options(o) if o.model() == Some("new")));
+}
+
+#[tokio::test]
+async fn a_new_list_keeps_the_users_change_pending_and_events_stay_in_order() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "low")).await;
+    ready(&mut chat).await;
+    chat.session.set(Setting::Model, "deep".into()).unwrap();
+    let set = chat.read().await;
+    // Even an announcement of the requested value is not the command's reply.
+    chat.send(offer(extended_config("deep"))).await;
+    let update = chat.event().await;
+    assert!(matches!(&update, Event::Offered(o) if o.model() == Some("deep")));
+    assert!(offers_new_model(update));
+    assert!(chat.session.switching());
+    // The reply and a newer list in one write: the list must come last.
+    let reply = json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "low")}});
+    let after = offer(extended_config("deep"));
+    chat.peer
+        .get_mut()
+        .write_all(format!("{reply}\n{after}\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(matches!(chat.event().await, Event::Options(o) if o.model() == Some("deep")));
+    assert!(!chat.session.switching());
+    assert!(offers_new_model(chat.event().await));
+    let catalog = &chat.store.model_catalogs().await.unwrap()[0];
+    assert!(catalog.models.iter().any(|model| model.id == "new"));
+}
+
+#[tokio::test]
+async fn a_list_sent_while_the_session_opens_is_part_of_ready() {
+    let picks = Picks {
+        model: Some("deep".into()),
+        ..Picks::default()
+    };
+    let mut chat = TestChat::planned(None, picks);
+    chat.start_session(model_config("fast", "low")).await;
+    let set = chat.read().await;
+    // Before Ready: not an event of its own, `ready` would reject it.
+    chat.send(offer(extended_config("fast"))).await;
+    chat.send(json!({"jsonrpc":"2.0","id":set["id"],"result":{"configOptions":model_config("deep", "low")}}))
+        .await;
+    chat.send(offer(extended_config("deep"))).await;
+    // Ready may already be on its way when the update arrives.
+    let ready = ready(&mut chat).await;
+    if ready.options.model.unwrap().get("new").is_none() {
+        assert!(offers_new_model(chat.event().await));
+    }
 }
 
 #[tokio::test(start_paused = true)]
