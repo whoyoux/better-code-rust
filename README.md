@@ -31,7 +31,9 @@ M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w t
 Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 ([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
 Prośby o zgodę na narzędzie pokazują się w rozmowie jako karta z opcjami agenta;
-Stop anuluje oczekującą prośbę. Rozmowy (prompty, odpowiedzi, zgody, wynik tury) są
+Stop anuluje oczekującą prośbę. Każde wywołanie narzędzia ma w rozmowie własny wiersz,
+który rozwija się do wyniku lub różnic w plikach, a karta zgody na zapis pokazuje
+proponowaną zmianę. Rozmowy (prompty, odpowiedzi, narzędzia, zgody, wynik tury) są
 zapisywane i wracają po ponownym uruchomieniu; tura przerwana zamknięciem aplikacji
 jest oznaczona i nigdy nie jest wysyłana drugi raz. Rozmowa może pracować w folderze
 projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w danych
@@ -64,7 +66,8 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 Wersje testowe dla Windows, macOS i Linuksa znajdziesz w
 [Releases](https://github.com/whoyoux/better-code-rust/releases).
 Od `v0.2.0` paczki zawierają ekran Dostawcy, wybór modelu i podpisaną, notaryzowaną
-aplikację dla macOS. Instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
+aplikację dla macOS, a `v0.2.1` dodaje narzędzia w rozmowie, menu i skróty macOS
+oraz zapamiętywanie motywu. Instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
 
 Interfejs używa tych samych czcionek co T3 Code: na macOS systemowej (SF), na Windows
 i Linuksie dołączonego Intera (SIL OFL, [`crates/bc-ui/fonts`](crates/bc-ui/fonts/OFL.txt)).

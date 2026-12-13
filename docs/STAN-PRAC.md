@@ -1,6 +1,6 @@
 # Better Code Rust · stan prac
 
-Stan kodu po `a8a1391`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.2.0` (13 grudnia 2026 r.) obejmuje wszystko do czcionek jak w T3 Code. Poprzednia `v0.1.0` odpowiada `a7f2e2c`.
+Stan kodu po `a8a1391`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.2.1` (13 grudnia 2026 r.) obejmuje wszystko do poprawek po próbie na Macu; `v0.2.0` kończy się na czcionkach jak w T3 Code, a `v0.1.0` odpowiada `a7f2e2c`.
 
 **Przekazanie pracy.** Cykl pracy koordynatora i subagentów opisuje [proces pracy](PROCES-PRACY.md). Zacznij od [zadań do przekazania](#zadania-do-przekazania-równolegle). Sprawdź najnowszy stan `main` i otwarte zmiany w swoim zakresie. Opisy pomiarów poniżej dotyczą wskazanych rewizji.
 
@@ -62,7 +62,7 @@ Rewizje `b13c048`…`a8a1391` usuwają błędy z [próby v0.2.0](testy/macos-v0.
 - **Testy lokalne** (macOS 27.2 arm64): formatowanie, Clippy z `-D warnings`, 152 testy workspace, testy instalatora i `xtask test-release`.
 - **Na urządzeniu:** lokalna paczka `.app` z programem debug i oddzielnym katalogiem danych. Narzędzia, diff, zgodę, limit i historię po restarcie przeszedł skryptowany agent ACP podstawiony przez `BETTER_CODE_AGENTS_DIR`, bez kont dostawców.
 - **Migracja:** kopia bazy z próby v0.2.0 (schemat 7) otwiera się jako schemat 10. Zgody zapisane wcześniej nie mają miejsca w tekście i zostają pod odpowiedzią. v0.2.0 nie otworzy bazy po migracji; kopia sprzed niej zostaje w katalogu danych.
-- **Nie sprawdzono:** prawdziwych adapterów (format wyjścia poleceń Codex i komunikaty limitu przyjęto z kodu adapterów), Windows i Linuksa poza CI, nowego wydania. Opublikowane v0.2.0 tych poprawek nie zawiera.
+- **Nie sprawdzono:** prawdziwych adapterów (format wyjścia poleceń Codex i komunikaty limitu przyjęto z kodu adapterów), Windows i Linuksa poza CI. Poprawki są w wydaniu `v0.2.1`; v0.2.0 ich nie zawiera.
 
 ## Narzędzia wydaniowe · 13 grudnia 2026
 
