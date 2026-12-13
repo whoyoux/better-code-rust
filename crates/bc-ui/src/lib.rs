@@ -1,6 +1,7 @@
 mod activity;
 mod assets;
 mod diff;
+mod files;
 mod fonts;
 mod identity;
 mod menus;
@@ -30,7 +31,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-actions!(better_code, [NewChat, OpenFolder, OpenSettings]);
+actions!(
+    better_code,
+    [NewChat, OpenFolder, OpenSettings, ToggleFiles]
+);
 
 /// Production B3 icon shared by the title bar and the Linux window.
 const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
@@ -58,15 +62,16 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
             gpui_kit::init(cx);
             theme::install(&startup.themes, cx);
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
-            let (new, open, settings) = if cfg!(target_os = "macos") {
-                ("cmd-n", "cmd-o", "cmd-,")
+            let (new, open, settings, files) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-o", "cmd-,", "cmd-shift-e")
             } else {
-                ("ctrl-n", "ctrl-o", "ctrl-,")
+                ("ctrl-n", "ctrl-o", "ctrl-,", "ctrl-shift-e")
             };
             cx.bind_keys([
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
+                KeyBinding::new(files, ToggleFiles, None),
             ]);
             if cfg!(target_os = "macos") {
                 menus::install(cx);
@@ -686,6 +691,9 @@ struct Workspace {
     settings: settings::Settings,
     /// Settings replaces the conversation pane; the sidebar stays.
     settings_open: bool,
+    /// The file panel beside the conversation, for the active chat's folder.
+    files_open: bool,
+    files: Option<Entity<files::FilePanel>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -787,6 +795,8 @@ impl Workspace {
             disabled,
             settings: settings::Settings::new(profiles.len()),
             settings_open: false,
+            files_open: false,
+            files: None,
             color_mode: startup.color_mode,
             _subscriptions: [subscription, search_subscription, appearance_subscription],
         }
@@ -1138,6 +1148,24 @@ impl Workspace {
     }
 
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
+        // The agent may have changed files: show them as they are now.
+        let touched = match &event {
+            Event::Finished(..) => true,
+            Event::Tool(_, call) => {
+                call.status.finished()
+                    && !matches!(
+                        call.kind,
+                        bc_engine::ToolKind::Read
+                            | bc_engine::ToolKind::Search
+                            | bc_engine::ToolKind::Think
+                            | bc_engine::ToolKind::Fetch
+                    )
+            }
+            _ => false,
+        };
+        if touched {
+            self.refresh_files(key, cx);
+        }
         if let Some(chat) = self.preview.as_mut().filter(|chat| chat.key == key) {
             chat.receive(event, cx);
             let (profile, options) = (chat.profile, chat.options.clone());
@@ -1174,6 +1202,64 @@ impl Workspace {
         if let Some((profile, options)) = named {
             self.remember_names(profile, &options, cx);
         }
+    }
+
+    fn chat_folder(&self, chat: &Chat) -> Option<PathBuf> {
+        let workdir = chat
+            .project
+            .clone()
+            .map_or(Workdir::Scratch(chat.thread), Workdir::Project);
+        self.engine.folder(&workdir).ok()
+    }
+
+    fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        self.files_open = !self.files_open;
+        if self.files_open {
+            // Opened again: read the folder as it is now.
+            if let Some(panel) = &self.files {
+                panel.update(cx, |panel, cx| panel.refresh(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The panel shows the active chat's folder.
+    fn sync_files(&mut self, cx: &mut Context<Self>) {
+        if !self.files_open || self.settings_open {
+            return;
+        }
+        let Some(root) = self.chat_folder(&self.chats[self.active]) else {
+            self.files = None;
+            return;
+        };
+        if self
+            .files
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).root == root)
+        {
+            return;
+        }
+        let engine = self.engine.clone();
+        self.files = Some(cx.new(|cx| files::FilePanel::new(engine, root, cx)));
+    }
+
+    fn refresh_files(&mut self, key: usize, cx: &mut Context<Self>) {
+        let Some(panel) = self.files.clone().filter(|_| self.files_open) else {
+            return;
+        };
+        let Some(folder) = self
+            .chats
+            .iter()
+            .find(|chat| chat.key == key)
+            .and_then(|chat| self.chat_folder(chat))
+        else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            if panel.root == folder {
+                panel.refresh(cx);
+            }
+        });
     }
 
     /// Keeps the names of the values in effect, for the next start.

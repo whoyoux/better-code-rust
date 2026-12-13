@@ -44,6 +44,13 @@ pub fn data_dir() -> Result<std::path::PathBuf> {
     })
 }
 
+/// The own folder of a chat without a project, under `data/scratch`.
+pub fn scratch_dir(thread: bc_core::ThreadId) -> Result<std::path::PathBuf> {
+    Ok(data_dir()?
+        .join("scratch")
+        .join(format!("{:032x}", thread.0)))
+}
+
 struct ChildGuard(Box<dyn ChildWrapper>);
 
 impl Drop for ChildGuard {
@@ -65,9 +72,7 @@ fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
             Ok(path.clone())
         }
         Workdir::Scratch(thread) => {
-            let path = data_dir()?
-                .join("scratch")
-                .join(format!("{:032x}", thread.0));
+            let path = scratch_dir(*thread)?;
             std::fs::create_dir_all(&path)
                 .with_context(|| format!("Nie można utworzyć katalogu {}.", path.display()))?;
             Ok(path)

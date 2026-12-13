@@ -200,6 +200,13 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 workspace.collapsed.insert(project);
             });
         }
+        if let Some(folder) = std::env::var_os("BC_UI_FILES") {
+            view.update(cx, |workspace, cx| {
+                workspace.chats[workspace.active].project = Some(PathBuf::from(folder));
+                workspace.files_open = true;
+                cx.notify();
+            });
+        }
         if std::env::var_os("BC_UI_HISTORY").is_some() {
             // Open the most recent saved thread (listed right below the fresh chat).
             view.update(cx, |workspace, cx| {
@@ -249,9 +256,24 @@ fn save_when_loaded(
                 .providers
                 .iter()
                 .all(|p| p.checking.is_none());
-        if !ready {
+        let files = workspace.files.clone().filter(|_| workspace.files_open);
+        let files_ready = match &files {
+            Some(panel) => panel.read(cx).settled(),
+            None => !workspace.files_open,
+        };
+        if !ready || !files_ready {
             save_when_loaded(view, output, window, cx);
             return;
+        }
+        if let (Some(panel), Ok(file)) = (files, std::env::var("BC_UI_FILE")) {
+            // Once: the next round waits for the preview and saves.
+            static REVEALED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !REVEALED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                panel.update(cx, |panel, cx| panel.reveal(&file, cx));
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
         }
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             assert_eq!(chat.profile.name, agent);

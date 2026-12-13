@@ -1,4 +1,5 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
+pub mod files;
 pub mod providers;
 mod pump;
 pub mod secrets;
@@ -21,6 +22,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+pub use files::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
@@ -336,6 +338,7 @@ pub struct EngineHandle {
     driver: Arc<dyn AgentDriver>,
     store: Arc<dyn StateStore>,
     providers: Option<Arc<dyn Providers>>,
+    files: Option<Arc<dyn ProjectFiles>>,
 }
 
 impl EngineHandle {
@@ -345,7 +348,47 @@ impl EngineHandle {
             driver,
             store,
             providers: None,
+            files: None,
         }
+    }
+
+    /// Adds the read-only file panel (see [`files`]).
+    pub fn with_files(mut self, files: Arc<dyn ProjectFiles>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    fn file_ops(&self) -> Result<Arc<dyn ProjectFiles>> {
+        self.files
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Ta kompilacja nie ma panelu plików."))
+    }
+
+    /// The folder the agent of a chat works in.
+    pub fn folder(&self, workdir: &Workdir) -> Result<PathBuf> {
+        match workdir {
+            Workdir::Project(path) => Ok(path.clone()),
+            Workdir::Scratch(thread) => self.file_ops()?.scratch(*thread),
+        }
+    }
+
+    pub fn list_files(
+        &self,
+        root: PathBuf,
+        dir: PathBuf,
+    ) -> BoxFuture<'static, Result<Vec<FileEntry>>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move { files?.list(root, dir).await }))
+    }
+
+    pub fn read_file(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move { files?.read(root, path).await }))
+    }
+
+    pub fn git_changes(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move { files?.git(root).await }))
     }
 
     /// Adds provider status, installation and sign-in (see [`providers`]).

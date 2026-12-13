@@ -783,10 +783,12 @@ version = "0.2.1"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
+ "bc-core",
  "bc-engine",
  "cap-fs-ext",
  "cap-std",
  "directories",
+ "futures",
  "keyring-core",
  "process-wrap",
  "serde_json",

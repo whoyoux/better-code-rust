@@ -14,7 +14,11 @@ use gpui_kit::component::{
     text::TextView,
     v_flex,
 };
-use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
+use gpui_kit::{
+    assets::IconName as Glyph,
+    base::{Selectable as _, SelectableText},
+    prelude::FluentBuilder as _,
+};
 
 /// Width of the conversation column (T3: max-w-3xl).
 const COLUMN: f32 = 768.;
@@ -379,6 +383,19 @@ impl Workspace {
                         .child(chat.status()),
                 )
             })
+            .child(
+                Button::new("toggle-files")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Glyph::FolderTree))
+                    .selected(self.files_open)
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "Pliki (⌘⇧E)"
+                    } else {
+                        "Pliki (Ctrl+Shift+E)"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
+            )
     }
 
     fn composer(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1013,6 +1030,11 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_files(cx);
+        let files = self
+            .files
+            .clone()
+            .filter(|_| self.files_open && !self.settings_open);
         let p = palette(cx).clone();
         let chat = &self.chats[self.active];
         let empty = !chat.started();
@@ -1037,6 +1059,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.new_chat(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
             .child(
                 TitleBar::new().child(
                     h_flex().gap_2().child(logo()).child(
@@ -1118,7 +1141,8 @@ impl Render for Workspace {
                                 .when(empty, |s| s.child(div().flex_1()).child(div().flex_1()))
                                 .child(div().h(px(16.)).flex_shrink_0()),
                         )
-                    }),
+                    })
+                    .children(files),
             )
     }
 }

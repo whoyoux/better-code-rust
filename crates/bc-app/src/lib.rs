@@ -11,6 +11,7 @@ pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> 
         store,
     )
     .with_providers(Arc::new(providers::LocalProviders(launcher)))
+    .with_files(Arc::new(bc_platform::files::LocalFiles))
 }
 
 /// The user's database, or an in-memory store with a warning to show when it

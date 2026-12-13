@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Maximum size of a document, including its UTF-8 BOM if present.
 pub const MAX_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
 
+mod project;
+pub use project::LocalFiles;
+
 static NEXT_WORKSPACE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// An open handle to a caller-selected workspace. Each instance scopes its own revisions.

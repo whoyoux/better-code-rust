@@ -39,7 +39,12 @@ gpui_kit::assets::icon_assets!(
         Trash,
         ArrowRight,
         Globe,
-        Wrench
+        Wrench,
+        FolderTree,
+        Folder,
+        FolderOpen,
+        File,
+        GitBranch
     ]
 );
 
