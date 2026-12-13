@@ -331,6 +331,19 @@ fn save_when_loaded(
         tick(window, cx, move |window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
+            // GPUI's Linux backends can present a window but lack render_to_image.
+            // In CI verify the actual compositor and a laid-out window instead.
+            #[cfg(target_os = "linux")]
+            if let Ok(expected) = std::env::var("BC_UI_COMPOSITOR") {
+                assert_eq!(cx.compositor_name(), expected);
+                let size = window.viewport_size();
+                assert!(size.width > px(0.) && size.height > px(0.));
+                window.present_if_needed();
+                std::fs::write(output, &expected).unwrap_or_else(|e| fail(e));
+                eprintln!("visual-test: {expected} {size:?}");
+                cx.quit();
+                return;
+            }
             let frame = window.render_to_image().unwrap_or_else(|e| fail(e));
             if frame.width() == 0 || frame.height() == 0 {
                 fail("empty GPUI frame");

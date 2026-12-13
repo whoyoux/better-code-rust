@@ -43,3 +43,17 @@ jobs:
       # `cargo test` also builds every binary and example, so no separate build step.
       - run: cargo test --workspace --locked
       - run: cargo test --locked -p bc-app --example install_agents
+      - name: Prepare offline Linux desktop tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth weston mesa-vulkan-drivers fonts-dejavu-core
+          cargo build --locked -p bc-app --features bc-ui/visual-test --bin better-code --example acp_probe
+      - name: GPUI on X11 and Wayland with offline ACP
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          failed=0
+          for backend in X11 Wayland; do
+            bash scripts/tests/linux-desktop.sh "$backend" || failed=1
+          done
+          exit "$failed"
