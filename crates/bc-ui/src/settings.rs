@@ -6,6 +6,7 @@ use super::*;
 use crate::identity::{agent_description, agent_label, agent_mark, agent_terms};
 use crate::theme::{self, Palette, ThemeFiles, palette};
 use bc_engine::providers::NODE_MAJOR;
+use bc_engine::secrets::{ApiKey, SecretError};
 use bc_engine::{
     AuthKind, AuthMethod, InstallEvent, InstallPlan, LoginOutcome, Logout, LogoutOutcome,
     ProviderState, ProviderStatus,
@@ -14,6 +15,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::Input,
     switch::Switch,
     v_flex,
 };
@@ -54,6 +56,8 @@ pub(crate) struct Settings {
     pub(crate) selected: usize,
     /// One per profile, in the same order.
     pub(crate) providers: Vec<Provider>,
+    key_input: Entity<InputState>,
+    _key_subscription: Subscription,
     log_scroll: ScrollHandle,
     /// Where the theme choice is saved and reloaded from.
     themes: Option<Arc<dyn ThemeFiles>>,
@@ -64,8 +68,29 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    pub(crate) fn new(count: usize, themes: Option<Arc<dyn ThemeFiles>>) -> Self {
+    pub(crate) fn new(
+        count: usize,
+        themes: Option<Arc<dyn ThemeFiles>>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Wpisz lub wklej klucz API")
+        });
+        #[cfg(feature = "visual-test")]
+        if std::env::var("BC_UI_SETTINGS").as_deref() == Ok("1")
+            && std::env::var("BC_UI_STEP").as_deref() == Ok("key")
+        {
+            key_input.update(cx, |input, cx| {
+                input.set_value("fake-visual-key", window, cx)
+            });
+        }
+        let subscription = cx.observe(&key_input, |_, _, cx| cx.notify());
         Self {
+            key_input,
+            _key_subscription: subscription,
             page: Page::Providers,
             selected: 0,
             providers: (0..count).map(|_| Provider::default()).collect(),
@@ -73,6 +98,17 @@ impl Settings {
             themes,
             theme_problems: Vec::new(),
             theme_task: None,
+        }
+    }
+
+    pub(crate) fn clear_key(&mut self, window: &mut Window, cx: &mut App) {
+        // set_value also discards GPUI's undo history.
+        self.key_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some(provider) = self.providers.get_mut(self.selected)
+            && matches!(provider.step, Step::ConfirmDeleteKey)
+        {
+            provider.step = Step::Idle;
         }
     }
 }
@@ -87,6 +123,7 @@ pub(crate) struct Provider {
     /// npm output of the last installation.
     pub(crate) log: Vec<String>,
     pub(crate) note: Option<Note>,
+    key_error: Option<SecretError>,
 }
 
 /// The one action in progress for a provider. Dropping a task stops waiting
@@ -101,6 +138,8 @@ pub(crate) enum Step {
     SigningIn(AuthMethod, #[allow(dead_code)] Task<()>),
     ConfirmLogout,
     SigningOut(#[allow(dead_code)] Task<()>),
+    ConfirmDeleteKey,
+    UpdatingKey(#[allow(dead_code)] Task<()>),
 }
 
 /// The result of the last action, with a command for the user to run or copy.
@@ -147,7 +186,7 @@ fn tone_color(tone: Tone, p: &Palette) -> Hsla {
 }
 
 /// Headline and detail of a status, as in T3's `providerStatus.ts`.
-fn summary(status: Option<&ProviderStatus>) -> (String, Option<String>, Tone) {
+fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Option<String>, Tone) {
     let Some(status) = status else {
         return (
             "Sprawdzanie…".into(),
@@ -184,11 +223,21 @@ fn summary(status: Option<&ProviderStatus>) -> (String, Option<String>, Tone) {
         ),
         ProviderState::NotSignedIn => (
             "Niezalogowany".into(),
-            Some("Zaloguj się narzędziem dostawcy.".into()),
+            Some(
+                if supports_key {
+                    "Podaj klucz API lub zaloguj się narzędziem dostawcy."
+                } else {
+                    "Zaloguj się narzędziem dostawcy."
+                }
+                .into(),
+            ),
             Tone::Warning,
         ),
         ProviderState::NeedsAttention(reason) => {
             ("Wymaga uwagi".into(), Some(reason.clone()), Tone::Warning)
+        }
+        ProviderState::Ready if supports_key && status.api_key == Ok(true) => {
+            ("Gotowy".into(), Some("Klucz API".into()), Tone::Ready)
         }
         ProviderState::Ready => ("Gotowy".into(), Some("Zalogowano".into()), Tone::Ready),
     }
@@ -239,12 +288,14 @@ impl Workspace {
     }
 
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
     pub(crate) fn check_provider(&mut self, index: usize, deep: bool, cx: &mut Context<Self>) {
+        self.settings.providers[index].key_error = None;
         let profile = self.profiles[index];
         let request = self.engine.provider_status(profile, deep);
         let task = cx.spawn(async move |this, cx| {
@@ -506,7 +557,10 @@ impl Workspace {
                 .when(selected, |s| s.bg(p.control_hover))
                 .hover(|s| s.bg(p.row_hover).text_color(p.text))
                 .child(page.title())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.settings.page != page {
+                        this.settings.clear_key(window, cx);
+                    }
                     this.settings.page = page;
                     cx.notify();
                 }))
@@ -581,10 +635,11 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Dostawcy"),
                     )
-                    .child(div().text_sm().text_color(p.text_muted).child(
-                        "Agenci, z którymi rozmawiasz. Włącz dostawcę, zainstaluj jego adapter \
-                         i zaloguj się narzędziem dostawcy.",
-                    )),
+                    .child(
+                        div().text_sm().text_color(p.text_muted).child(
+                            "Włącz dostawcę, zainstaluj adapter i wybierz sposób logowania.",
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -838,7 +893,8 @@ impl Workspace {
         let provider = &self.settings.providers[index];
         let enabled = self.provider_enabled(profile.name);
         let selected = index == self.settings.selected;
-        let (headline, detail, tone) = summary(provider.status.as_ref());
+        let (headline, detail, tone) =
+            summary(provider.status.as_ref(), profile.api_key_env().is_some());
         let line = match detail {
             Some(detail) => format!("{headline} · {detail}"),
             None => headline,
@@ -848,7 +904,7 @@ impl Workspace {
             .as_ref()
             .and_then(|s| s.adapter_version.as_ref())
             .map(|v| format!("v{v}"));
-        let installing = matches!(provider.step, Step::Installing(_));
+        let busy = matches!(provider.step, Step::Installing(_) | Step::UpdatingKey(_));
         h_flex()
             .id(("provider", index))
             .w_full()
@@ -911,18 +967,22 @@ impl Workspace {
                 Switch::new(("enable", index))
                     .small()
                     .checked(enabled)
-                    .disabled(installing)
+                    .disabled(busy)
                     .tooltip(if enabled {
                         "Wyłącz dostawcę"
                     } else {
                         "Włącz dostawcę"
                     })
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                        this.settings.clear_key(window, cx);
                         this.settings.selected = index;
                         this.set_enabled(index, *checked, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.settings.selected != index {
+                    this.settings.clear_key(window, cx);
+                }
                 this.settings.selected = index;
                 cx.notify();
             }))
@@ -933,10 +993,13 @@ impl Workspace {
         let label = agent_label(profile.name);
         let provider = &self.settings.providers[index];
         let status = provider.status.as_ref();
-        let (headline, detail, tone) = summary(status);
+        let (headline, detail, tone) = summary(status, profile.api_key_env().is_some());
         let checking = provider.checking.is_some();
         // A check cannot replace the adapter folder under npm or a sign-out.
-        let busy = matches!(provider.step, Step::Installing(_) | Step::SigningOut(_));
+        let busy = matches!(
+            provider.step,
+            Step::Installing(_) | Step::SigningOut(_) | Step::UpdatingKey(_)
+        );
         let enabled = self.provider_enabled(profile.name);
         let mono = cx.theme().mono_font_family.clone();
         let checked = if checking {
@@ -1021,6 +1084,9 @@ impl Workspace {
             );
         let mut sections: Vec<AnyElement> = Vec::new();
         if let Some(status) = status.filter(|_| enabled) {
+            if profile.api_key_env().is_some() {
+                sections.push(self.api_key_section(index, status, p, cx));
+            }
             if !node_missing {
                 sections.push(self.install_section(index, status, p, mono.clone(), cx));
             }
@@ -1279,6 +1345,167 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn update_key(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = &self.settings.providers[index];
+        if self.settings.selected != index || provider.checking.is_some() {
+            return;
+        }
+        let key = match provider.step {
+            Step::ConfirmDeleteKey => None,
+            Step::Idle => {
+                // Materialize the input once, directly into a zeroizing buffer.
+                let result = ApiKey::new(self.settings.key_input.read(cx).text().to_string());
+                self.settings.clear_key(window, cx);
+                match result {
+                    Ok(key) => Some(key),
+                    Err(error) => {
+                        self.settings.providers[index].key_error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
+        let saved = key.is_some();
+        let profile = self.profiles[index];
+        let request = self.engine.update_api_key(profile, key);
+        let task = cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let provider = &mut this.settings.providers[index];
+                provider.step = Step::Idle;
+                match result {
+                    Ok(()) => {
+                        if let Some(status) = &mut provider.status {
+                            status.api_key = Ok(saved);
+                        }
+                        if profile.api_key_env().is_some() {
+                            for chat in &mut this.chats {
+                                if chat.profile.id == profile.id && !chat.busy() {
+                                    chat.reset_connection();
+                                }
+                            }
+                        }
+                        this.check_provider(index, false, cx);
+                    }
+                    Err(error) => provider.key_error = Some(error),
+                }
+                cx.notify();
+            });
+        });
+        self.settings.providers[index].note = None;
+        self.settings.providers[index].key_error = None;
+        self.set_step(index, Step::UpdatingKey(task), cx);
+    }
+
+    fn api_key_section(
+        &self,
+        index: usize,
+        status: &ProviderStatus,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let provider = &self.settings.providers[index];
+        let idle = matches!(provider.step, Step::Idle) && provider.checking.is_none();
+        let saved = status.api_key == Ok(true);
+        let mut body = section("Klucz API", p);
+        if matches!(provider.step, Step::ConfirmDeleteKey) {
+            return body
+                .child(
+                    confirm_card(p)
+                        .child(div().text_sm().child(format!(
+                            "Usunąć klucz API dla {} z systemowego magazynu kluczy?",
+                            agent_label(self.profiles[index].name)
+                        )))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("delete-key-confirm")
+                                        .danger()
+                                        .small()
+                                        .label("Usuń klucz")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.update_key(index, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("delete-key-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label("Anuluj")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_step(index, Step::Idle, cx)
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
+        let empty = self.settings.key_input.read(cx).text().len() == 0;
+        body = body.child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.settings.key_input).small().disabled(!idle)),
+                )
+                .child(
+                    Button::new("save-key")
+                        .primary()
+                        .small()
+                        .label("Zapisz")
+                        .disabled(!idle || empty)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.update_key(index, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("delete-key")
+                        .outline()
+                        .small()
+                        .label("Usuń")
+                        .disabled(!idle || !saved)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settings.clear_key(window, cx);
+                            this.set_step(index, Step::ConfirmDeleteKey, cx)
+                        })),
+                ),
+        );
+        let mut state = match status.api_key {
+            _ if matches!(provider.step, Step::UpdatingKey(_)) => "Zapisywanie zmian…".into(),
+            Ok(true) => "Klucz zapisany".into(),
+            Ok(false) => "Brak klucza".into(),
+            Err(error) => error.to_string(),
+        };
+        if status.api_key.is_ok() {
+            state.push_str(" · Systemowy magazyn kluczy. Zmiany dotyczą nowych połączeń.");
+        }
+        body.when_some(provider.key_error, |s, error| {
+            s.child(
+                div()
+                    .text_xs()
+                    .text_color(tone_color(Tone::Error, p))
+                    .child(error.to_string()),
+            )
+        })
+        .child(
+            div()
+                .text_xs()
+                .text_color(if status.api_key.is_err() {
+                    tone_color(Tone::Error, p)
+                } else {
+                    p.text_muted
+                })
+                .child(state),
+        )
+        .into_any_element()
+    }
+
     fn sign_in_section(
         &self,
         index: usize,
@@ -1290,6 +1517,12 @@ impl Workspace {
         let provider = &self.settings.providers[index];
         let label = agent_label(self.profiles[index].name);
         let ready = status.state == ProviderState::Ready;
+        if ready && status.api_key == Ok(true) && self.profiles[index].api_key_env().is_some() {
+            let hint = "Adapter użyje klucza API przy nowym połączeniu. Aby wrócić do logowania przez konto, usuń klucz.";
+            return section("Logowanie", p)
+                .child(div().text_sm().text_color(p.text_muted).child(hint))
+                .into_any_element();
+        }
         let idle = matches!(provider.step, Step::Idle);
         let mut body =
             section("Logowanie", p)
@@ -1444,47 +1677,42 @@ impl Workspace {
                         .child("Wylogowywanie…"),
                 );
             }
-            Step::Idle | Step::ConfirmInstall(_) | Step::Installing(_) => {}
+            Step::Idle
+            | Step::ConfirmInstall(_)
+            | Step::Installing(_)
+            | Step::ConfirmDeleteKey
+            | Step::UpdatingKey(_) => {}
         }
         if !ready {
-            let methods = status.auth_methods.iter().enumerate().map(|(i, method)| {
-                let soon = matches!(method.kind, AuthKind::ApiKey | AuthKind::EnvVar(_));
-                let terminal = matches!(method.kind, AuthKind::Terminal(_));
-                let chosen = method.clone();
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .py_2()
-                    .when(i > 0, |s| s.border_t_1().border_color(p.border))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if soon { p.text_muted } else { p.text })
-                                    .child(method.name.clone()),
-                            )
-                            .when_some(method.description.clone(), |s, text| {
-                                s.child(div().text_xs().text_color(p.text_muted).child(text))
-                            }),
-                    )
-                    .when(soon, |s| {
-                        s.child(
-                            div()
-                                .px_2()
-                                .py_0p5()
-                                .rounded(px(6.))
-                                .bg(p.control_hover)
-                                .text_xs()
-                                .text_color(p.text_muted)
-                                .child("Klucz API · wkrótce"),
+            let methods = status
+                .auth_methods
+                .iter()
+                .filter(|m| matches!(m.kind, AuthKind::Agent | AuthKind::Terminal(_)))
+                .enumerate()
+                .map(|(i, method)| {
+                    let terminal = matches!(method.kind, AuthKind::Terminal(_));
+                    let chosen = method.clone();
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .py_2()
+                        .when(i > 0, |s| s.border_t_1().border_color(p.border))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .child(method.name.clone()),
+                                )
+                                .when_some(method.description.clone(), |s, text| {
+                                    s.child(div().text_xs().text_color(p.text_muted).child(text))
+                                }),
                         )
-                    })
-                    .when(!soon, |s| {
-                        s.child(
+                        .child(
                             Button::new(("login", i))
                                 .outline()
                                 .small()
@@ -1503,8 +1731,7 @@ impl Workspace {
                                     this.ask_login(index, chosen.clone(), cx)
                                 })),
                         )
-                    })
-            });
+                });
             body = body.child(v_flex().w_full().children(methods));
         } else if idle {
             body = body.child(match status.logout {
@@ -1670,21 +1897,28 @@ mod tests {
     #[test]
     fn summaries_follow_t3_headlines() {
         let status = |state| ProviderStatus::new("Codex", state);
-        assert_eq!(summary(None).0, "Sprawdzanie…");
+        assert_eq!(summary(None, true).0, "Sprawdzanie…");
         let old = status(ProviderState::NodeMissing {
             found: Some("v20.1.0".into()),
         });
         assert_eq!(
-            summary(Some(&old)).0,
+            summary(Some(&old), true).0,
             format!("Brak Node.js {NODE_MAJOR}+ (znaleziono v20.1.0)")
         );
         let attention = status(ProviderState::NeedsAttention("limit".into()));
-        let (headline, detail, _) = summary(Some(&attention));
+        let (headline, detail, _) = summary(Some(&attention), true);
         assert_eq!(
             (headline.as_str(), detail.as_deref()),
             ("Wymaga uwagi", Some("limit"))
         );
-        assert_eq!(summary(Some(&status(ProviderState::Ready))).0, "Gotowy");
+        let mut ready = status(ProviderState::Ready);
+        assert_eq!(summary(Some(&ready), true).0, "Gotowy");
+        ready.api_key = Ok(true);
+        assert_eq!(summary(Some(&ready), true).1.as_deref(), Some("Klucz API"));
+        assert_eq!(
+            summary(Some(&ready), false).1.as_deref(),
+            Some("Zalogowano")
+        );
         assert!(!installed(&status(ProviderState::NotInstalled)));
         assert!(installed(&status(ProviderState::NotSignedIn)));
     }

@@ -199,6 +199,16 @@ pub struct Process {
 
 pub trait Launcher: Send + Sync {
     fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process>;
+
+    /// Conversations and explicit session probes may use a stored key.
+    /// Passive inspection and account login/logout always use plain launch.
+    fn launch_session(
+        &self,
+        profile: Profile,
+        workdir: &Workdir,
+    ) -> BoxFuture<'static, Result<Process>> {
+        Box::pin(std::future::ready(self.launch(profile, workdir)))
+    }
 }
 
 pub struct Prompt {

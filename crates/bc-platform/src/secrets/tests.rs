@@ -10,6 +10,127 @@ fn isolated_store() -> SystemSecretStore {
     }
 }
 
+const CODEX: Profile = Profile {
+    id: "codex",
+    name: "Codex",
+    package: "@agentclientprotocol/codex-acp",
+    entry: "@agentclientprotocol/codex-acp/dist/index.js",
+    model_env: "TEST",
+    args: &[],
+    env: &[],
+    stdin_keepalive: false,
+    sign_in: bc_engine::SignInCheck {
+        script: "unused",
+        args: &[],
+        reply: bc_engine::SignInReply::JsonLoggedIn,
+    },
+    cli_logout: &[],
+};
+const CLAUDE: Profile = Profile {
+    id: "claude",
+    name: "Claude Code",
+    package: "@agentclientprotocol/claude-agent-acp",
+    entry: "@agentclientprotocol/claude-agent-acp/dist/index.js",
+    ..CODEX
+};
+
+/// Re-execute just this test as a stand-in for the adapter, with an empty
+/// inherited environment. Do not read any user-supplied environment keys.
+#[test]
+fn adapter_child() {
+    let Ok(id) = std::env::var("BC_TEST_ADAPTER") else {
+        return;
+    };
+    let codex = std::env::var("CODEX_API_KEY").ok();
+    let claude = std::env::var("ANTHROPIC_API_KEY").ok();
+    assert!(std::env::var_os("OPENAI_API_KEY").is_none());
+    assert!(std::env::args().all(|arg| !arg.contains("fake-")));
+    match id.as_str() {
+        "codex" => {
+            assert!(codex.as_deref() == Some(FAKE) && claude.is_none());
+            let config = std::env::var("CODEX_CONFIG").unwrap();
+            assert!(!config.contains(FAKE));
+            let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+            let provider = config["model_provider"].as_str().unwrap();
+            assert_eq!(
+                config["model_providers"][provider]["env_key"],
+                "CODEX_API_KEY"
+            );
+        }
+        "claude" => assert!(claude.as_deref() == Some("fake-claude") && codex.is_none()),
+        _ => assert!(codex.is_none() && claude.is_none()),
+    }
+}
+
+#[tokio::test]
+async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
+    let store = isolated_store();
+    for (id, value) in [
+        ("codex", FAKE),
+        ("claude", "fake-claude"),
+        ("kilo", "fake-kilo"),
+    ] {
+        store
+            .write(id, &ApiKey::new(value.into()).unwrap())
+            .unwrap();
+    }
+    let kilo = Profile {
+        id: "kilo",
+        ..CODEX
+    };
+    for (profile, expected) in [
+        (CLAUDE, "claude"),
+        (CODEX, "codex"),
+        (kilo, "none"),
+        (
+            Profile {
+                id: "claude",
+                ..CODEX
+            },
+            "none",
+        ),
+        (
+            Profile {
+                args: &["--cli"],
+                ..CLAUDE
+            },
+            "none",
+        ),
+    ] {
+        let key = AdapterKey::read(&store, profile).unwrap();
+        let command = CommandWrap::with_new(std::env::current_exe().unwrap(), |cmd| {
+            cmd.env_clear()
+                .env("BC_TEST_ADAPTER", expected)
+                .args(["--exact", "secrets::tests::adapter_child"])
+                .stdout(std::process::Stdio::null());
+        });
+        assert!(!format!("{profile:?} {command:?} {key:?}").contains("fake-"));
+        let mut child = spawn_adapter(command, key.as_ref()).unwrap();
+        assert!(child.wait().await.unwrap().success());
+    }
+    store.delete("codex").unwrap();
+    assert!(AdapterKey::read(&store, CODEX).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn spawn_failures_and_acp_echoes_never_include_the_key() {
+    use tokio::io::AsyncReadExt;
+    let store = isolated_store();
+    store
+        .write("codex", &ApiKey::new(FAKE.into()).unwrap())
+        .unwrap();
+    let key = AdapterKey::read(&store, CODEX).unwrap();
+    let command = CommandWrap::with_new("missing-better-code-adapter-test", |_| {});
+    let err = spawn_adapter(command, key.as_ref()).unwrap_err();
+    assert!(!format!("{err:#} {err:?}").contains(FAKE));
+    let echo = b"{\"error\":{\"message\":\"fake-api-key-123\"}}\n{\"params\":[\"\\u0066ake-api-key-123\"]}\n";
+    let mut output = protect_output(echo.as_slice(), key);
+    let mut result = String::new();
+    output.read_to_string(&mut result).await.unwrap();
+    assert!(!result.contains("api-key-123"));
+    assert_eq!(result.matches("[REDACTED]").count(), 2);
+}
+
 fn fail_next(store: &SystemSecretStore, error: Error) {
     store
         .with_entry("codex", |entry| {

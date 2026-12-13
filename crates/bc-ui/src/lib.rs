@@ -836,7 +836,7 @@ impl Workspace {
             model_search,
             input,
             disabled,
-            settings: settings::Settings::new(profiles.len(), startup.theme_files),
+            settings: settings::Settings::new(profiles.len(), startup.theme_files, window, cx),
             settings_open: false,
             files_open: false,
             files: None,
@@ -884,6 +884,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.preview = None;
         self.open_menu = None;
@@ -1184,6 +1185,7 @@ impl Workspace {
     }
 
     fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.preview = None;
         if self.chats[self.active].started() {

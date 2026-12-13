@@ -45,6 +45,22 @@ fn offers_logout(init: &Value) -> bool {
         .is_some_and(Value::is_object)
 }
 
+#[test]
+fn codex_key_is_never_an_interactive_account_method() {
+    let profile = crate::PROFILES
+        .iter()
+        .copied()
+        .find(|p| p.id == "codex")
+        .unwrap();
+    let init = json!({"authMethods":[
+        {"id":"api-key","_meta":{"api-key":{"provider":"openai"}}},
+        {"id":"api-key","type":"agent"}
+    ]});
+    let methods = methods(&init, profile, &CommandLine::default());
+    assert_eq!(methods.len(), 2);
+    assert!(methods.iter().all(|m| m.kind == AuthKind::ApiKey));
+}
+
 /// Client capabilities that make adapters list their terminal sign-in:
 /// ACP `auth.terminal` (Claude) and the older `_meta["terminal-auth"]` (Kilo).
 fn initialize_params() -> Value {
@@ -90,6 +106,9 @@ pub async fn authenticate(
     folder: &Path,
     method: &str,
 ) -> Result<()> {
+    if method == "api-key" {
+        bail!("Użyj pola „Klucz API” w ustawieniach dostawcy.");
+    }
     run(
         launcher,
         profile,
@@ -114,7 +133,12 @@ async fn run(
     folder: &Path,
     action: Action,
 ) -> Result<Reply> {
-    let process = launcher.launch(profile, &Workdir::Project(folder.to_path_buf()))?;
+    let workdir = Workdir::Project(folder.to_path_buf());
+    let process = if matches!(action, Action::Inspect { deep: true }) {
+        launcher.launch_session(profile, &workdir).await?
+    } else {
+        launcher.launch(profile, &workdir)?
+    };
     let cwd = process.directory;
     let transport = acp::ByteStreams::new(process.input.compat_write(), process.output.compat());
     let client = acp::Client
@@ -254,7 +278,7 @@ pub fn methods(init: &Value, profile: Profile, adapter: &CommandLine) -> Vec<Aut
                         let mut command = adapter.clone();
                         command.args.extend(args);
                         AuthKind::Terminal(command)
-                    } else if meta.and_then(|m| m.get("api-key")).is_some() {
+                    } else if id == "api-key" || meta.and_then(|m| m.get("api-key")).is_some() {
                         AuthKind::ApiKey
                     } else {
                         AuthKind::Agent

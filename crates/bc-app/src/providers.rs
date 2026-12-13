@@ -5,15 +5,29 @@ use bc_agent::auth;
 use bc_engine::{
     AuthKind, AuthMethod, InstallPlan, Launcher, LoginOutcome, Logout, LogoutOutcome, Profile,
     ProviderState, ProviderStatus, Providers,
-    providers::{NodeCheck, Observed},
+    providers::{NodeCheck, Observed, SignIn},
+    secrets::{SecretError, SecretStore},
     store::now,
 };
 use bc_platform::providers as platform;
+use bc_platform::secrets::SystemSecretStore;
 use futures::future::BoxFuture;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 pub struct LocalProviders(pub Arc<dyn Launcher>);
+
+/// A separate CLI process cannot observe the scoped key. A failed
+/// session/new still overrides this signal in Observed::state.
+fn key_sign_in(profile: Profile, saved: Result<bool, SecretError>) -> Option<SignIn> {
+    profile.api_key_env()?;
+    match saved {
+        Ok(true) => Some(SignIn::In),
+        Ok(false) => None,
+        // No store (e.g. Linux without Secret Service): the CLI decides.
+        Err(_) => None,
+    }
+}
 
 /// An empty folder for the adapter's working directory, removed afterwards.
 fn scratch() -> Result<tempfile::TempDir> {
@@ -21,11 +35,22 @@ fn scratch() -> Result<tempfile::TempDir> {
 }
 
 impl Providers for LocalProviders {
+    fn secret_store(&self) -> Result<Arc<dyn SecretStore>, SecretError> {
+        Ok(SystemSecretStore::shared()?)
+    }
+
     fn status(&self, profile: Profile, deep: bool) -> BoxFuture<'static, ProviderStatus> {
         let launcher = self.0.clone();
         Box::pin(async move {
             let mut status = ProviderStatus::new(profile.name, ProviderState::NotInstalled);
             status.deep = deep;
+            status.api_key = tokio::task::spawn_blocking(move || {
+                SystemSecretStore::shared()?
+                    .read(profile.id)
+                    .map(|key| key.is_some())
+            })
+            .await
+            .unwrap_or(Err(SecretError::Unavailable));
             let node = tokio::task::spawn_blocking(platform::find_node)
                 .await
                 .unwrap_or(Err(NodeCheck::Missing));
@@ -60,7 +85,10 @@ impl Providers for LocalProviders {
                 let base = platform::adapter_command(node, adapter, profile);
                 // One after the other: a first Kilo run in a fresh profile
                 // fails when two of its processes initialise it at once.
-                let sign_in = platform::sign_in(node, adapter, profile).await;
+                let sign_in = match key_sign_in(profile, status.api_key) {
+                    Some(state) => state,
+                    None => platform::sign_in(node, adapter, profile).await,
+                };
                 let inspected = async {
                     let folder = scratch()?;
                     auth::inspect(&*launcher, profile, &base, folder.path(), deep).await
@@ -111,6 +139,24 @@ impl Providers for LocalProviders {
         profile: Profile,
         method: AuthMethod,
     ) -> BoxFuture<'static, Result<LoginOutcome>> {
+        // Codex's ACP authenticate("api-key") would import the env key
+        // into the CLI's own login store. Check a scoped session instead.
+        if method.kind == AuthKind::ApiKey
+            && method.id == "api-key"
+            && profile.api_key_env() == Some("CODEX_API_KEY")
+        {
+            let check = self.status(profile, true);
+            return Box::pin(async move {
+                let status = check.await;
+                if !status.api_key? {
+                    bail!("Najpierw zapisz klucz API w ustawieniach dostawcy.");
+                }
+                if status.state != ProviderState::Ready {
+                    bail!("Nie udało się otworzyć sesji z kluczem API.");
+                }
+                Ok(LoginOutcome::Authenticated)
+            });
+        }
         let launcher = self.0.clone();
         Box::pin(async move {
             match method.kind {
@@ -125,7 +171,7 @@ impl Providers for LocalProviders {
                     Ok(LoginOutcome::Authenticated)
                 }
                 AuthKind::ApiKey | AuthKind::EnvVar(_) => {
-                    bail!("Logowanie kluczem API będzie dostępne w kolejnej wersji.")
+                    bail!("Użyj pola „Klucz API” w ustawieniach dostawcy.")
                 }
             }
         })
@@ -162,6 +208,24 @@ impl Providers for LocalProviders {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_supported_adapter_can_sign_in_from_its_own_key() {
+        for profile in bc_agent::PROFILES {
+            let variable = match profile.id {
+                "claude" => Some("ANTHROPIC_API_KEY"),
+                "codex" => Some("CODEX_API_KEY"),
+                "kilo" => None,
+                _ => panic!("unreviewed adapter"),
+            };
+            assert_eq!(profile.api_key_env(), variable);
+            assert_eq!(key_sign_in(profile, Ok(false)), None);
+            assert_eq!(key_sign_in(profile, Ok(true)), variable.map(|_| SignIn::In));
+            assert_eq!(key_sign_in(profile, Err(SecretError::Unavailable)), None);
+        }
+    }
+
     #[test]
     fn every_profile_pins_its_own_adapter() {
         for profile in bc_agent::PROFILES {

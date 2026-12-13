@@ -18,8 +18,8 @@
 //!
 //! All methods return `Result`; `Err` is a Polish message for the user. A
 //! terminal sign-in returns as soon as the window opens: check again when the
-//! user comes back. [`AuthKind::ApiKey`] and [`AuthKind::EnvVar`] are listed
-//! for completeness but refused until PRV-07 (OS keychain). The UI labels
+//! user comes back. API keys use `update_api_key` and the selected adapter's
+//! environment, never a command line or an ACP payload. The UI labels
 //! profiles itself (e.g. "Claude" for `Claude Code`, §6.15 rule 7).
 //!
 //! What the adapters advertise (pinned versions, checked on Windows 11):
@@ -31,7 +31,10 @@
 //! providers are never read, copied or stored; status comes from the
 //! provider's own tools; names, e-mails and organizations are never parsed,
 //! kept or logged; nothing is installed without an explicit call.
-use crate::{Millis, Profile};
+use crate::{
+    EngineHandle, Millis, Profile,
+    secrets::{ApiKey, SecretError, SecretStore},
+};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use std::path::PathBuf;
@@ -43,6 +46,28 @@ pub const DISABLED: &str =
 
 /// Lowest supported Node.js major version.
 pub const NODE_MAJOR: u32 = 22;
+
+impl Profile {
+    /// Only known ACP entry points may receive a key. Never use variable
+    /// names, commands or provider ids suggested by an ACP message.
+    pub fn api_key_env(self) -> Option<&'static str> {
+        match (self.id, self.package, self.entry, self.args) {
+            (
+                "claude",
+                "@agentclientprotocol/claude-agent-acp",
+                "@agentclientprotocol/claude-agent-acp/dist/index.js",
+                [],
+            ) => Some("ANTHROPIC_API_KEY"),
+            (
+                "codex",
+                "@agentclientprotocol/codex-acp",
+                "@agentclientprotocol/codex-acp/dist/index.js",
+                [],
+            ) => Some("CODEX_API_KEY"),
+            _ => None,
+        }
+    }
+}
 
 /// A program with arguments, shown to the user before it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -204,9 +229,9 @@ pub enum AuthKind {
     Terminal(CommandLine),
     /// ACP `authenticate`: the agent runs its own flow (e.g. opens the browser).
     Agent,
-    /// The agent reads a pasted API key (PRV-07, not offered yet).
+    /// Handled by the separate API key field, never an ACP payload.
     ApiKey,
-    /// The agent needs these environment variables (PRV-07, not offered yet).
+    /// Informational only. Never let an adapter choose where we send a secret.
     EnvVar(Vec<String>),
 }
 
@@ -238,6 +263,8 @@ pub enum ProviderState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
+    /// Presence only. A locked store is distinct from an absent entry.
+    pub api_key: Result<bool, SecretError>,
     /// [`Profile::name`].
     pub profile: &'static str,
     pub state: ProviderState,
@@ -259,6 +286,7 @@ pub struct ProviderStatus {
 impl ProviderStatus {
     pub fn new(profile: &'static str, state: ProviderState) -> Self {
         Self {
+            api_key: Ok(false),
             profile,
             state,
             adapter_version: None,
@@ -389,6 +417,11 @@ pub enum LogoutOutcome {
 
 /// Provider management, implemented by the platform layer (`bc-app` wires it).
 pub trait Providers: Send + Sync {
+    /// Open on a blocking worker, just like lookups and changes.
+    fn secret_store(&self) -> Result<std::sync::Arc<dyn SecretStore>, SecretError> {
+        Err(SecretError::Unavailable)
+    }
+
     fn status(&self, profile: Profile, deep: bool) -> BoxFuture<'static, ProviderStatus>;
     fn install_plan(&self, profile: Profile) -> Result<InstallPlan>;
     /// Sends output lines to `output`; stops when `cancel` resolves (also when its sender is dropped).
@@ -404,6 +437,25 @@ pub trait Providers: Send + Sync {
         method: AuthMethod,
     ) -> BoxFuture<'static, Result<LoginOutcome>>;
     fn logout(&self, profile: Profile) -> BoxFuture<'static, Result<LogoutOutcome>>;
+}
+
+impl EngineHandle {
+    /// Save a replacement, or remove the provider's entry after confirmation.
+    pub fn update_api_key(
+        &self,
+        profile: Profile,
+        key: Option<ApiKey>,
+    ) -> BoxFuture<'static, Result<(), SecretError>> {
+        let providers = self.providers.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            let store = providers.ok_or(SecretError::Unavailable)?.secret_store()?;
+            match key {
+                Some(key) => store.write(profile.id, &key),
+                None => store.delete(profile.id),
+            }
+        });
+        Box::pin(async move { task.await.unwrap_or(Err(SecretError::Unavailable)) })
+    }
 }
 
 #[cfg(test)]

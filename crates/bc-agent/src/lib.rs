@@ -207,7 +207,7 @@ impl AgentDriver for AcpDriver {
     ) -> BoxFuture<'static, Result<()>> {
         let launcher = self.0.clone();
         Box::pin(async move {
-            let process = launcher.launch(profile, &plan.workdir)?;
+            let process = launcher.launch_session(profile, &plan.workdir).await?;
             let cwd = process.directory;
             let (input, keepalive_lines) = keepalive::LineWriter::spawn(process.input);
             let transport = acp::ByteStreams::new(input.compat_write(), process.output.compat());

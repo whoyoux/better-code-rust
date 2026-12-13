@@ -1,11 +1,16 @@
 //! Better Code's user-supplied API keys. No global keyring defaults, CLI
 //! credential lookup, environment import or file fallback.
-use bc_engine::secrets::{ApiKey, SecretError, SecretStore};
+use bc_engine::{
+    Profile,
+    secrets::{ApiKey, SecretError, SecretStore},
+};
 use keyring_core::{CredentialStore, Entry, Error};
+use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 
 const SERVICE: &str = "io.github.whoyoux.better-code.api-key";
 
@@ -17,6 +22,18 @@ pub struct SystemSecretStore {
 }
 
 impl SystemSecretStore {
+    /// Called only on blocking workers. Retry opening after an unavailable store.
+    pub fn shared() -> Result<Arc<Self>, SecretError> {
+        static STORE: Mutex<Option<Arc<SystemSecretStore>>> = Mutex::new(None);
+        let mut slot = STORE.lock().map_err(|_| SecretError::Unavailable)?;
+        if let Some(store) = slot.as_ref() {
+            return Ok(store.clone());
+        }
+        let store = Arc::new(Self::new()?);
+        *slot = Some(store.clone());
+        Ok(store)
+    }
+
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn new() -> Result<Self, SecretError> {
         #[cfg(target_os = "macos")]
@@ -83,6 +100,113 @@ impl SecretStore for SystemSecretStore {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
             Err(_) => Err(SecretError::Unavailable),
         })
+    }
+}
+
+/// codex-acp 2.14.1: authenticateWithApiKey calls account/login/start,
+/// which persists credentials in the CLI. Use providerStartupConfig and
+/// configuredProviderAuthState instead. Only the variable NAME is config.
+const CODEX_CONFIG: &str = r#"{
+    "model_provider":"better_code_openai",
+    "model_providers":{"better_code_openai":{
+        "name":"OpenAI","base_url":"https://api.openai.com/v1",
+        "env_key":"CODEX_API_KEY","wire_api":"responses"
+    }}
+}"#;
+
+#[derive(Debug)]
+pub(crate) struct AdapterKey {
+    variable: &'static str,
+    key: ApiKey,
+}
+
+impl AdapterKey {
+    fn read(store: &dyn SecretStore, profile: Profile) -> Result<Option<Self>, SecretError> {
+        let Some(variable) = profile.api_key_env() else {
+            return Ok(None);
+        };
+        Ok(store.read(profile.id)?.map(|key| Self { variable, key }))
+    }
+
+    fn apply(&self, command: &mut tokio::process::Command) {
+        if self.variable == "CODEX_API_KEY" {
+            command
+                .env("CODEX_CONFIG", CODEX_CONFIG)
+                .env_remove("MODEL_PROVIDER")
+                .env_remove("DEFAULT_AUTH_REQUEST");
+        }
+        command.env(self.variable, self.key.expose());
+    }
+}
+
+pub(crate) async fn adapter_key(profile: Profile) -> Result<Option<AdapterKey>, SecretError> {
+    if profile.api_key_env().is_none() {
+        return Ok(None);
+    }
+    tokio::task::spawn_blocking(move || AdapterKey::read(&*SystemSecretStore::shared()?, profile))
+        .await
+        .unwrap_or(Err(SecretError::Unavailable))
+}
+
+/// Take ownership so a command containing a secret cannot be returned,
+/// reused or formatted. Install the key only inside the native spawn call.
+pub(crate) fn spawn_adapter(
+    mut command: CommandWrap,
+    key: Option<&AdapterKey>,
+) -> anyhow::Result<Box<dyn ChildWrapper>> {
+    command
+        .spawn_with(|cmd| {
+            if let Some(key) = key {
+                key.apply(cmd);
+            }
+            cmd.spawn()
+        })
+        .map_err(|_| anyhow::anyhow!("Nie udało się uruchomić adaptera ACP."))
+}
+
+/// Scrub exact echoes (including JSON escapes) before the ACP library sees
+/// errors, notifications, or terminal method metadata. The redaction key
+/// lives only as long as the stream and is zeroized when it closes.
+pub(crate) fn protect_output(
+    output: impl AsyncRead + Unpin + Send + 'static,
+    key: Option<AdapterKey>,
+) -> Box<dyn AsyncRead + Unpin + Send> {
+    let Some(key) = key else {
+        return Box::new(output);
+    };
+    let (reader, mut writer) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(output).lines();
+        while let Ok(Some(mut line)) = lines.next_line().await {
+            let secret = key.key.expose();
+            if line.contains("\\u") || line.contains("\\/") || secret.contains(['\\', '"']) {
+                // Not JSON: an adapter's stray output line. Scrub it as text.
+                match serde_json::from_str(&line) {
+                    Ok(mut message) => {
+                        redact_values(&mut message, secret);
+                        line = message.to_string();
+                    }
+                    Err(_) => line = line.replace(secret, "[REDACTED]"),
+                }
+            } else if line.contains(secret) {
+                line = line.replace(secret, "[REDACTED]");
+            }
+            line.push('\n');
+            if writer.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    Box::new(reader)
+}
+
+fn redact_values(value: &mut serde_json::Value, secret: &str) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) if s.contains(secret) => *s = s.replace(secret, "[REDACTED]"),
+        Value::Array(items) => items.iter_mut().for_each(|v| redact_values(v, secret)),
+        Value::Object(map) => map.values_mut().for_each(|v| redact_values(v, secret)),
+        _ => {}
     }
 }
 

@@ -83,6 +83,30 @@ fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
 
 impl Launcher for LocalLauncher {
     fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process> {
+        Self::launch_adapter(profile, workdir, None)
+    }
+
+    fn launch_session(
+        &self,
+        profile: Profile,
+        workdir: &Workdir,
+    ) -> futures::future::BoxFuture<'static, Result<Process>> {
+        let workdir = workdir.clone();
+        Box::pin(async move {
+            // A missing or locked store must not block a subscription
+            // sign-in: start without a key and let the adapter report it.
+            let key = secrets::adapter_key(profile).await.unwrap_or(None);
+            Self::launch_adapter(profile, &workdir, key)
+        })
+    }
+}
+
+impl LocalLauncher {
+    fn launch_adapter(
+        profile: Profile,
+        workdir: &Workdir,
+        key: Option<secrets::AdapterKey>,
+    ) -> Result<Process> {
         let directory = working_directory(workdir)?;
         let node = providers::find_node().map_err(providers::node_error)?;
         let adapter = providers::find_adapter(profile)?.with_context(|| {
@@ -110,11 +134,7 @@ impl Launcher for LocalLauncher {
         });
         providers::hidden(&mut command);
 
-        let mut child = ChildGuard(
-            command
-                .spawn()
-                .context("Nie udało się uruchomić adaptera ACP.")?,
-        );
+        let mut child = ChildGuard(secrets::spawn_adapter(command, key.as_ref())?);
         let input = child.0.stdin().take().context("Brak stdin")?;
         let output = child.0.stdout().take().context("Brak stdout")?;
         let mut errors = child.0.stderr().take().context("Brak stderr")?;
@@ -125,7 +145,7 @@ impl Launcher for LocalLauncher {
         Ok(Process {
             directory,
             input: Box::new(input),
-            output: Box::new(output),
+            output: secrets::protect_output(output, key),
             exit: Box::pin(async move { child.0.wait().await }),
         })
     }
