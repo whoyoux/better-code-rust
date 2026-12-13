@@ -604,8 +604,11 @@ async fn conversation(
             loop {
                 match timeout(IDLE, activity.changed()).await {
                     Ok(Ok(())) => {}
-                    // A question to the user may wait as long as the user does.
-                    Err(_) if waiting.load(Ordering::Acquire) > 0 => {}
+                    // A question to the user may wait as long as the user does,
+                    // and a command (a build, tests) may run silently; Stop ends both.
+                    Err(_)
+                        if waiting.load(Ordering::Acquire) > 0
+                            || turns.lock().unwrap().tool_running() => {}
                     _ => break,
                 }
             }

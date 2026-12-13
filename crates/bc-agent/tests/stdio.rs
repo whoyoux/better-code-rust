@@ -1053,3 +1053,41 @@ async fn two_messages_do_not_run_together() {
     assert_eq!(text(&mut chat).await, "\n\nDruga.");
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
 }
+
+/// Time is paused: the runtime jumps to the next timer whenever it is idle.
+#[tokio::test(start_paused = true)]
+async fn a_silent_command_does_not_trip_the_idle_watchdog() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"cargo build",
+        "kind":"execute","status":"in_progress"}),
+    ))
+    .await;
+    assert_eq!(tool(&mut chat).await.status, ToolStatus::Running);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed"}),
+    ))
+    .await;
+    assert_eq!(tool(&mut chat).await.status, ToolStatus::Done);
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_agent_is_still_disconnected() {
+    let mut chat = TestChat::new();
+    start_turn(&mut chat).await;
+    // A finished tool does not keep the turn alive.
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"r","title":"Read a.rs",
+        "kind":"read","status":"completed"}),
+    ))
+    .await;
+    tool(&mut chat).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    let Event::Disconnected(reason) = chat.event().await else {
+        panic!("expected disconnect");
+    };
+    assert!(reason.contains("Brak aktywności"), "{reason}");
+}

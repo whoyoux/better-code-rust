@@ -64,6 +64,13 @@ impl Transcript {
         };
     }
 
+    /// A tool call of this turn has started and not yet finished.
+    pub(crate) fn tool_running(&self) -> bool {
+        self.calls
+            .values()
+            .any(|entry| !entry.call.status.finished())
+    }
+
     /// The text of this turn so far.
     pub(crate) fn said(&self) -> &str {
         &self.said
