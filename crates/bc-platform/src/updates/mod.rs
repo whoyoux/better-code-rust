@@ -27,6 +27,9 @@ use std::{
 
 mod client;
 mod download;
+// Only Windows installs with Velopack so far (DSK-03g); the checks are
+// compiled and tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod installer;
 #[cfg(test)]
 mod tests;
@@ -122,6 +125,7 @@ pub struct UpdateConfig {
 }
 
 impl UpdateConfig {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn expected(&self) -> installer::Expected {
         installer::Expected {
             trusted_keys: self.trusted_keys.clone(),
