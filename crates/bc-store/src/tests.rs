@@ -348,3 +348,40 @@ fn provider_switches_survive_restart_and_default_to_enabled() {
     let reopened = SqliteStore::open(dir.path()).unwrap();
     assert_eq!(block(reopened.disabled_providers()).unwrap(), ["Kilo Code"]);
 }
+
+#[test]
+fn choice_names_survive_restart_and_are_renamed_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let name = |setting, id: &str, name: &str| ChoiceName {
+        profile: "Claude Code".into(),
+        setting,
+        id: id.into(),
+        name: name.into(),
+    };
+    for label in ["Haiku", "Haiku 5.5"] {
+        block(store.commit(vec![Change::ChoiceName(name(
+            Setting::Model,
+            "haiku",
+            label,
+        ))]))
+        .unwrap();
+    }
+    block(store.commit(vec![Change::ChoiceName(name(
+        Setting::Mode,
+        "default",
+        "Manual",
+    ))]))
+    .unwrap();
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    let mut names = block(reopened.choice_names()).unwrap();
+    names.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(
+        names,
+        [
+            name(Setting::Mode, "default", "Manual"),
+            name(Setting::Model, "haiku", "Haiku 5.5")
+        ]
+    );
+}

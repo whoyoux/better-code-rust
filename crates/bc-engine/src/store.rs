@@ -21,6 +21,16 @@ pub struct ModelPreference {
     pub label: String,
 }
 
+/// The name an agent gave to a choice of one of its settings. Kept so a saved
+/// pick reads well before the next session reports the lists again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceName {
+    pub profile: String,
+    pub setting: crate::Setting,
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadInfo {
     pub id: ThreadId,
@@ -85,6 +95,8 @@ pub enum Change {
     },
     ArchiveThread(ThreadId),
     DefaultModel(ModelPreference),
+    /// Adds or renames a remembered choice name.
+    ChoiceName(ChoiceName),
     /// Remembers the agent session to resume. No-op until the thread exists.
     BindSession {
         thread: ThreadId,
@@ -113,6 +125,7 @@ pub trait StateStore: Send + Sync {
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
     /// Profile names switched off by the user, sorted. Others are enabled.
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
+    fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -124,6 +137,7 @@ pub struct MemoryStore {
 #[derive(Clone, Default)]
 struct Memory {
     default_model: Option<ModelPreference>,
+    names: Vec<ChoiceName>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
     disabled: Vec<String>,
@@ -222,6 +236,13 @@ impl StateStore for MemoryStore {
                         }
                     }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
+                    Change::ChoiceName(name) => {
+                        memory.names.retain(|known| {
+                            (&known.profile, known.setting, &known.id)
+                                != (&name.profile, name.setting, &name.id)
+                        });
+                        memory.names.push(name);
+                    }
                     Change::EnableProvider { profile, enabled } => {
                         memory.disabled.retain(|p| *p != profile);
                         if !enabled {
@@ -261,6 +282,11 @@ impl StateStore for MemoryStore {
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().disabled.clone()) })
+    }
+
+    fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().names.clone()) })
     }
 
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {

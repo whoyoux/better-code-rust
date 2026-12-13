@@ -25,8 +25,8 @@ pub use providers::{
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
 };
 pub use store::{
-    Change, MemoryStore, Millis, ModelPreference, StateStore, StoredPermission, StoredRun,
-    ThreadInfo,
+    Change, ChoiceName, MemoryStore, Millis, ModelPreference, StateStore, StoredPermission,
+    StoredRun, ThreadInfo,
 };
 
 /// A session setting the agent offers as a list of choices.
@@ -372,6 +372,11 @@ impl EngineHandle {
 
     pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::DefaultModel(model)]))
+    }
+
+    pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {
+        let changes = names.into_iter().map(Change::ChoiceName).collect();
+        self.on_runtime(self.store.commit(changes))
     }
 
     /// Profile names the user switched off (PRV-02). All others are enabled.

@@ -1038,12 +1038,13 @@ impl Workspace {
             .when(status.legacy_install, |s| {
                 s.child(
                     h_flex()
+                        .w_full()
                         .gap_2()
                         .items_start()
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
-                        .child(div().flex_1().child(
+                        .child(div().flex_1().min_w_0().child(
                             "Starsza, wspólna instalacja (agents/v1). Ponowna instalacja \
                              przeniesie dostawcę do jego własnego folderu.",
                         )),

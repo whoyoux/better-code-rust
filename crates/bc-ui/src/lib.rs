@@ -9,8 +9,8 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    Choices, EngineHandle, Event, ModelPreference, PermissionOption, PermissionRequest, Picks,
-    Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
+    ChoiceName, Choices, EngineHandle, Event, ModelPreference, PermissionOption, PermissionRequest,
+    Picks, Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -39,6 +39,8 @@ pub struct Startup {
     pub warning: Option<String>,
     /// Profile names switched off in Settings → Providers.
     pub disabled_providers: Vec<String>,
+    /// Display names of choices seen in earlier sessions.
+    pub choice_names: Vec<ChoiceName>,
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
@@ -535,6 +537,8 @@ struct Workspace {
     /// Icon file found in each project folder, if any.
     project_icons: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
     default_model: Option<ModelPreference>,
+    /// Names of choices, to label saved picks before a session lists them.
+    names: HashMap<(String, Setting, String), String>,
     /// Browsing a different provider must not replace the active session or draft.
     preview: Option<Chat>,
     open_menu: Option<Setting>,
@@ -627,6 +631,11 @@ impl Workspace {
             collapsed: HashSet::new(),
             project_icons: RefCell::default(),
             default_model,
+            names: startup
+                .choice_names
+                .into_iter()
+                .map(|n| ((n.profile, n.setting, n.id), n.name))
+                .collect(),
             preview: None,
             open_menu: None,
             model_search,
@@ -795,6 +804,10 @@ impl Workspace {
         if open || self.open_menu == Some(setting) {
             self.preview = None;
             self.open_menu = open.then_some(setting);
+            // A chip showing only the saved choice needs the agent's list.
+            if open {
+                self.connect(cx);
+            }
             cx.notify();
         }
     }
@@ -961,6 +974,8 @@ impl Workspace {
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
         if let Some(chat) = self.preview.as_mut().filter(|chat| chat.key == key) {
             chat.receive(event, cx);
+            let (profile, options) = (chat.profile, chat.options.clone());
+            self.remember_names(profile, &options, cx);
             return;
         }
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
@@ -978,6 +993,7 @@ impl Workspace {
             self.options_seen
                 .insert(chat.profile.name, chat.options.clone());
         }
+        let named = refresh.then(|| (chat.profile, chat.options.clone()));
         if confirmed {
             self.preferred
                 .insert(chat.profile.name, chat.options.current());
@@ -988,6 +1004,46 @@ impl Workspace {
             {
                 self.remember_model(model, cx);
             }
+        }
+        if let Some((profile, options)) = named {
+            self.remember_names(profile, &options, cx);
+        }
+    }
+
+    /// Keeps the names of the values in effect, for the next start.
+    fn remember_names(
+        &mut self,
+        profile: Profile,
+        options: &SessionOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = Vec::new();
+        for setting in Setting::ALL {
+            let Some(list) = options.get(setting) else {
+                continue;
+            };
+            let Some(choice) = list.get(&list.current) else {
+                continue;
+            };
+            let name = view::short_name(list, &choice.name).to_owned();
+            let key = (profile.name.to_owned(), setting, choice.id.clone());
+            if self.names.get(&key) != Some(&name) {
+                self.names.insert(key, name.clone());
+                changed.push(ChoiceName {
+                    profile: profile.name.to_owned(),
+                    setting,
+                    id: choice.id.clone(),
+                    name,
+                });
+            }
+        }
+        if !changed.is_empty() {
+            let save = self.engine.remember_choice_names(changed);
+            // A lost label is cosmetic: the next session brings it again.
+            cx.background_spawn(async move {
+                let _ = save.await;
+            })
+            .detach();
         }
     }
 

@@ -25,6 +25,8 @@ fn main() -> anyhow::Result<()> {
             ));
             Vec::new()
         });
+    // Only labels: without them the UI shows the agents' own ids.
+    let choice_names = runtime.block_on(store.choice_names()).unwrap_or_default();
     let themes = bc_platform::config_dir()
         .and_then(|dir| themes::load(&dir))
         .unwrap_or_else(|error| {
@@ -40,6 +42,7 @@ fn main() -> anyhow::Result<()> {
             warning,
             default_model,
             disabled_providers,
+            choice_names,
         },
     );
     Ok(())

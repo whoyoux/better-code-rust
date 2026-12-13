@@ -13,7 +13,7 @@ use gpui_kit::component::{
     text::TextView,
     v_flex,
 };
-use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
+use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
 
 /// Width of the conversation column (T3: max-w-3xl).
 const COLUMN: f32 = 768.;
@@ -571,10 +571,19 @@ impl Workspace {
         {
             return short_name(list, &choice.name).to_owned();
         }
+        if let Some(name) = self.saved_name(Setting::Model, id) {
+            return name;
+        }
         self.default_model
             .as_ref()
             .filter(|m| m.profile == chat.profile.name && m.id == id)
             .map_or_else(|| id.to_owned(), |m| m.label.clone())
+    }
+
+    /// The name an earlier session gave this choice of the active chat's agent.
+    fn saved_name(&self, setting: Setting, id: &str) -> Option<String> {
+        let profile = self.chats[self.active].profile.name.to_owned();
+        self.names.get(&(profile, setting, id.to_owned())).cloned()
     }
 
     /// One of the agent's own settings, named as the agent names its choices.
@@ -592,14 +601,20 @@ impl Workspace {
             self.choices(setting)
         }
         .cloned();
-        if !model && list.as_ref().is_none_or(|l| l.choices.len() < 2) {
+        let current = chat.current(setting).map(str::to_owned);
+        // Before the session opens (e.g. after a restart) only the saved choice
+        // is known. It will be applied, so it must be visible.
+        let unlisted = list.is_none() && (!chat.connected() || chat.connecting());
+        if !model
+            && !(unlisted && current.is_some())
+            && list.as_ref().is_none_or(|l| l.choices.len() < 2)
+        {
             return None;
         }
-        let current = chat.current(setting).map(str::to_owned);
         let label = match (&current, &list) {
             (Some(id), _) if model => self.model_label(id),
             (Some(id), Some(list)) => short_name(list, list.name_of(id)).to_owned(),
-            (Some(id), None) => id.clone(),
+            (Some(id), None) => self.saved_name(setting, id).unwrap_or_else(|| id.clone()),
             (None, _) => match setting {
                 Setting::Mode => "Tryb agenta".into(),
                 Setting::Model => agent_label(chat.profile.name).into(),
@@ -669,8 +684,10 @@ impl Workspace {
             format!(
                 "Nie udało się połączyć z {agent_name}. Kliknij dostawcę, żeby spróbować ponownie. {error}"
             )
-        } else {
+        } else if model {
             format!("{agent_name} nie udostępnia listy modeli dla tej sesji.")
+        } else {
+            format!("Pobieranie ustawień · {agent_name}…")
         };
         let mono = cx.theme().mono_font_family.clone();
         Some(
@@ -920,10 +937,11 @@ impl Workspace {
                                     .px_4()
                                     .py_2p5()
                                     .text_color(p.text)
-                                    .child(
-                                        TextView::markdown(("question", ix), turn.question.clone())
-                                            .selectable(true),
-                                    ),
+                                    // As typed: markdown would drop `<…>` as HTML.
+                                    .child(SelectableText::new(
+                                        ("question", ix),
+                                        turn.question.clone(),
+                                    )),
                             ),
                         )
                         .when(turn.fresh_session, |s| {

@@ -2,7 +2,8 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, ModelPreference, Picks, Setting, StateStore, StoredPermission, StoredRun, ThreadInfo,
+    Change, ChoiceName, ModelPreference, Picks, Setting, StateStore, StoredPermission, StoredRun,
+    ThreadInfo,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -15,7 +16,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 7;
+const SCHEMA: i32 = 8;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -78,6 +79,15 @@ CREATE TABLE provider_settings (
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 ) STRICT;
 "#,
+    r#"
+CREATE TABLE choice_names (
+    profile TEXT NOT NULL,
+    setting TEXT NOT NULL CHECK (setting IN ('mode', 'model', 'effort')),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (profile, setting, id)
+) STRICT;
+"#,
 ];
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -106,6 +116,15 @@ impl std::error::Error for AlreadyRunning {}
 
 fn id_text(id: u128) -> String {
     format!("{id:032x}")
+}
+
+/// Column of `threads` and value of `choice_names.setting`.
+fn setting_name(setting: Setting) -> &'static str {
+    match setting {
+        Setting::Mode => "mode",
+        Setting::Model => "model",
+        Setting::Effort => "effort",
+    }
 }
 
 fn parse_id(text: &str) -> rusqlite::Result<u128> {
@@ -273,11 +292,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             setting,
             value,
         } => {
-            let column = match setting {
-                Setting::Mode => "mode",
-                Setting::Model => "model",
-                Setting::Effort => "effort",
-            };
+            let column = setting_name(setting);
             tx.execute(
                 &format!("UPDATE threads SET {column} = ?2 WHERE id = ?1"),
                 params![id_text(thread.0), value],
@@ -287,6 +302,18 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             tx.execute(
                 "INSERT OR REPLACE INTO default_model VALUES (1, ?1, ?2, ?3)",
                 params![model.profile, model.id, model.label],
+            )?;
+        }
+        Change::ChoiceName(choice) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO choice_names (profile, setting, id, name)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    choice.profile,
+                    setting_name(choice.setting),
+                    choice.id,
+                    choice.name
+                ],
             )?;
         }
         Change::EnableProvider { profile, enabled } => {
@@ -367,6 +394,26 @@ impl StateStore for SqliteStore {
                 "SELECT profile FROM provider_settings WHERE enabled = 0 ORDER BY profile",
             )?;
             let rows = query.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>> {
+        self.call(|connection| {
+            let mut query =
+                connection.prepare_cached("SELECT profile, setting, id, name FROM choice_names")?;
+            let rows = query.query_map([], |row| {
+                let setting: String = row.get(1)?;
+                Ok(ChoiceName {
+                    profile: row.get(0)?,
+                    setting: Setting::ALL
+                        .into_iter()
+                        .find(|s| setting_name(*s) == setting)
+                        .unwrap_or(Setting::Mode),
+                    id: row.get(2)?,
+                    name: row.get(3)?,
+                })
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
