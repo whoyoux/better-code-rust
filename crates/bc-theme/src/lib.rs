@@ -52,6 +52,8 @@ pub use error::{Diagnostic, ErrorKind};
 pub use json::parse as parse_json;
 pub use palette::{Appearance, Palette, Typography};
 pub use schema::schema;
+/// The value type of [`parse_json`], so that callers need no JSON crate of their own.
+pub use serde_json::Value as Json;
 pub use store::{ThemeInfo, ThemeStore};
 pub use theme::{BUILTIN_DARK, BUILTIN_LIGHT, FORMAT_VERSION, Overrides, Source};
 pub use token::Token;

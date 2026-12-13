@@ -34,11 +34,15 @@ fn main() -> anyhow::Result<()> {
             warning.get_or_insert(format!("Nie udało się wczytać motywu. {error:#}"));
             bc_theme::ThemeStore::new()
         });
+    let theme_files = bc_platform::config_dir().ok().map(|dir| {
+        std::sync::Arc::new(themes::ConfigThemes(dir)) as std::sync::Arc<dyn bc_ui::ThemeFiles>
+    });
     bc_ui::run(
         bc_app::engine(&runtime, store),
         &bc_agent::PROFILES,
         bc_ui::Startup {
             themes,
+            theme_files,
             threads,
             warning,
             default_model,

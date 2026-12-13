@@ -7,6 +7,7 @@ mod identity;
 mod menus;
 mod settings;
 mod theme;
+pub use theme::{Reloaded, ThemeFiles};
 mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
@@ -42,6 +43,9 @@ const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
 /// What the application found on disk before opening the window.
 pub struct Startup {
     pub themes: bc_theme::ThemeStore,
+    /// Saves the theme choice and reloads theme files; `None` keeps the
+    /// choice for this session only.
+    pub theme_files: Option<std::sync::Arc<dyn ThemeFiles>>,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
@@ -793,7 +797,7 @@ impl Workspace {
             model_search,
             input,
             disabled,
-            settings: settings::Settings::new(profiles.len()),
+            settings: settings::Settings::new(profiles.len(), startup.theme_files),
             settings_open: false,
             files_open: false,
             files: None,

@@ -44,6 +44,47 @@ impl Global for Palette {}
 struct Themes(ThemeStore);
 impl Global for Themes {}
 
+/// The result of reading the theme files again.
+pub struct Reloaded {
+    pub themes: ThemeStore,
+    /// Polish messages naming the file and field, shown in Settings.
+    pub problems: Vec<String>,
+}
+
+/// The files behind the theme picker. The application implements it, so the
+/// interface knows no paths. Both calls block and run off the UI thread.
+pub trait ThemeFiles: Send + Sync {
+    /// Reads `settings.json` and the theme files again, starting from
+    /// `current`. What is broken is reported and keeps its last good palette.
+    fn reload(&self, current: ThemeStore) -> Reloaded;
+    /// Stores the theme chosen for one appearance, keeping other settings.
+    fn save(&self, appearance: Appearance, id: &str) -> Result<(), String>;
+}
+
+pub(crate) fn store(cx: &App) -> &ThemeStore {
+    &cx.global::<Themes>().0
+}
+
+/// Uses `themes` from now on and repaints the window in the current mode.
+pub(crate) fn replace(themes: ThemeStore, cx: &mut App) {
+    let dark = palette(cx).dark;
+    cx.set_global(Themes(themes));
+    apply(dark, cx);
+}
+
+/// Colors of a theme as it would look, for the picker.
+pub(crate) fn swatch(themes: &ThemeStore, id: &str) -> Option<[Hsla; 5]> {
+    let source = themes.preview(id).ok()?;
+    let color = |token| Hsla::from(rgba(source.color(token).rgba()));
+    Some([
+        color(Token::Background),
+        color(Token::SidebarBackground),
+        color(Token::Foreground),
+        color(Token::PrimaryBackground),
+        color(Token::DangerBackground),
+    ])
+}
+
 pub fn install(themes: &ThemeStore, cx: &mut App) {
     fonts::install(cx);
     cx.set_global(Themes(themes.clone()));

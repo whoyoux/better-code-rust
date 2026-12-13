@@ -4,7 +4,7 @@
 //! through `EngineHandle`; rules: `docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md` §6.15.
 use super::*;
 use crate::identity::{agent_description, agent_label, agent_mark, agent_terms};
-use crate::theme::{Palette, palette};
+use crate::theme::{self, Palette, ThemeFiles, palette};
 use bc_engine::providers::NODE_MAJOR;
 use bc_engine::{
     AuthKind, AuthMethod, InstallEvent, InstallPlan, LoginOutcome, Logout, LogoutOutcome,
@@ -18,6 +18,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
+use std::sync::Arc;
 
 /// Width of the provider list (T3: 17rem).
 const LIST: f32 = 272.;
@@ -31,14 +32,16 @@ const NOT_AFFILIATED: &str = "Better Code nie jest powiązany z Anthropic, OpenA
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Providers,
+    Appearance,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 1] = [Page::Providers];
+    pub(crate) const ALL: [Page; 2] = [Page::Providers, Page::Appearance];
 
     fn title(self) -> &'static str {
         match self {
             Page::Providers => "Dostawcy",
+            Page::Appearance => "Wygląd",
         }
     }
 }
@@ -52,15 +55,24 @@ pub(crate) struct Settings {
     /// One per profile, in the same order.
     pub(crate) providers: Vec<Provider>,
     log_scroll: ScrollHandle,
+    /// Where the theme choice is saved and reloaded from.
+    themes: Option<Arc<dyn ThemeFiles>>,
+    /// Problems from the last save or reload, in Polish.
+    pub(crate) theme_problems: Vec<String>,
+    /// A running save or reload; clicks on themes wait for it.
+    theme_task: Option<Task<()>>,
 }
 
 impl Settings {
-    pub(crate) fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize, themes: Option<Arc<dyn ThemeFiles>>) -> Self {
         Self {
             page: Page::Providers,
             selected: 0,
             providers: (0..count).map(|_| Provider::default()).collect(),
             log_scroll: ScrollHandle::new(),
+            themes,
+            theme_problems: Vec::new(),
+            theme_task: None,
         }
     }
 }
@@ -548,6 +560,7 @@ impl Workspace {
                                 .gap_4()
                                 .child(match current {
                                     Page::Providers => self.providers_page(&p, cx),
+                                    Page::Appearance => self.appearance_page(&p, cx),
                                 }),
                         ),
                     ),
@@ -607,6 +620,217 @@ impl Workspace {
                     .child(div().flex_1().child(NOT_AFFILIATED)),
             )
             .into_any_element()
+    }
+
+    /// Applies the theme at once and saves it without blocking the window.
+    pub(crate) fn select_theme(
+        &mut self,
+        appearance: bc_theme::Appearance,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.theme_task.is_some() {
+            return;
+        }
+        let mut themes = theme::store(cx).clone();
+        if let Err(problem) = themes.select(appearance, &id) {
+            self.settings.theme_problems = vec![problem.to_string()];
+            cx.notify();
+            return;
+        }
+        theme::replace(themes, cx);
+        self.settings.theme_problems.clear();
+        if let Some(files) = self.settings.themes.clone() {
+            self.settings.theme_task = Some(cx.spawn(async move |this, cx| {
+                let saved = cx
+                    .background_spawn(async move { files.save(appearance, &id) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.settings.theme_task = None;
+                    if let Err(error) = saved {
+                        this.settings.theme_problems =
+                            vec![format!("Nie zapisano wyboru w settings.json: {error}")];
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Reads `settings.json` and the theme files again. What is broken is
+    /// listed on the page and keeps its previous colors.
+    pub(crate) fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        let Some(files) = self.settings.themes.clone() else {
+            return;
+        };
+        if self.settings.theme_task.is_some() {
+            return;
+        }
+        let current = theme::store(cx).clone();
+        self.settings.theme_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { files.reload(current) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings.theme_task = None;
+                theme::replace(result.themes, cx);
+                this.settings.theme_problems = result.problems;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn appearance_page(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
+        let busy = self.settings.theme_task.is_some();
+        let problems = &self.settings.theme_problems;
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Wygląd"),
+                            )
+                            .child(div().text_sm().text_color(p.text_muted).child(
+                                "Motyw dla trybu ciemnego i jasnego. Wybór działa od razu. \
+                                 Drugi tryb zastosuje się po przełączeniu trybu kolorów. Własne \
+                                 motywy to pliki JSON w folderze themes w katalogu konfiguracji.",
+                            )),
+                    )
+                    .when(self.settings.themes.is_some(), |s| {
+                        s.child(
+                            Button::new("themes-reload")
+                                .small()
+                                .icon(Icon::new(Glyph::RefreshCw))
+                                .label("Wczytaj ponownie")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.reload_themes(cx))),
+                        )
+                    }),
+            )
+            .when(!problems.is_empty(), |s| {
+                s.child(
+                    v_flex()
+                        .id("theme-problems")
+                        .w_full()
+                        .gap_1p5()
+                        .p_3()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(p.warning)
+                        .bg(p.warning_surface)
+                        .text_xs()
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.warning_foreground)
+                                .child(Icon::new(Glyph::CircleAlert).xsmall())
+                                .child(
+                                    "Nie wszystko udało się wczytać. Zachowano poprzednie kolory.",
+                                ),
+                        )
+                        .children(problems.iter().map(|problem| {
+                            div()
+                                .text_color(p.text)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(problem.clone())
+                        })),
+                )
+            })
+            .child(self.theme_group("Tryb ciemny", bc_theme::Appearance::Dark, 0, p, cx))
+            .child(self.theme_group("Tryb jasny", bc_theme::Appearance::Light, 1, p, cx))
+            .into_any_element()
+    }
+
+    fn theme_group(
+        &self,
+        title: &'static str,
+        appearance: bc_theme::Appearance,
+        group: usize,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let themes = theme::store(cx);
+        let chosen = themes.selected(appearance).to_owned();
+        let rows = themes
+            .themes()
+            .filter(|info| info.appearance == appearance)
+            .enumerate()
+            .map(|(i, info)| {
+                let selected = info.id == chosen;
+                let id = info.id.clone();
+                h_flex()
+                    .id(("theme", group * 1000 + i))
+                    .w_full()
+                    .px_3()
+                    .py_2p5()
+                    .gap_3()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if selected { p.accent } else { p.border })
+                    .bg(if selected { p.row_selected } else { p.card })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.row_hover))
+                    .child(
+                        h_flex().flex_shrink_0().gap_0p5().children(
+                            theme::swatch(themes, &info.id)
+                                .into_iter()
+                                .flatten()
+                                .map(|color| {
+                                    div()
+                                        .size(px(16.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .bg(color)
+                                }),
+                        ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .truncate()
+                                    .child(info.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.secondary_label)
+                                    .truncate()
+                                    .child(match &info.source {
+                                        Some(file) => format!("{} · {file}", info.id),
+                                        None => format!("{} · wbudowany", info.id),
+                                    }),
+                            ),
+                    )
+                    .when(selected, |s| {
+                        s.child(Icon::new(Glyph::CircleCheck).small().text_color(p.accent))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_theme(appearance, id.clone(), cx);
+                    }))
+            });
+        section(title, p).children(rows)
     }
 
     fn provider_row(&self, index: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {

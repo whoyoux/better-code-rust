@@ -187,6 +187,23 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     };
                     workspace.settings.selected = index;
                 }
+                // BC_UI_PAGE=appearance opens the theme picker with the example
+                // theme and one broken theme file, to show the diagnostics.
+                if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "appearance") {
+                    workspace.settings.page = settings::Page::Appearance;
+                    let mut themes = theme::store(cx).clone();
+                    let problems = themes.reload([
+                        bc_theme::Source::new(
+                            "sliwka.json",
+                            include_str!("../../bc-theme/themes/sliwka.json"),
+                        ),
+                        bc_theme::Source::new("broken.json", "{\"id\": "),
+                    ]);
+                    let _ = themes.select(bc_theme::Appearance::Dark, "sliwka");
+                    workspace.settings.theme_problems =
+                        problems.iter().map(ToString::to_string).collect();
+                    theme::replace(themes, cx);
+                }
             });
         }
         if let Some(folded) = std::env::var_os("BC_UI_COLLAPSE") {
