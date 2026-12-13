@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "sliwka",
+  "name": "Śliwka",
+  "extends": "builtin.dark",
+  "tokens": {
+    "background": "#18151F",
+    "foreground": "#F0EBF6",
+    "primary.background": "#825ED6",
+    "app.chat.user.background": "#2C233C",
+    "app.git.added": "#71D4A1",
+    "app.diff.removed.background": "#462735"
+  },
+  "typography": {
+    "font.size": 15,
+    "mono_font.size": 14
+  }
+}

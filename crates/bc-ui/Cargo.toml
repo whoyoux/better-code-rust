@@ -10,6 +10,7 @@ visual-test = ["gpui-kit/test-support"]
 [dependencies]
 bc-engine.workspace = true
 bc-core.workspace = true
+bc-theme.workspace = true
 gpui-kit.workspace = true
 
 [lints]

@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "product": "io.github.whoyoux.better-code",
+  "version": "0.10.0",
+  "channel": "stable",
+  "tag": "v0.10.0",
+  "platforms": [
+    {
+      "target": { "triple": "x86_64-unknown-linux-gnu", "installation": "velopack" },
+      "index": {
+        "name": "releases.linux-x64.json",
+        "size": 185,
+        "sha256": "c4ddd83b06c80774439d689c3a41c81471b402dcbe94a31a7fa6bfd60e74f56c"
+      },
+      "package": {
+        "name": "BetterCode-linux-x64-0.10.0-full.nupkg",
+        "size": 29,
+        "sha256": "3f3dbd12028b5a19be2adb6a8418f19e3f5192f8479522c14ba3538ee6dd450b"
+      }
+    },
+    {
+      "target": { "triple": "x86_64-pc-windows-msvc", "installation": "velopack" },
+      "index": {
+        "name": "releases.win-x64.json",
+        "size": 183,
+        "sha256": "7f7ee655dbaa3ece897476ce61673ce75354aeae175964e604c95f102687489f"
+      },
+      "package": {
+        "name": "BetterCode-win-x64-0.10.0-full.nupkg",
+        "size": 27,
+        "sha256": "26341eba695ea78427a970e2dba93fbe763cd98f398126d39afb16f1f4a31608"
+      }
+    },
+    {
+      "target": { "triple": "aarch64-apple-darwin", "installation": "velopack" },
+      "index": {
+        "name": "releases.osx-arm64.json",
+        "size": 185,
+        "sha256": "75ed6e67736995de3368261d961cb87ca82e873f35e72e0f21b45259b945effd"
+      },
+      "package": {
+        "name": "BetterCode-osx-arm64-0.10.0-full.nupkg",
+        "size": 29,
+        "sha256": "138a53a48a7639afa77151d5beacb33db57256cfe263f1c6df3cc4bb9abd9fc1"
+      }
+    }
+  ]
+}

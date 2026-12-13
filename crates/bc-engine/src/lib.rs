@@ -1,6 +1,7 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
 pub mod providers;
 mod pump;
+pub mod secrets;
 pub mod store;
 
 use anyhow::{Result, bail};

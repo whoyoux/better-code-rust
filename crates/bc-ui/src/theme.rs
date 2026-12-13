@@ -1,9 +1,7 @@
-//! App palette in semantic roles (canvas, card, message surface, …), modelled
-//! on T3 Code's dark and light tokens. Views read [`Palette`]; [`apply`] also
-//! maps it onto GPUI Kit's theme so built-in controls match. A user theme only
-//! has to provide another `Palette`.
+//! Translate the resolved theme to the same colors in custom views and GPUI controls.
+use bc_theme::{Appearance, ThemeStore, Token};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, px, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, px, rgba};
 
 #[derive(Clone, Debug)]
 pub struct Palette {
@@ -29,7 +27,6 @@ pub struct Palette {
     pub row_selected: Hsla,
     pub accent: Hsla,
     pub accent_foreground: Hsla,
-    pub accent_hover: Hsla,
     pub error: Hsla,
     pub error_foreground: Hsla,
     pub warning: Hsla,
@@ -41,87 +38,54 @@ pub struct Palette {
 
 impl Global for Palette {}
 
-fn hex(value: u32) -> Hsla {
-    rgb(value).into()
-}
+struct Themes(ThemeStore);
+impl Global for Themes {}
 
-/// White (dark) or black (light) at `percent` opacity.
-fn ink(dark: bool, percent: u32) -> Hsla {
-    let alpha = percent * 255 / 100;
-    rgba(if dark { 0xffffff00 } else { 0x00000000 } | alpha).into()
-}
-
-impl Palette {
-    /// T3 Code dark: true black canvas, raised `#111` surfaces, hairline borders.
-    pub fn dark() -> Self {
-        let accent = hex(0x346bf1);
-        Self {
-            dark: true,
-            canvas: hex(0x000000),
-            sidebar: hex(0x000000),
-            card: hex(0x111111),
-            message_surface: hex(0x1e1e1e),
-            code_background: hex(0x0f0f0f),
-            text: hex(0xf1f3f7),
-            text_muted: hex(0xa3a3a3),
-            secondary_label: hex(0x8f8f8f),
-            border: ink(true, 8),
-            input: ink(true, 11),
-            control: ink(true, 4),
-            control_hover: ink(true, 8),
-            row_hover: ink(true, 8),
-            row_selected: ink(true, 7),
-            accent,
-            accent_foreground: hex(0xffffff),
-            accent_hover: hex(0x2f60d9),
-            error: hex(0xfb4149),
-            error_foreground: hex(0xff6467),
-            warning: hex(0xfe9a00),
-            warning_foreground: hex(0xffb900),
-            warning_surface: rgba(0xfe9a0029).into(),
-            success: hex(0x00bc7d),
-            success_foreground: hex(0x00d492),
-        }
-    }
-
-    /// T3 Code light: zinc surfaces on a near-white canvas.
-    pub fn light() -> Self {
-        let accent = hex(0x1b4ed8);
-        Self {
-            dark: false,
-            canvas: hex(0xfcfcfc),
-            sidebar: hex(0xfafafa),
-            card: hex(0xffffff),
-            message_surface: hex(0xebebed),
-            code_background: hex(0xf7f7f8),
-            text: hex(0x18181b),
-            text_muted: hex(0x71717b),
-            secondary_label: hex(0x71717b),
-            border: hex(0xe4e4e7),
-            input: hex(0xd4d4d8),
-            control: hex(0xf4f4f5),
-            control_hover: hex(0xe4e4e7),
-            row_hover: ink(false, 4),
-            row_selected: hex(0xffffff),
-            accent,
-            accent_foreground: hex(0xffffff),
-            accent_hover: hex(0x1945c2),
-            error: hex(0xfb2c36),
-            error_foreground: hex(0xc10007),
-            warning: hex(0xfe9a00),
-            warning_foreground: hex(0xbb4d00),
-            warning_surface: rgba(0xfe9a0014).into(),
-            success: hex(0x00bc7d),
-            success_foreground: hex(0x007a55),
-        }
-    }
+pub fn install(themes: &ThemeStore, cx: &mut App) {
+    cx.set_global(Themes(themes.clone()));
 }
 
 pub fn palette(cx: &App) -> &Palette {
     cx.global::<Palette>()
 }
 
+fn resolve(source: &bc_theme::Palette) -> Palette {
+    let color = |token| rgba(source.color(token).rgba()).into();
+    Palette {
+        dark: source.appearance() == Appearance::Dark,
+        canvas: color(Token::Background),
+        sidebar: color(Token::SidebarBackground),
+        card: color(Token::PopoverBackground),
+        message_surface: color(Token::ChatUserBackground),
+        code_background: color(Token::CodeBackground),
+        text: color(Token::Foreground),
+        text_muted: color(Token::MutedForeground),
+        secondary_label: color(Token::TextSecondary),
+        border: color(Token::Border),
+        input: color(Token::InputBorder),
+        control: color(Token::MutedBackground),
+        control_hover: color(Token::SecondaryHoverBackground),
+        row_hover: color(Token::ListHoverBackground),
+        row_selected: color(Token::ListActiveBackground),
+        accent: color(Token::PrimaryBackground),
+        accent_foreground: color(Token::PrimaryForeground),
+        error: color(Token::DangerBackground),
+        error_foreground: color(Token::StatusErrorForeground),
+        warning: color(Token::WarningBackground),
+        warning_foreground: color(Token::StatusWarningForeground),
+        warning_surface: color(Token::StatusWarningBackground),
+        success: color(Token::SuccessBackground),
+        success_foreground: color(Token::StatusSuccessForeground),
+    }
+}
+
 pub fn apply(dark: bool, cx: &mut App) {
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    let source = cx.global::<Themes>().0.palette(appearance).clone();
     Theme::change(
         if dark {
             ThemeMode::Dark
@@ -131,80 +95,106 @@ pub fn apply(dark: bool, cx: &mut App) {
         None,
         cx,
     );
-    let p = if dark {
-        Palette::dark()
-    } else {
-        Palette::light()
-    };
-    // `update` (not `global_mut`) so component tokens, such as primary
-    // buttons, and the text view defaults follow the new colors.
-    Theme::update(cx, |t| {
-        t.font_family = if cfg!(target_os = "macos") {
-            ".SystemUIFont"
-        } else if cfg!(windows) {
-            "Segoe UI"
-        } else {
-            "Inter"
-        }
-        .into();
-        t.mono_font_family = if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(windows) {
-            "Consolas"
-        } else {
-            "DejaVu Sans Mono"
-        }
-        .into();
-        t.font_size = px(14.);
-        t.mono_font_size = px(13.);
-        t.radius = px(8.);
-        t.radius_lg = px(12.);
-        t.shadow = false;
-
-        t.background = p.canvas;
-        t.foreground = p.text;
-        t.border = p.border;
-        t.input = p.input;
-        t.ring = p.accent;
-        t.caret = p.text;
-        t.selection = p.accent.opacity(0.35);
-        t.title_bar = p.canvas;
-        t.title_bar_border = p.border;
-        t.window_border = p.border;
-        t.sidebar = p.sidebar;
-        t.sidebar_foreground = p.text;
-        t.sidebar_border = p.border;
-        t.sidebar_accent = p.row_selected;
-        t.sidebar_accent_foreground = p.text;
-        t.popover = p.card;
-        t.popover_foreground = p.text;
-        t.muted = p.control;
-        t.muted_foreground = p.text_muted;
-        t.secondary = p.control;
-        t.secondary_hover = p.control_hover;
-        t.secondary_active = p.control_hover;
-        t.secondary_foreground = p.text;
-        t.accent = p.control_hover;
-        t.accent_foreground = p.text;
-        t.list_hover = p.row_hover;
-        t.list_active = p.row_selected;
-        t.primary = p.accent;
-        t.primary_hover = p.accent_hover;
-        t.primary_active = p.accent_hover;
-        t.primary_foreground = p.accent_foreground;
-        t.button_primary = p.accent;
-        t.button_primary_hover = p.accent_hover;
-        t.button_primary_active = p.accent_hover;
-        t.button_primary_foreground = p.accent_foreground;
-        t.danger = p.error;
-        t.danger_foreground = p.accent_foreground;
-        t.warning = p.warning;
-        t.success = p.success;
-        t.link = p.accent;
-        t.scrollbar = gpui_kit::transparent_black();
-        t.scrollbar_thumb = ink(dark, 14);
-        t.scrollbar_thumb_hover = ink(dark, 24);
-    });
-    cx.set_global(p);
+    Theme::update(cx, |theme| configure(theme, &source));
+    cx.set_global(resolve(&source));
     cx.refresh_windows();
+}
+
+fn configure(t: &mut Theme, source: &bc_theme::Palette) {
+    let fonts = source.typography();
+    let default_font = if cfg!(target_os = "macos") {
+        ".SystemUIFont"
+    } else if cfg!(windows) {
+        "Segoe UI"
+    } else {
+        "Inter"
+    };
+    let default_mono = if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(windows) {
+        "Consolas"
+    } else {
+        "DejaVu Sans Mono"
+    };
+    t.font_family = fonts
+        .font_family
+        .clone()
+        .map(Into::into)
+        .unwrap_or_else(|| default_font.into());
+    t.mono_font_family = fonts
+        .mono_font_family
+        .clone()
+        .map(Into::into)
+        .unwrap_or_else(|| default_mono.into());
+    t.font_size = px(fonts.font_size);
+    t.mono_font_size = px(fonts.mono_font_size);
+    t.radius = px(8.);
+    t.radius_lg = px(12.);
+    t.shadow = false;
+    let color = |token| Hsla::from(rgba(source.color(token).rgba()));
+    t.background = color(Token::Background);
+    t.foreground = color(Token::Foreground);
+    t.border = color(Token::Border);
+    t.input = color(Token::InputBorder);
+    t.ring = color(Token::Ring);
+    t.caret = color(Token::Caret);
+    t.selection = color(Token::SelectionBackground);
+    t.title_bar = color(Token::TitleBarBackground);
+    t.title_bar_border = color(Token::TitleBarBorder);
+    t.window_border = color(Token::WindowBorder);
+    t.sidebar = color(Token::SidebarBackground);
+    t.sidebar_foreground = color(Token::SidebarForeground);
+    t.sidebar_border = color(Token::SidebarBorder);
+    t.sidebar_accent = color(Token::SidebarAccentBackground);
+    t.sidebar_accent_foreground = color(Token::SidebarAccentForeground);
+    t.popover = color(Token::PopoverBackground);
+    t.popover_foreground = color(Token::PopoverForeground);
+    t.muted = color(Token::MutedBackground);
+    t.muted_foreground = color(Token::MutedForeground);
+    t.secondary = color(Token::SecondaryBackground);
+    t.secondary_hover = color(Token::SecondaryHoverBackground);
+    t.secondary_active = color(Token::SecondaryActiveBackground);
+    t.secondary_foreground = color(Token::SecondaryForeground);
+    t.accent = color(Token::AccentBackground);
+    t.accent_foreground = color(Token::AccentForeground);
+    t.list_hover = color(Token::ListHoverBackground);
+    t.list_active = color(Token::ListActiveBackground);
+    t.primary = color(Token::PrimaryBackground);
+    t.primary_hover = color(Token::PrimaryHoverBackground);
+    t.primary_active = color(Token::PrimaryActiveBackground);
+    t.primary_foreground = color(Token::PrimaryForeground);
+    t.button_primary = color(Token::ButtonPrimaryBackground);
+    t.button_primary_hover = color(Token::ButtonPrimaryHoverBackground);
+    t.button_primary_active = color(Token::ButtonPrimaryActiveBackground);
+    t.button_primary_foreground = color(Token::ButtonPrimaryForeground);
+    t.danger = color(Token::DangerBackground);
+    t.danger_foreground = color(Token::DangerForeground);
+    t.warning = color(Token::WarningBackground);
+    t.success = color(Token::SuccessBackground);
+    t.link = color(Token::Link);
+    t.scrollbar = color(Token::ScrollbarBackground);
+    t.scrollbar_thumb = color(Token::ScrollbarThumb);
+    t.scrollbar_thumb_hover = color(Token::ScrollbarThumbHover);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_override_reaches_both_gpui_buttons_and_views() {
+        let mut themes = ThemeStore::new();
+        themes.set_overrides(
+            bc_theme::Overrides::parse(r##"{"primary.background":"#7051d5"}"##).unwrap(),
+        );
+        for mode in [Appearance::Dark, Appearance::Light] {
+            let source = themes.palette(mode);
+            let mut theme = Theme::default();
+            configure(&mut theme, source);
+            let expected = Hsla::from(rgba(0x7051d5ff));
+            assert_eq!(theme.button_primary, expected);
+            assert_eq!(theme.ring, expected);
+            assert_eq!(resolve(source).accent, expected);
+        }
+    }
 }

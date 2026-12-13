@@ -14,6 +14,7 @@ bc-engine.workspace = true
 bc-agent.workspace = true
 bc-platform.workspace = true
 bc-ui.workspace = true
+bc-theme.workspace = true
 bc-store.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

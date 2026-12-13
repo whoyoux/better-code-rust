@@ -31,6 +31,7 @@ const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
 
 /// What the application found on disk before opening the window.
 pub struct Startup {
+    pub themes: bc_theme::ThemeStore,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
@@ -46,6 +47,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(&startup.themes, cx);
             theme::apply(true, cx);
             let (new, open, settings) = if cfg!(target_os = "macos") {
                 ("cmd-n", "cmd-o", "cmd-,")

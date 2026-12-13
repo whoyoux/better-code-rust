@@ -5,6 +5,9 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+sha2 = "0.11"
+cap-std = "4"
+cap-fs-ext = "4"
 bc-engine.workspace = true
 directories.workspace = true
 which.workspace = true
@@ -12,6 +15,16 @@ tokio.workspace = true
 process-wrap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+keyring-core = "1.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [dev-dependencies]
 tempfile.workspace = true

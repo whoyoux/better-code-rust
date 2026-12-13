@@ -4,11 +4,30 @@ use bc_engine::{Launcher, Process, Profile, Workdir};
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::process::Stdio;
 
+pub mod files;
+pub mod git;
 #[cfg(any(target_os = "macos", test))]
 mod macos_node;
 pub mod providers;
+pub mod secrets;
 
 pub struct LocalLauncher;
+
+/// Per-user configuration. Disposable profiles keep their own themes, too.
+pub fn config_dir() -> Result<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("BETTER_CODE_DATA_DIR") {
+        return Ok(std::path::PathBuf::from(dir).join("config"));
+    }
+    let base = directories::BaseDirs::new().context("Brak katalogu konfiguracji.")?;
+    let config = base.config_dir();
+    Ok(if cfg!(target_os = "macos") {
+        config.join("BetterCode/config")
+    } else if cfg!(windows) {
+        config.join("BetterCode")
+    } else {
+        config.join("better-code")
+    })
+}
 
 /// Where `state.db` lives (the plan's `data` directory). `BETTER_CODE_DATA_DIR`
 /// overrides it, e.g. for a disposable profile.

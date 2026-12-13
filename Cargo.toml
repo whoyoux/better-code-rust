@@ -8,6 +8,7 @@ bc-engine = { path = "crates/bc-engine" }
 bc-platform = { path = "crates/bc-platform" }
 bc-agent = { path = "crates/bc-agent" }
 bc-ui = { path = "crates/bc-ui" }
+bc-theme = { path = "crates/bc-theme" }
 gpui-kit = "=0.13.0"
 agent-client-protocol = "=5.9.0"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "process", "io-util", "sync", "macros"] }
