@@ -2,9 +2,9 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, ChoiceName, ColorMode, ModelPreference, Picks, Place, Setting, StateStore,
-    StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind,
-    ToolStatus,
+    Change, Choice, ChoiceName, ColorMode, ModelCatalog, ModelPreference, Picks, Place, Setting,
+    StateStore, StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent,
+    ToolKind, ToolStatus,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 10;
+const SCHEMA: i32 = 11;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -122,6 +122,18 @@ CREATE TABLE tool_content (
     new_text TEXT NOT NULL,
     PRIMARY KEY (run_id, tool_id, seq),
     FOREIGN KEY (run_id, tool_id) REFERENCES tool_calls (run_id, id)
+) STRICT;
+"#,
+    // The model list of each provider's last session, in the agent's order.
+    r#"
+CREATE TABLE model_catalog (
+    profile TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    group_name TEXT,
+    PRIMARY KEY (profile, position)
 ) STRICT;
 "#,
 ];
@@ -362,6 +374,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 ],
             )?;
         }
+        Change::ModelCatalog(catalog) => store_catalog(tx, catalog)?,
         Change::EnableProvider { profile, enabled } => {
             tx.execute(
                 "INSERT INTO provider_settings (profile, enabled) VALUES (?1, ?2)
@@ -375,6 +388,29 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(thread.0), now()],
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Replaces one provider's catalog; others are not touched.
+fn store_catalog(tx: &Transaction, catalog: ModelCatalog) -> Result<()> {
+    tx.execute(
+        "DELETE FROM model_catalog WHERE profile = ?1",
+        [&catalog.profile],
+    )?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO model_catalog (profile, position, id, name, description, group_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (position, model) in catalog.models.into_iter().enumerate() {
+        insert.execute(params![
+            catalog.profile,
+            position as i64,
+            model.id,
+            model.name,
+            model.description,
+            model.group
+        ])?;
     }
     Ok(())
 }
@@ -542,6 +578,39 @@ impl StateStore for SqliteStore {
                 )
                 .optional()?;
             Ok(saved.as_deref().map(ColorMode::parse).unwrap_or_default())
+        })
+    }
+
+    fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>> {
+        self.call(|connection| {
+            let mut query = connection.prepare_cached(
+                "SELECT profile, id, name, description, group_name FROM model_catalog
+                 ORDER BY profile, position",
+            )?;
+            let rows = query.query_map([], |row| {
+                let profile: String = row.get(0)?;
+                Ok((
+                    profile,
+                    Choice {
+                        id: row.get(1)?,
+                        name: row.get(2)?,
+                        description: row.get(3)?,
+                        group: row.get(4)?,
+                    },
+                ))
+            })?;
+            let mut catalogs: Vec<ModelCatalog> = Vec::new();
+            for row in rows {
+                let (profile, model) = row?;
+                match catalogs.last_mut() {
+                    Some(last) if last.profile == profile => last.models.push(model),
+                    _ => catalogs.push(ModelCatalog {
+                        profile,
+                        models: vec![model],
+                    }),
+                }
+            }
+            Ok(catalogs)
         })
     }
 

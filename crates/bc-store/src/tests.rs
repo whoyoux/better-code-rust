@@ -330,6 +330,89 @@ fn version_1_is_backed_up_and_migrated() {
     assert_eq!(old, 1);
 }
 
+fn catalog(profile: &str, models: &[&str]) -> ModelCatalog {
+    ModelCatalog {
+        profile: profile.into(),
+        models: models
+            .iter()
+            .map(|id| Choice {
+                id: (*id).into(),
+                name: id.to_uppercase(),
+                description: None,
+                group: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn version_10_is_backed_up_and_gains_an_empty_model_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..10] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 10).unwrap();
+        connection
+            .execute(
+                "INSERT INTO default_model VALUES (1, 'Codex', 'astra', 'Astra')",
+                [],
+            )
+            .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.default_model()).unwrap().unwrap().id, "astra");
+    assert!(block(store.model_catalogs()).unwrap().is_empty());
+    let saved = catalog("Codex", &["astra"]);
+    block(store.commit(vec![Change::ModelCatalog(saved.clone())])).unwrap();
+    assert_eq!(block(store.model_catalogs()).unwrap(), vec![saved]);
+    let backup = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|name| name.starts_with("state-v10-"))
+        .expect("a copy from before the migration");
+    let old: i32 = Connection::open(dir.path().join(backup))
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(old, 10);
+}
+
+#[test]
+fn a_model_catalog_survives_restart_with_every_field_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let mut saved = catalog("Kilo Code", &["z-last", "a-first"]);
+    saved.models[0].description = Some("Fast".into());
+    saved.models[0].group = Some("Free".into());
+    block(store.commit(vec![Change::ModelCatalog(saved.clone())])).unwrap();
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.model_catalogs()).unwrap(), vec![saved]);
+}
+
+#[test]
+fn a_newer_catalog_replaces_only_its_own_providers_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let save = |list: ModelCatalog| {
+        block(store.commit(vec![Change::ModelCatalog(list)])).unwrap();
+    };
+    // The same model id may be offered by two providers.
+    let claude = catalog("Claude Code", &["default", "opus"]);
+    save(claude.clone());
+    save(catalog("Codex", &["default", "old-1", "old-2"]));
+    let codex = catalog("Codex", &["new"]);
+    save(codex.clone());
+    assert_eq!(
+        block(store.model_catalogs()).unwrap(),
+        vec![claude.clone(), codex]
+    );
+    save(catalog("Codex", &[]));
+    assert_eq!(block(store.model_catalogs()).unwrap(), vec![claude]);
+}
+
 #[test]
 fn provider_switches_survive_restart_and_default_to_enabled() {
     let dir = tempfile::tempdir().unwrap();

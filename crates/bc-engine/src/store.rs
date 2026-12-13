@@ -60,6 +60,15 @@ pub struct ChoiceName {
     pub name: String,
 }
 
+/// The models a provider's last session offered, kept to fill the model menu
+/// before the next session reports them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelCatalog {
+    pub profile: String,
+    /// In the agent's order.
+    pub models: Vec<crate::Choice>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadInfo {
     pub id: ThreadId,
@@ -141,6 +150,9 @@ pub enum Change {
     ColorMode(ColorMode),
     /// Adds or renames a remembered choice name.
     ChoiceName(ChoiceName),
+    /// Replaces the saved model catalog of one provider. An empty list
+    /// forgets it.
+    ModelCatalog(ModelCatalog),
     /// Remembers the agent session to resume. No-op until the thread exists.
     BindSession {
         thread: ThreadId,
@@ -171,6 +183,8 @@ pub trait StateStore: Send + Sync {
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>>;
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>>;
+    /// The saved catalogs, sorted by profile name.
+    fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -184,6 +198,7 @@ struct Memory {
     default_model: Option<ModelPreference>,
     names: Vec<ChoiceName>,
     color_mode: ColorMode,
+    catalogs: std::collections::BTreeMap<String, Vec<crate::Choice>>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
     disabled: Vec<String>,
@@ -310,6 +325,13 @@ impl StateStore for MemoryStore {
                         });
                         memory.names.push(name);
                     }
+                    Change::ModelCatalog(catalog) => {
+                        if catalog.models.is_empty() {
+                            memory.catalogs.remove(&catalog.profile);
+                        } else {
+                            memory.catalogs.insert(catalog.profile, catalog.models);
+                        }
+                    }
                     Change::EnableProvider { profile, enabled } => {
                         memory.disabled.retain(|p| *p != profile);
                         if !enabled {
@@ -354,6 +376,22 @@ impl StateStore for MemoryStore {
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().color_mode) })
+    }
+
+    fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            Ok(state
+                .lock()
+                .unwrap()
+                .catalogs
+                .iter()
+                .map(|(profile, models)| ModelCatalog {
+                    profile: profile.clone(),
+                    models: models.clone(),
+                })
+                .collect())
+        })
     }
 
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>> {

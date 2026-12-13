@@ -503,7 +503,11 @@ impl Workspace {
 
     fn model_label(&self, id: &str) -> String {
         let chat = &self.chats[self.active];
-        if let Some(list) = self.choices(Setting::Model)
+        let listed = self
+            .choices(Setting::Model)
+            .filter(|list| list.get(id).is_some())
+            .or_else(|| self.catalogs.get(chat.profile.name));
+        if let Some(list) = listed
             && let Some(choice) = list.get(id)
         {
             return short_name(list, &choice.name).to_owned();
@@ -532,8 +536,8 @@ impl Workspace {
         let catalog = if model { self.model_chat() } else { chat };
         let list = if model && self.open_menu != Some(setting) {
             None
-        } else if model && (self.preview.is_some() || catalog.error.is_some()) {
-            catalog.options.get(setting)
+        } else if model {
+            self.model_list()
         } else {
             self.choices(setting)
         }
@@ -626,6 +630,12 @@ impl Workspace {
         } else {
             format!("Pobieranie ustawień · {agent_name}…")
         };
+        // The saved list stays usable when the agent cannot be reached.
+        let offline = catalog
+            .error
+            .as_ref()
+            .filter(|_| model && list.is_some())
+            .map(|_| unavailable.clone());
         let mono = cx.theme().mono_font_family.clone();
         Some(
             Popover::new(("setting-menu", setting as usize))
@@ -781,7 +791,20 @@ impl Workspace {
                         );
                     }
                     let empty = rows.is_empty();
-                    menu.when(setting == Setting::Mode, |s| {
+                    menu.when_some(offline.clone(), |s, text| {
+                        s.child(
+                            div()
+                                .id("catalog-offline")
+                                .max_h(px(52.))
+                                .overflow_y_scroll()
+                                .px_2()
+                                .pb_1()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child(text),
+                        )
+                    })
+                    .when(setting == Setting::Mode, |s| {
                         s.child(
                             div()
                                 .px_2()
@@ -812,7 +835,8 @@ impl Workspace {
                             ))
                             .max_h(
                                 (window.viewport_size().height * 0.5
-                                    - px(if new_thread { 155. } else { 122. }))
+                                    - px(if new_thread { 155. } else { 122. })
+                                    - px(if offline.is_some() { 56. } else { 0. }))
                                 .min(px(360.)),
                             )
                             .overflow_y_scroll()

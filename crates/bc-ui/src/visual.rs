@@ -1,4 +1,14 @@
-//! Opt-in render test. Only BC_UI_AGENT opens a real ACP session, without a prompt.
+//! Opt-in render test. Only BC_UI_AGENT and BC_UI_CACHED open an ACP session,
+//! without a prompt.
+//!
+//! The saved model catalog is checked in two runs on one disposable
+//! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
+//! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
+//! `BC_UI_CACHED="Codex,Claude Code,Codex"` clicks those providers in the model
+//! menu and requires each list at once. `BC_UI_PICK` then chooses a model.
+//! With `BC_UI_SETTLE` the run also waits for the last provider's session (an
+//! adapter must be installed) and requires the choice and the session's own
+//! list to be in effect.
 use super::*;
 use std::time::Duration;
 
@@ -165,6 +175,9 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 cx.notify();
             });
         }
+        if std::env::var_os("BC_UI_SEED_CATALOG").is_some() {
+            view.update(cx, seed_catalogs);
+        }
         if let Ok(names) = std::env::var("BC_UI_DISABLED") {
             // Comma-separated profile names shown as switched off (not saved).
             view.update(cx, |workspace, _| {
@@ -266,8 +279,14 @@ fn save_when_loaded(
         if let History::Failed(error) = &chat.history {
             fail(error);
         }
+        // The saved catalog is shown without waiting for any session.
+        let cached = std::env::var("BC_UI_CACHED").ok();
+        if cached.is_some() && workspace.catalogs.is_empty() {
+            save_when_loaded(view, output, window, cx);
+            return;
+        }
         let ready = matches!(chat.history, History::Ready)
-            && chat.settings_editable()
+            && (cached.is_some() || chat.settings_editable())
             && workspace
                 .settings
                 .providers
@@ -292,6 +311,53 @@ fn save_when_loaded(
                 return;
             }
         }
+        if let Some(providers) = cached {
+            // Once: with BC_UI_SETTLE later rounds wait for the session.
+            static CLICKED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            let settle = std::env::var_os("BC_UI_SETTLE").is_some();
+            if !CLICKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                view.update(cx, |workspace, cx| {
+                    show_cached(workspace, &providers, window, cx)
+                });
+                if settle {
+                    save_when_loaded(view, output, window, cx);
+                    return;
+                }
+                // Drawn and saved in the same turn of the event loop, so
+                // nothing an agent reports can be in the picture.
+                window.refresh();
+                window.draw(cx).clear(cx);
+                save_frame(output, window, cx);
+                return;
+            }
+            if chat.connecting() || chat.pending_model.is_some() {
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
+            if let Some(error) = chat.error.as_ref().or(chat.setting_error.as_ref()) {
+                fail(error);
+            }
+            let target = std::env::var("BC_UI_PICK").ok();
+            assert_eq!(chat.model(), target.as_deref());
+            let offered = chat.options.model.as_ref().map(|m| &m.choices);
+            let saved = workspace.catalogs.get(chat.profile.name);
+            assert_eq!(saved.map(|m| &m.choices), offered);
+            println!(
+                "{}: the session runs {:?} and offers {} models",
+                chat.profile.name,
+                chat.model(),
+                offered.map_or(0, Vec::len)
+            );
+            view.update(cx, |workspace, cx| {
+                workspace.open_menu = Some(Setting::Model);
+                cx.notify();
+            });
+            tick(window, cx, move |window, cx| save_frame(output, window, cx));
+            return;
+        }
+        let workspace = view.read(cx);
+        let chat = workspace.model_chat();
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             assert_eq!(chat.profile.name, agent);
             assert!(!chat.started());
@@ -385,30 +451,103 @@ fn save_when_loaded(
         eprintln!("visual-test: drawing");
         window.refresh();
         window.draw(cx).clear(cx);
-        tick(window, cx, move |window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            // GPUI's Linux backends can present a window but lack render_to_image.
-            // In CI verify the actual compositor and a laid-out window instead.
-            #[cfg(target_os = "linux")]
-            if let Ok(expected) = std::env::var("BC_UI_COMPOSITOR") {
-                assert_eq!(cx.compositor_name(), expected);
-                let size = window.viewport_size();
-                assert!(size.width > px(0.) && size.height > px(0.));
-                std::fs::write(output, &expected).unwrap_or_else(|e| fail(e));
-                eprintln!("visual-test: {expected} {size:?}");
-                cx.quit();
-                return;
-            }
-            let frame = window.render_to_image().unwrap_or_else(|e| fail(e));
-            if frame.width() == 0 || frame.height() == 0 {
-                fail("empty GPUI frame");
-            }
-            frame.save(output).unwrap_or_else(|e| fail(e));
-            eprintln!("visual-test: saved");
-            cx.quit();
-        });
+        tick(window, cx, move |window, cx| save_frame(output, window, cx));
     });
+}
+
+/// Draws the window as it is now, writes the picture and quits.
+fn save_frame(output: std::ffi::OsString, window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
+    // GPUI's Linux backends can present a window but lack render_to_image.
+    // In CI verify the actual compositor and a laid-out window instead.
+    #[cfg(target_os = "linux")]
+    if let Ok(expected) = std::env::var("BC_UI_COMPOSITOR") {
+        assert_eq!(cx.compositor_name(), expected);
+        let size = window.viewport_size();
+        assert!(size.width > px(0.) && size.height > px(0.));
+        std::fs::write(output, &expected).unwrap_or_else(|e| fail(e));
+        eprintln!("visual-test: {expected} {size:?}");
+        cx.quit();
+        return;
+    }
+    let frame = window.render_to_image().unwrap_or_else(|e| fail(e));
+    if frame.width() == 0 || frame.height() == 0 {
+        fail("empty GPUI frame");
+    }
+    frame.save(output).unwrap_or_else(|e| fail(e));
+    eprintln!("visual-test: saved");
+    cx.quit();
+}
+
+/// Clicks the providers in the model menu one after another. Each must list
+/// its saved models before its session is ready.
+fn show_cached(
+    workspace: &mut Workspace,
+    providers: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    for name in providers.split(',') {
+        let Some(&profile) = workspace.profiles.iter().find(|p| p.name == name) else {
+            fail(format_args!("unknown provider: {name}"));
+        };
+        workspace.open_models(profile, window, cx);
+        assert_eq!(workspace.model_chat().profile.name, name);
+        match workspace.model_list() {
+            Some(list) if !list.choices.is_empty() => {
+                println!("{name}: {} saved models at once", list.choices.len())
+            }
+            _ => fail(format_args!("{name}: no saved models in the menu")),
+        }
+    }
+    if let Ok(target) = std::env::var("BC_UI_PICK") {
+        workspace.choose(Setting::Model, target.clone(), cx);
+        let chat = &workspace.chats[workspace.active];
+        assert_eq!(chat.model(), Some(target.as_str()));
+        assert_eq!(chat.queued_model.as_ref().map(|m| &m.id), Some(&target));
+        assert_eq!(workspace.default_model.as_ref().unwrap().id, target);
+        println!("{}: {target} chosen before connecting", chat.profile.name);
+    }
+}
+
+/// Sample catalogs saved the way a session's lists are, for the next run.
+fn seed_catalogs(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    for &profile in workspace.profiles {
+        let names: &[&str] = match profile.name {
+            "Claude Code" => &["Default (recommended)", "Opus", "Sonnet", "Haiku"],
+            "Codex" => &["GPT-6 Astra", "GPT-6 Sol", "GPT-6 Terra"],
+            _ => &[
+                "Auto Free",
+                "Claude Sonnet",
+                "DeepSeek V3",
+                "Gemini Pro",
+                "Devstral",
+                "Kimi K2",
+                "GPT Sol",
+                "Qwen Coder",
+                "Grok Code",
+                "GLM",
+            ],
+        };
+        let models = names
+            .iter()
+            .map(|name| bc_engine::Choice {
+                id: name.to_lowercase().replace(' ', "-"),
+                name: (*name).to_owned(),
+                description: None,
+                group: None,
+            })
+            .collect::<Vec<_>>();
+        let options = bc_engine::SessionOptions {
+            model: Some(Choices {
+                current: models[0].id.clone(),
+                choices: models,
+            }),
+            ..Default::default()
+        };
+        workspace.remember_offered(profile, &options, cx);
+    }
 }
 
 /// Deterministic statuses for the providers page, independent of this machine:

@@ -15,9 +15,9 @@ mod visual;
 use activity::{Block, Used};
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
-    PermissionRequest, Picks, Place, Profile, Session, SessionOptions, SessionPlan, Setting,
-    StoredRun, ThreadInfo, ToolCall, Workdir,
+    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelCatalog, ModelPreference,
+    PermissionOption, PermissionRequest, Picks, Place, Profile, Session, SessionOptions,
+    SessionPlan, Setting, StoredRun, ThreadInfo, ToolCall, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -370,6 +370,8 @@ struct Chat {
     /// What the connected agent offers.
     options: SessionOptions,
     pending_model: Option<ModelPreference>,
+    /// Chosen while the agent was still connecting; switched to once it is ready.
+    queued_model: Option<ModelPreference>,
     setting_error: Option<String>,
     session: Option<Session>,
     turns: Vec<Turn>,
@@ -394,6 +396,7 @@ impl Chat {
             picks: Picks::default(),
             options: SessionOptions::default(),
             pending_model: None,
+            queued_model: None,
             setting_error: None,
             session: None,
             turns: Vec::new(),
@@ -477,6 +480,7 @@ impl Chat {
         self.session = None;
         self.options = SessionOptions::default();
         self.pending_model = None;
+        self.queued_model = None;
         self.setting_error = None;
         self.error = None;
         self.fresh_on_send = false;
@@ -588,11 +592,19 @@ impl Chat {
                 return;
             }
             Event::Ready(info) => {
+                // Chosen after the session had started to open.
+                let queued = self.queued_model.take().filter(|m| {
+                    let offered = info.options.model.as_ref();
+                    offered.is_some_and(|l| l.current != m.id && l.get(&m.id).is_some())
+                });
                 // The agent applies the thread's settings it still offers.
                 let lost: Vec<String> = Setting::ALL
                     .into_iter()
                     .filter_map(|setting| {
                         let choices = info.options.get(setting)?;
+                        if setting == Setting::Model && queued.is_some() {
+                            return None;
+                        }
                         let wanted = self.picks.get(setting)?;
                         (wanted != choices.current).then(|| {
                             format!(
@@ -611,6 +623,12 @@ impl Chat {
                 }
                 take_options(&mut self.picks, &mut self.options, info.options.clone());
                 self.agent_session = Some(info.session.clone());
+                if let Some(model) = queued {
+                    match session.set(Setting::Model, model.id.clone()) {
+                        Ok(()) => self.pending_model = Some(model),
+                        Err(error) => self.setting_error = Some(format!("{error:#}")),
+                    }
+                }
                 if session.current().is_none() {
                     self.fresh_on_send = !info.resumed && self.started();
                     return;
@@ -674,6 +692,9 @@ struct Workspace {
     next_key: usize,
     /// What each agent last offered, to choose settings before connecting.
     options_seen: HashMap<&'static str, SessionOptions>,
+    /// Models each provider's last session offered, also in earlier runs of the
+    /// application. Their `current` value is not used.
+    catalogs: HashMap<String, Choices>,
     /// Settings the user last kept for each agent; new chats start with them.
     preferred: HashMap<&'static str, Picks>,
     /// Sidebar groups (by project folder, `None` for chats without one) shown folded.
@@ -736,6 +757,23 @@ impl Workspace {
         }
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Szukaj modelu…"));
         let search_subscription = cx.observe(&model_search, |_, _, cx| cx.notify());
+        let saved = engine.model_catalogs();
+        cx.spawn(async move |this, cx| {
+            // Without them the menu waits for the agent, as on a first run.
+            let Ok(saved) = saved.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                for catalog in saved {
+                    // A session that already reported its list is newer.
+                    this.catalogs
+                        .entry(catalog.profile)
+                        .or_insert_with(|| saved_list(catalog.models));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         // The window knows its appearance best; the system can change it any time.
         theme::follow(startup.color_mode, window.appearance(), cx);
         let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
@@ -783,6 +821,7 @@ impl Workspace {
             next_key: key + 1,
             chats,
             options_seen: HashMap::new(),
+            catalogs: HashMap::new(),
             preferred,
             collapsed: HashSet::new(),
             project_icons: RefCell::default(),
@@ -937,6 +976,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The models the menu offers: the session's once it is ready. While it
+    /// opens, or after it failed, the ones saved from an earlier session.
+    fn model_list(&self) -> Option<&Choices> {
+        let chat = self.model_chat();
+        if chat.connected() && !chat.connecting() {
+            chat.options.model.as_ref()
+        } else {
+            self.catalogs.get(chat.profile.name)
+        }
+    }
+
     fn toggle_menu(
         &mut self,
         setting: Setting,
@@ -1015,11 +1065,12 @@ impl Workspace {
         let mut preference = None;
         if setting == Setting::Model {
             let candidate = self.model_chat();
-            if !candidate.connected() || !candidate.settings_editable() {
+            // Until the session is ready the choice waits for it.
+            if candidate.connected() && !candidate.connecting() && !candidate.settings_editable() {
                 self.preview = None;
                 return;
             }
-            let Some(list) = candidate.options.model.as_ref() else {
+            let Some(list) = self.model_list() else {
                 return;
             };
             let Some(choice) = list.get(&value) else {
@@ -1031,8 +1082,11 @@ impl Workspace {
                 label: view::short_name(list, &choice.name).to_owned(),
             });
             if let Some(preview) = self.preview.take() {
-                self.options_seen
-                    .insert(preview.profile.name, preview.options.clone());
+                // Nothing is known yet about one that is still opening.
+                if preview.options != SessionOptions::default() {
+                    self.options_seen
+                        .insert(preview.profile.name, preview.options.clone());
+                }
                 if self.chats[self.active].started() {
                     self.chats[self.active].draft.clear();
                     self.active = self.chats.len();
@@ -1043,11 +1097,31 @@ impl Workspace {
             }
         }
         let chat = &mut self.chats[self.active];
-        if !chat.settings_editable() {
+        let waits = setting == Setting::Model && chat.connecting();
+        if !waits && !chat.settings_editable() {
             return;
         }
         chat.setting_error = None;
-        if chat.current(setting) == Some(&value) {
+        // Without a ready session nothing else would save the choice.
+        let offline = setting == Setting::Model && (waits || !chat.connected());
+        if offline && chat.started() {
+            let save = self
+                .engine
+                .remember_pick(chat.thread, setting, value.clone());
+            cx.background_spawn(async move {
+                // The session saves it again once it applies it.
+                let _ = save.await;
+            })
+            .detach();
+        }
+        if waits {
+            chat.picks.set(setting, Some(value));
+            chat.queued_model = preference.clone();
+            self.preferred.insert(chat.profile.name, chat.picks.clone());
+            if let Some(model) = preference {
+                self.remember_model(model, cx);
+            }
+        } else if chat.current(setting) == Some(&value) {
             self.preferred.insert(chat.profile.name, chat.picks.clone());
             if let Some(model) = preference {
                 self.remember_model(model, cx);
@@ -1060,6 +1134,9 @@ impl Workspace {
         } else {
             chat.picks.set(setting, Some(value));
             self.preferred.insert(chat.profile.name, chat.picks.clone());
+            if let Some(model) = preference {
+                self.remember_model(model, cx);
+            }
         }
         cx.notify();
     }
@@ -1173,7 +1250,7 @@ impl Workspace {
         if let Some(chat) = self.preview.as_mut().filter(|chat| chat.key == key) {
             chat.receive(event, cx);
             let (profile, options) = (chat.profile, chat.options.clone());
-            self.remember_names(profile, &options, cx);
+            self.remember_offered(profile, &options, cx);
             return;
         }
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
@@ -1204,7 +1281,7 @@ impl Workspace {
             }
         }
         if let Some((profile, options)) = named {
-            self.remember_names(profile, &options, cx);
+            self.remember_offered(profile, &options, cx);
         }
     }
 
@@ -1266,13 +1343,32 @@ impl Workspace {
         });
     }
 
-    /// Keeps the names of the values in effect, for the next start.
-    fn remember_names(
+    /// Keeps the model list and the names of the values in effect, for the
+    /// next connection and the next start.
+    fn remember_offered(
         &mut self,
         profile: Profile,
         options: &SessionOptions,
         cx: &mut Context<Self>,
     ) {
+        if let Some(list) = options.model.as_ref().filter(|l| !l.choices.is_empty())
+            && self
+                .catalogs
+                .get(profile.name)
+                .is_none_or(|known| known.choices != list.choices)
+        {
+            self.catalogs
+                .insert(profile.name.to_owned(), saved_list(list.choices.clone()));
+            let save = self.engine.remember_models(ModelCatalog {
+                profile: profile.name.to_owned(),
+                models: list.choices.clone(),
+            });
+            // A lost list only costs a wait: the next session brings it again.
+            cx.background_spawn(async move {
+                let _ = save.await;
+            })
+            .detach();
+        }
         let mut changed = Vec::new();
         for setting in Setting::ALL {
             let Some(list) = options.get(setting) else {
@@ -1387,6 +1483,13 @@ impl Workspace {
             s.focus(window, cx);
         });
         cx.notify();
+    }
+}
+
+fn saved_list(models: Vec<bc_engine::Choice>) -> Choices {
+    Choices {
+        current: String::new(),
+        choices: models,
     }
 }
 

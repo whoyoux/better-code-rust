@@ -29,7 +29,7 @@ pub use providers::{
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
 };
 pub use store::{
-    Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelPreference, StateStore,
+    Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
     StoredPermission, StoredRun, StoredTool, ThreadInfo,
 };
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
@@ -441,6 +441,30 @@ impl EngineHandle {
     pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {
         let changes = names.into_iter().map(Change::ChoiceName).collect();
         self.on_runtime(self.store.commit(changes))
+    }
+
+    /// The model catalogs saved from earlier sessions.
+    pub fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>> {
+        self.on_runtime(self.store.model_catalogs())
+    }
+
+    pub fn remember_models(&self, catalog: ModelCatalog) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::ModelCatalog(catalog)]))
+    }
+
+    /// Keeps a setting chosen for a saved thread while its agent is not
+    /// connected. No-op until the thread exists.
+    pub fn remember_pick(
+        &self,
+        thread: ThreadId,
+        setting: Setting,
+        value: String,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::Remember {
+            thread,
+            setting,
+            value,
+        }]))
     }
 
     /// Profile names the user switched off (PRV-02). All others are enabled.
