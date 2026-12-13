@@ -2,7 +2,7 @@
 
 Stan kodu po `a32af5e`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
 
-**Przekazanie pracy.** Zacznij od [zadań do przekazania](#zadania-do-przekazania-równolegle). Sprawdź najnowszy stan `main` i otwarte zmiany w swoim zakresie. Opisy pomiarów poniżej dotyczą wskazanych rewizji.
+**Przekazanie pracy.** Cykl pracy koordynatora i subagentów opisuje [proces pracy](PROCES-PRACY.md). Zacznij od [zadań do przekazania](#zadania-do-przekazania-równolegle). Sprawdź najnowszy stan `main` i otwarte zmiany w swoim zakresie. Opisy pomiarów poniżej dotyczą wskazanych rewizji.
 
 **Decyzja o Claude, 13 grudnia 2026 r.** Utrzymujemy logowanie jak w T3 Code. Better Code wyświetla metody adaptera ACP, a oficjalne narzędzie CLI obsługuje logowanie w terminalu. Nie pobieramy tokenów subskrypcji. Osobnym, wolnym zadaniem jest obsługa kluczy API podanych przez użytkownika (PRV-07).
 
