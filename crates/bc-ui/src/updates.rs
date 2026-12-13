@@ -39,7 +39,7 @@ pub(crate) struct UpdatesUi {
     restart: Option<Vec<DeferReason>>,
     /// The user chose "On exit": the sidebar only says so.
     at_exit: bool,
-    /// The last error of saving the mode or of the installer.
+    /// The last error of saving the mode.
     notice: Option<String>,
     _watch: Task<()>,
     _restart_wait: Option<Task<()>>,
@@ -76,15 +76,13 @@ impl UpdatesUi {
                 }
             }
         });
-        // Quitting is the moment §6.14 installs a ready update. Closing
-        // the last window releases the workspace before the app quits,
-        // so that path hands the update over on release; a second call
-        // after `Started` does nothing.
+        // Closing the last window may release the workspace before quit.
+        // Both hooks only reserve the update; main owns the hand-over.
         let quit = cx.on_app_quit(|this: &mut Workspace, _| {
-            this.install_on_quit();
+            this.queue_on_quit();
             async {}
         });
-        cx.on_release(|this: &mut Workspace, _| this.install_on_quit())
+        cx.on_release(|this: &mut Workspace, _| this.queue_on_quit())
             .detach();
         #[cfg_attr(not(feature = "visual-test"), allow(unused_mut))]
         let mut ui = Self {
@@ -196,15 +194,22 @@ impl Workspace {
         activity
     }
 
-    fn install_on_quit(&mut self) {
+    fn queue_on_quit(&mut self) {
         // A deferred or impossible installation waits for the next exit.
-        let _ = self.updates.updates.apply(self.update_activity(), false);
+        let _ = self
+            .updates
+            .updates
+            .request_apply(self.update_activity(), false);
     }
 
     fn restart_now(&mut self, cx: &mut Context<Self>) {
         self.updates.notice = None;
-        match self.updates.updates.apply(self.update_activity(), true) {
-            ApplyOutcome::Started => cx.quit(),
+        match self
+            .updates
+            .updates
+            .request_apply(self.update_activity(), true)
+        {
+            ApplyOutcome::Queued => cx.quit(),
             ApplyOutcome::Deferred(reasons) => {
                 let waiting = self.updates.restart.is_some();
                 self.updates.restart = Some(reasons);
@@ -225,10 +230,6 @@ impl Workspace {
                         }
                     }));
                 }
-            }
-            ApplyOutcome::Failed(error) => {
-                self.updates.restart = None;
-                self.updates.notice = Some(error.to_string());
             }
             ApplyOutcome::NoInstaller | ApplyOutcome::NothingReady => self.updates.restart = None,
         }

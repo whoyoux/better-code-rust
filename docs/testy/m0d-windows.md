@@ -33,10 +33,34 @@ Zmienione pliki po stronie serwera (inny indeks, inny pakiet, niepasujące nazwy
 ## Zachowanie Velopacka ważne dla projektu
 
 - **packId to `better-code`, nie `BetterCode`.** Velopack instaluje domyślnie do `%LocalAppData%\<packId>`, a deinstalacja usuwa cały ten katalog. Dane aplikacji leżą w `%LocalAppData%\BetterCode\data`, więc packId `BetterCode` przy deinstalacji skasowałby dane użytkownika. Test `the_install_folder_never_contains_the_data_folder` pilnuje tego warunku.
-- **`--waitPid` zgłosił „Odmowa dostępu” w obu przekazaniach** (`Failed to wait for process … to exit … Continuing...`). Update.exe nie czekał więc na proces, tylko od razu sprawdził procesy uruchomione z katalogu instalacji. Velopack zamyka je siłą, a pomija tylko siebie. W tej próbie aplikacja zdążyła już wyjść i nic nie zostało zabite. Przyczyny nie wyjaśniono: może to wynikać z uprawnień środowiska, w którym uruchomiono próbę. Ryzyko: jeśli aplikacja jeszcze zapisuje SQLite, Update.exe może ją zabić. SQLite przetrwa to bez uszkodzenia, ale ostatnie zapisy mogą przepaść. Zalecenie przed włączeniem M0d: przekazywać aktualizację dopiero po zamknięciu bazy i procesów agentów i powtórzyć próbę na zwykłym koncie bez sandboxa.
+- **`--waitPid` zgłosił „Odmowa dostępu” w obu przekazaniach** (`Failed to wait for process … to exit … Continuing...`). W tej próbie aplikacja zdążyła wyjść i nic nie zostało zabite. Pierwotna interpretacja, że Update.exe w ogóle nie czekał, wymaga korekty. Ten sam komunikat może powstać po zakończeniu oczekiwania (DSK-03e poniżej).
 - `download_updates` przy kopiowaniu do `install/packages` usuwa starsze nupkg. Po instalacji N+1 nie ma lokalnej kopii N do powrotu.
 - Log Velopacka trafia do `%LocalAppData%\velopack\velopack_better-code.log`, poza katalog instalacji, i deinstalacja go nie usuwa.
 - Velopack nie sprawdza, czy nowa wersja poprawnie wystartowała, i nie ma automatycznego powrotu.
+
+## DSK-03e · przekazanie po zamknięciu bazy i sesji
+
+### Skąd mogła się wziąć „Odmowa dostępu”
+
+W Velopacku 1.2.161 `wait_exit_then_apply_updates` przekazuje `--waitPid` z PID-em bieżącego procesu Better Code. Uruchamia Update.exe przez `CreateProcessW` bez żądania podwyższonych uprawnień. W DSK-03d działo się to z obsługi restartu lub zamknięcia okna, jeszcze przed zwolnieniem sesji i zamknięciem SQLite.
+
+W [kodzie oczekiwania Velopacka](https://docs.rs/crate/velopack/1.2.161/source/src/process_win.rs) ścieżka `wait_for_pid_to_exit` otwiera uchwyt z samym `PROCESS_SYNCHRONIZE`. Po udanym `WaitForSingleObject` próbuje odczytać kod wyjścia. [GetExitCodeProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodeprocess) wymaga dodatkowo `PROCESS_QUERY_INFORMATION` lub `PROCESS_QUERY_LIMITED_INFORMATION`. To wystarcza do wyjaśnienia błędu. Sam log M0d nie rozróżnia odmowy przy otwieraniu procesu od odmowy przy odczycie kodu wyjścia. Po błędzie lub upływie 60 s [instalator kontynuuje pracę](https://github.com/velopack/velopack/blob/1.2.161/src/bins/src/shared/util_common.rs), a podczas podmiany może wymusić zamknięcie procesów z katalogu instalacji.
+
+### Nowa kolejność
+
+1. GPUI sprawdza aktywne tury i prośby o zgodę. Przy restarcie i przy wyjściu tylko rezerwuje aktualizację. Zachowuje pierwszy wybór restartu. Silnik zapisuje końcową treść i status przed wysłaniem zdarzenia `Finished` do interfejsu.
+2. Po powrocie z pętli GPUI na Windows `main` zamyka środowisko Tokio. Kończą się zadania sesji i sterowników ACP. Istniejący `ChildGuard` zleca zakończenie procesów agentów. Potwierdzenie zakończenia całego drzewa procesów wymaga próby na Windows.
+3. `SqliteStore::close_for_update` wymaga wyłącznej własności bazy. Zamyka kolejkę, czeka na wątek zapisujący, sprawdza wynik operacji i `PRAGMA wal_checkpoint(TRUNCATE)`, po czym jawnie zamyka połączenie. Blokada `state.lock` trwa do przekazania paczki. Okno pracujące tylko w pamięci nie rozpoczyna aktualizacji.
+4. Instalator ponownie weryfikuje manifest, indeks, paczkę oraz kopię w `packages`. Uruchamia bezpośrednio `Update.exe apply --wait` z tą kopią, katalogiem instalacji i katalogiem paczek. Zwykłe zamknięcie dodaje `--silent --norestart`. Proces aplikacji od razu wychodzi. [Tryb `--wait`](https://github.com/velopack/velopack/blob/1.2.161/src/bins/src/update.rs) sprawdza czas utworzenia rodzica i otwiera go z oboma potrzebnymi prawami. Jest to ukryta opcja CLI. Przy zmianie wersji `vpk` trzeba powtórzyć próbę i sprawdzić, czy można już wrócić do metody SDK.
+5. Błąd zamknięcia bazy, weryfikacji lub uruchomienia instalatora ustawia `Failed` bez automatycznej ponownej próby w tym procesie. Aplikacja kończy się z błędem i próbuje zapisać pusty znacznik `data/update-failed`, żeby przy następnym starcie pokazać ostrzeżenie. Ten znacznik nie wykrywa awarii po uruchomieniu Update.exe.
+
+### Weryfikacja
+
+Na macOS test z atrapą instalatora sprawdza brak WAL i SHM, zachowanie blokady instancji, odczyt ostatniej odpowiedzi i jej statusu z kopii samego `state.db` oraz po ponownym otwarciu oryginału. Osobne testy obejmują zajętą bazę, błąd zapisu, czytelnika blokującego checkpoint, błąd przekazania i argumenty obu trybów instalacji.
+
+**Próba DSK-03e na Windows pozostaje do wykonania.** Na zwykłym koncie bez podwyższenia uprawnień powtórzyć kroki 4 i 5 po zakończeniu ostatniej tury z lokalną atrapą ACP. Sprawdzić w N+1 jej pełną treść oraz status, brak działających adapterów przed podmianą i brak odmowy dostępu lub wymuszonego zamknięcia w logu. Powtórzyć kroki 6 i 7 i sprawdzić ostrzeżenie przy następnym starcie N.
+
+Dla DSK-03f spójną kopię bazy i pakiet N trzeba zachować pod blokadą instancji po zamknięciu SQLite, przed `download_updates`. Katalog kopii i znacznik próby powinny leżeć poza `data/updates/` albo trzeba wyłączyć je ze sprzątania w `download::prepare`, które usuwa wpisy inne niż aktualny tag.
 
 ## Powrót po nieudanym starcie: projekt (niezaimplementowany)
 

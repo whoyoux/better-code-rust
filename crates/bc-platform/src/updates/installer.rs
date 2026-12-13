@@ -146,6 +146,32 @@ pub(crate) fn verify_package(path: &Path, verified: &VerifiedManifest) -> Result
         .map_err(|error| UpdateError::Verification(error.to_string()))
 }
 
+/// Mirror Velopack 1.2.161's wait_exit_then_apply_updates, except for
+/// --waitPid. Its SYNCHRONIZE-only handle cannot call GetExitCodeProcess.
+/// --wait opens the direct parent with QUERY_LIMITED_INFORMATION as well
+/// and checks creation times against PID reuse. Recheck when upgrading vpk.
+fn apply_command(
+    updater: &Path,
+    root: &Path,
+    packages: &Path,
+    package: &Path,
+    restart: bool,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(updater);
+    command
+        .current_dir(updater.parent().unwrap_or(root))
+        .args(["apply", "--wait", "--package"])
+        .arg(package)
+        .arg("--root")
+        .arg(root)
+        .arg("--packageDir")
+        .arg(packages);
+    if !restart {
+        command.args(["--silent", "--norestart"]);
+    }
+    command
+}
+
 #[cfg(windows)]
 pub(crate) use velopack_installer::{VelopackInstaller, is_installed, run_hooks};
 
@@ -153,6 +179,7 @@ pub(crate) use velopack_installer::{VelopackInstaller, is_installed, run_hooks};
 mod velopack_installer {
     use super::*;
     use bc_engine::updates::UpdateInstaller;
+    use std::{os::windows::process::CommandExt, process::Stdio};
     use velopack::{
         UpdateCheck, UpdateManager, UpdateOptions,
         locator::{LocationContext, auto_locate_app_manifest},
@@ -230,10 +257,21 @@ mod velopack_installer {
                     }
                 }
             }
-            // A restart is visible to the user; quitting is quiet.
-            manager
-                .wait_exit_then_apply_updates(target, !restart, restart, Vec::<String>::new())
-                .map_err(installer_error)
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            apply_command(
+                &locator.get_update_path(),
+                &locator.get_root_dir(),
+                &locator.get_packages_dir(),
+                &copy,
+                restart,
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| installer_error(error.into()))
         }
     }
 
@@ -242,6 +280,38 @@ mod velopack_installer {
             let checked = check(ready, &self.expected)?;
             debug_assert_eq!(checked.package, ready.package);
             self.hand_over(&checked, restart)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updater_waits_for_its_parent_and_only_restarts_on_request() {
+        let root = Path::new("Better Code");
+        let updater = root.join("Update.exe");
+        let packages = root.join("packages");
+        let package = packages.join("verified.nupkg");
+        for restart in [false, true] {
+            let command = apply_command(&updater, root, &packages, &package, restart);
+            assert_eq!(command.get_program(), updater.as_os_str());
+            assert_eq!(command.get_current_dir(), Some(root));
+            let mut expected = vec![
+                "apply".as_ref(),
+                "--wait".as_ref(),
+                "--package".as_ref(),
+                package.as_os_str(),
+                "--root".as_ref(),
+                root.as_os_str(),
+                "--packageDir".as_ref(),
+                packages.as_os_str(),
+            ];
+            if !restart {
+                expected.extend(["--silent", "--norestart"].map(std::ffi::OsStr::new));
+            }
+            assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
         }
     }
 }

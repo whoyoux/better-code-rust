@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
     fs::File,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
 };
 use tokio::sync::oneshot;
 
@@ -162,13 +162,15 @@ CREATE TABLE quota_windows (
 "#,
 ];
 
-type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+// Report failures even if shutdown dropped the future waiting for the reply.
+type Job = Box<dyn FnOnce(&mut Connection) -> bool + Send>;
 
 pub struct SqliteStore {
     jobs: mpsc::Sender<Job>,
+    worker: std::thread::JoinHandle<Result<Connection>>,
     /// Held for the life of the store: a second instance would mark our
     /// running turns as interrupted.
-    _lock: File,
+    lock: File,
 }
 
 #[derive(Debug)]
@@ -223,14 +225,36 @@ impl SqliteStore {
         let mut connection = Connection::open(dir.join("state.db"))?;
         prepare(&mut connection, dir)?;
         let (jobs, queue) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("bc-store".into())
             .spawn(move || {
+                let mut succeeded = true;
                 while let Ok(job) = queue.recv() {
-                    job(&mut connection);
+                    succeeded &= job(&mut connection);
                 }
+                ensure!(
+                    succeeded,
+                    "Nie wszystkie operacje na bazie zakończyły się poprawnie."
+                );
+                Ok(connection)
             })?;
-        Ok(Self { jobs, _lock: lock })
+        Ok(Self { jobs, worker, lock })
+    }
+
+    /// Require exclusive ownership after session shutdown. Drain the queue,
+    /// checkpoint and close SQLite, retaining the instance lock for the caller.
+    pub fn close_for_update(self: Arc<Self>) -> Result<File> {
+        let Self { jobs, worker, lock } =
+            Arc::try_unwrap(self).map_err(|_| anyhow!("Baza jest nadal używana."))?;
+        drop(jobs);
+        let connection = worker
+            .join()
+            .map_err(|_| anyhow!("Wątek zapisu stanu został przerwany."))??;
+        let busy: i32 =
+            connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        ensure!(busy == 0, "Nie udało się opróżnić dziennika WAL.");
+        connection.close().map_err(|(_, error)| error)?;
+        Ok(lock)
     }
 
     fn call<T: Send + 'static>(
@@ -239,7 +263,10 @@ impl SqliteStore {
     ) -> BoxFuture<'static, Result<T>> {
         let (reply, result) = oneshot::channel();
         let sent = self.jobs.send(Box::new(move |connection| {
-            let _ = reply.send(work(connection));
+            let result = work(connection);
+            let succeeded = result.is_ok();
+            let _ = reply.send(result);
+            succeeded
         }));
         Box::pin(async move {
             sent.map_err(|_| anyhow!("Zapis stanu został zamknięty."))?;

@@ -643,3 +643,127 @@ fn usage_migrates_from_v11_and_survives_restart() -> Result<()> {
     assert_eq!(block(store.threads())?[0].context, None);
     Ok(())
 }
+
+#[test]
+fn update_handover_waits_for_sessions_and_the_last_queued_commit() {
+    use bc_engine::{
+        ReadyUpdate, UpdateError, UpdateMode, UpdatePhase, UpdateState, UpdateSummary, Updates,
+        updates::{Activity, ApplyOutcome, UpdateInstaller},
+    };
+
+    struct Installer(PathBuf);
+    impl UpdateInstaller for Installer {
+        fn apply(&self, _: &ReadyUpdate, restart: bool) -> Result<(), UpdateError> {
+            assert!(restart);
+            // The final connection has closed, but a second instance cannot
+            // open the store during package verification and hand-over.
+            assert!(!self.0.join("state.db-wal").exists());
+            assert!(!self.0.join("state.db-shm").exists());
+            assert!(matches!(SqliteStore::open(&self.0), Err(e) if e.is::<AlreadyRunning>()));
+            // The main file alone must now contain the last turn.
+            let snapshot = self.0.join("snapshot");
+            std::fs::create_dir(&snapshot).unwrap();
+            std::fs::copy(self.0.join("state.db"), snapshot.join("state.db")).unwrap();
+            check_turn(&snapshot);
+            Ok(())
+        }
+    }
+
+    fn check_turn(path: &Path) {
+        let reopened = SqliteStore::open(path).unwrap();
+        let runs = block(reopened.history(ThreadId(1))).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].answer, "Final answer");
+        assert_eq!(runs[0].status, RunStatus::Finished(AgentOutcome::Completed));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path()).unwrap());
+    block(store.commit(vec![start(1, 10, "Last turn", 100)])).unwrap();
+    let updates = Updates::fixed(UpdateState {
+        phase: UpdatePhase::Ready(ReadyUpdate {
+            summary: UpdateSummary {
+                version: "0.3.0".into(),
+                tag: "v0.3.0".into(),
+                size: 1,
+                notes: String::new(),
+            },
+            package: dir.path().join("package.nupkg"),
+        }),
+        mode: UpdateMode::Automatic,
+        last_checked: None,
+        deferred: Vec::new(),
+    })
+    .with_installer(Arc::new(Installer(dir.path().into())));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = store.clone();
+    runtime.spawn(async move {
+        std::future::pending::<()>().await;
+        drop(session);
+    });
+    // The writer owns this job even when no UI task awaits its reply.
+    drop(store.commit(vec![
+        Change::AppendText {
+            run: RunId(10),
+            text: "Final answer".into(),
+        },
+        Change::FinishRun {
+            run: RunId(10),
+            status: RunStatus::Finished(AgentOutcome::Completed),
+            at: 200,
+        },
+    ]));
+    assert_eq!(
+        updates.request_apply(Activity::default(), true),
+        ApplyOutcome::Queued
+    );
+    assert!(!dir.path().join("snapshot").exists());
+    drop(runtime);
+    updates
+        .install_on_exit(|| {
+            store
+                .close_for_update()
+                .map_err(|error| UpdateError::Storage(error.to_string()))
+        })
+        .unwrap();
+    assert!(dir.path().join("snapshot").is_dir());
+    check_turn(dir.path());
+}
+
+#[test]
+fn a_live_owner_or_failed_write_prevents_update_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path()).unwrap());
+    assert!(store.clone().close_for_update().is_err());
+    drop(store.commit(vec![Change::AppendText {
+        run: RunId(99),
+        text: "unknown turn".into(),
+    }]));
+    assert!(store.close_for_update().is_err());
+}
+
+#[test]
+fn a_reader_pinning_the_wal_prevents_handover() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path()).unwrap());
+    block(store.call(|connection| {
+        connection.busy_timeout(std::time::Duration::ZERO)?;
+        Ok(())
+    }))
+    .unwrap();
+    let reader = Connection::open(dir.path().join("state.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM threads;")
+        .unwrap();
+    block(store.commit(vec![start(1, 10, "Last turn", 100)])).unwrap();
+    assert!(
+        store
+            .close_for_update()
+            .unwrap_err()
+            .to_string()
+            .contains("WAL")
+    );
+    drop(reader);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.threads()).unwrap().len(), 1);
+}
