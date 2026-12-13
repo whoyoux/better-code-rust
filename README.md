@@ -26,7 +26,7 @@ M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w t
 | [bc-store](crates/bc-store/src/lib.rs) | SQLite (WAL, osobny wątek zapisu, migracje, jedna instancja na katalog danych) |
 | [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, zgody na narzędzia, Stop |
 | [bc-platform](crates/bc-platform/src/lib.rs) | uruchamianie adapterów w Job Object / grupie procesów, sprzątanie |
-| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, Ustawienia → Dostawcy (stan, instalacja, logowanie, włączanie), jasny/ciemny motyw wzorowany na T3 Code ([paleta ról](crates/bc-ui/src/theme.rs)), logo agentów i firm stojących za modelami (np. DeepSeek przez Kilo), zwijane projekty z ikoną (favicon z folderu albo kolorowy monogram) |
+| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, Ustawienia → Dostawcy (stan, instalacja, logowanie, włączanie), Ustawienia → Wygląd (wybór motywu dla trybu ciemnego i jasnego, zapis w `settings.json`, przeładowanie plików z `themes/` bez restartu), jasny/ciemny motyw wzorowany na T3 Code ([paleta ról](crates/bc-ui/src/theme.rs)), logo agentów i firm stojących za modelami (np. DeepSeek przez Kilo), zwijane projekty z ikoną (favicon z folderu albo kolorowy monogram) |
 
 Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 ([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
