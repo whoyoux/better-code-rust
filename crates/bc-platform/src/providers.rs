@@ -224,8 +224,8 @@ pub async fn sign_in(node: &Node, adapter: &Adapter, profile: Profile) -> SignIn
     }
 }
 
-/// Pinned `package.json` and `package-lock.json` of each provider.
-fn manifest(profile: Profile) -> Option<(&'static str, &'static str)> {
+/// Pinned `package.json` and `package-lock.json`, shared by the UI and CLI installers.
+pub fn manifest(profile: Profile) -> Option<(&'static str, &'static str)> {
     Some(match profile.id {
         "claude" => (
             include_str!("../../../scripts/agents/claude/package.json"),

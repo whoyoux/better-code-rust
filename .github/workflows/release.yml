@@ -16,13 +16,14 @@ on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
-      - "scripts/*release.py"
+      - "xtask/**"
+      - ".cargo/config.toml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
@@ -41,9 +42,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
       - run: rustup toolchain install stable --profile minimal
       - name: Install native GPUI dependencies
         if: runner.os == 'Linux'
@@ -52,21 +50,21 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release packaging
-        run: python scripts/test_release.py -v
+        run: cargo xtask test-release
       - name: Build native archive
         if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
-        run: python scripts/release.py
+        run: cargo xtask release
       - name: Build versioned application archive
         if: github.ref_type == 'tag' && runner.os != 'macOS'
         shell: bash
-        run: python scripts/release.py --tag "$GITHUB_REF_NAME"
+        run: cargo xtask release --tag "$GITHUB_REF_NAME"
       - name: Stage macOS app without signing credentials
         if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
         shell: bash
         run: |
           args=(--stage-macos "$RUNNER_TEMP/unsigned")
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
-          python scripts/release.py "${args[@]}"
+          cargo xtask release "${args[@]}"
       - name: Sign macOS app and verify the final ZIP
         if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
         env:
@@ -75,7 +73,8 @@ jobs:
           APPLE_API_KEY_P8: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_KEY_P8 || '' }}
           APPLE_API_KEY_ID: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_ISSUER || '' }}
-        run: python scripts/macos_release.py "$RUNNER_TEMP/unsigned" --mode "$MAC_MODE"
+        # Use the binary built above. Cargo and build scripts must not inherit credentials.
+        run: ./target/debug/xtask sign-macos "$RUNNER_TEMP/unsigned" --mode "$MAC_MODE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: better-code-${{ matrix.os }}-${{ github.sha }}
@@ -108,9 +107,9 @@ jobs:
           Developer ID Application i potwierdzoną notaryzację Apple.
           Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
 
-          Każda paczka zawiera `README.txt` z instrukcją: Node.js 22+ i Python 3,
-          `install_agents.py` instaluje adaptery ACP (Claude Code, Codex, Kilo Code),
-          a agenci korzystają z własnego logowania. Pliki `.sha256` to sumy kontrolne paczek.
+          Zainstaluj Node.js 22+ z npm. W aplikacji otwórz Ustawienia → Dostawcy,
+          zainstaluj wybrane adaptery ACP i zaloguj się narzędziami dostawców.
+          Każda paczka zawiera `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
           NOTES
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \

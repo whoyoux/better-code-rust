@@ -42,3 +42,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # `cargo test` also builds every binary and example, so no separate build step.
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p bc-app --example install_agents

@@ -62,7 +62,7 @@ impl Launcher for LocalLauncher {
         let node = providers::find_node().map_err(providers::node_error)?;
         let adapter = providers::find_adapter(profile)?.with_context(|| {
             format!(
-                "Brak adaptera {}. Zainstaluj go w Ustawieniach → Dostawcy albo uruchom install_agents.py z paczki wydania (w repozytorium: scripts/install_agents.py).",
+                "Brak adaptera {}. Otwórz Ustawienia → Dostawcy i zainstaluj adapter.",
                 profile.name
             )
         })?;
