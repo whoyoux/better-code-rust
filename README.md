@@ -26,7 +26,7 @@ M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w t
 | [bc-store](crates/bc-store/src/lib.rs) | SQLite (WAL, osobny wątek zapisu, migracje, jedna instancja na katalog danych) |
 | [bc-agent](crates/bc-agent/src/lib.rs) | klient ACP v1, profile Claude Code, Codex i Kilo Code, wybór modelu, zgody na narzędzia, Stop |
 | [bc-platform](crates/bc-platform/src/lib.rs) | uruchamianie adapterów w Job Object / grupie procesów, sprzątanie |
-| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, jasny/ciemny motyw wzorowany na T3 Code ([paleta ról](crates/bc-ui/src/theme.rs)), logo agentów i firm stojących za modelami (np. DeepSeek przez Kilo), zwijane projekty z ikoną (favicon z folderu albo kolorowy monogram) |
+| [bc-ui](crates/bc-ui/src/lib.rs), [bc-app](crates/bc-app/src/main.rs) | okno GPUI: rozmowy, odpowiedzi markdown, karty zgód na narzędzia, composer z wyborem agenta, Ustawienia → Dostawcy (stan, instalacja, logowanie, włączanie), jasny/ciemny motyw wzorowany na T3 Code ([paleta ról](crates/bc-ui/src/theme.rs)), logo agentów i firm stojących za modelami (np. DeepSeek przez Kilo), zwijane projekty z ikoną (favicon z folderu albo kolorowy monogram) |
 
 Na Windows wszystkie trzy agenty przeszły rzeczywistą turę i Stop przez ACP
 ([wyniki i znane obejścia dla Kilo](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#testy)).
@@ -41,8 +41,8 @@ od zera.
 
 ### Wybór modelu przed pierwszą wiadomością
 
-Kliknij **Claude Code** lub logo i nazwę wybranego modelu pod polem wiadomości.
-W jednym menu wybierz najpierw **Claude Code**, **Codex** albo **Kilo Code**,
+Kliknij **Claude** lub logo i nazwę wybranego modelu pod polem wiadomości.
+W jednym menu wybierz najpierw **Claude**, **Codex** albo **Kilo Code**,
 a potem model z listy pobranej przez ACP. Kliknięcie modelu zamyka menu.
 Przycisk pokazuje nazwę modelu i logo jego producenta, np. DeepSeek V3 przez Kilo Code.
 Zamknięcie menu bez wyboru zachowuje dotychczasowe ustawienia i szkic.
@@ -58,7 +58,7 @@ poleceniem `cargo run -p bc-app --locked`.
 
 Przy długich listach pojawia się wyszukiwarka. Obok modelu można wybrać
 dostępny poziom rozumowania i tryb agenta
-(np. Manual / Accept edits / Auto w Claude Code, Read-only / Full access w Codex,
+(np. Manual / Accept edits / Auto w Claude, Read-only / Full access w Codex,
 code / ask / plan w Kilo). Listy, nazwy i opisy pochodzą od agenta.
 Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie pozostają otwarte.
 
@@ -67,28 +67,28 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 Gotowe paczki dla Windows, macOS i Linuksa są w
 [Releases](https://github.com/whoyoux/better-code-rust/releases) (wersje testowe; aplikacja macOS
 z podpisem Developer ID i notaryzacją Apple, Windows i Linux bez podpisu wydawcy).
-Każda zawiera `README.txt`, instalator agentów `install_agents.py` i sumę kontrolną `.sha256`.
-Z kodu źródłowego:
+Każda zawiera `README.txt`, skrypt `install_agents.py` dla deweloperów i sumę kontrolną `.sha256`.
 
-Wymaga Node.js 22+ z npm. Adaptery ACP instaluje się raz, w przypiętych wersjach,
-do katalogu danych użytkownika. Każdy dostawca ma własny katalog `agents/v2/<claude|codex|kilo>`,
-więc można zainstalować tylko wybranych:
-
-```sh
-python3 scripts/install_agents.py        # Windows: py -3 scripts/install_agents.py
-python3 scripts/install_agents.py kilo   # tylko Kilo Code
-cargo run -p bc-app
-```
-
-Skrypt wykonuje `npm ci --ignore-scripts --no-audit --no-fund` z lockfile'ów
-w `scripts/agents/<dostawca>/`. Aplikacja ma ten sam instalator wbudowany (ekran
-Ustawienia → Dostawcy jest w przygotowaniu). Wcześniejsza wspólna instalacja
-w `agents/v1` nadal działa dla dostawców, którzy nie mają jeszcze własnego katalogu.
-`BETTER_CODE_AGENTS_DIR` wskazuje inny katalog adapterów, np. do próbnej instalacji.
+Wymaga Node.js 22+ z npm. Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy**
+(przycisk na dole paska bocznego, Ctrl+, / ⌘,). Przed instalacją ekran pokazuje dokładne
+polecenie `npm ci --ignore-scripts --no-audit --no-fund`, folder docelowy i warunki
+dostawcy, a potem dziennik npm z możliwością anulowania. Adaptery w przypiętych wersjach
+trafiają do katalogu danych użytkownika, każdy dostawca do własnego `agents/v2/<claude|codex|kilo>`.
+Wcześniejsza wspólna instalacja w `agents/v1` nadal działa dla dostawców, którzy nie mają
+jeszcze własnego katalogu. W tym samym miejscu sprawdzisz stan (Node.js, wersja, logowanie),
+zalogujesz się narzędziem dostawcy i wyłączysz dostawcę, którego nie używasz.
 
 Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
-Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code i nie odczytuje
-ich plików logowania.
+Logowanie w terminalu pokazuje polecenie, zanim otworzy okno. Better Code nie odczytuje
+plików logowania dostawców.
+
+Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
+bezpośrednio do wybranego dostawcy na jego warunkach.
+
+Z kodu źródłowego: `cargo run -p bc-app`. Python jest potrzebny tylko deweloperom:
+`scripts/install_agents.py` instaluje te same adaptery bez okna (np. w CI),
+`python3 scripts/install_agents.py kilo` tylko Kilo Code (Windows: `py -3`).
+`BETTER_CODE_AGENTS_DIR` wskazuje inny katalog adapterów, np. do próbnej instalacji.
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
 Stan dostawców (Node.js, wersja adaptera, zalogowanie, ogłaszane metody logowania),
 bez logowania i bez promptu: `--providers`, z próbnym otwarciem sesji: `--providers-deep`.

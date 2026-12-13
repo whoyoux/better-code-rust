@@ -94,13 +94,15 @@ def stage(folder, artifact, version, is_app):
 
 INSTRUCTIONS = """Better Code {version}
 
-1. Zainstaluj Node.js 22+ (z npm) i Python 3.
-2. Zainstaluj adaptery ACP agentów (jednorazowo, w przypiętych wersjach,
-   każdy w osobnym katalogu; można podać tylko wybrane: claude, codex, kilo):
-       python3 install_agents.py        (Windows: py -3 install_agents.py)
-3. Zaloguj się w agentach ich własnymi narzędziami: Claude Code, Codex (konto
-   ChatGPT), Kilo Code (kilo auth login).
-4. Uruchom {app}.
+1. Zainstaluj Node.js 22+ (z npm).
+2. Uruchom {app} i otwórz Ustawienia -> Dostawcy (Ctrl+, albo Cmd+,).
+   Zainstaluj tam adaptery wybranych agentów i zaloguj się narzędziami dostawców.
+
+Python nie jest potrzebny. install_agents.py instaluje te same adaptery bez okna
+(dla deweloperów, wymaga Pythona 3): python3 install_agents.py [claude] [codex] [kilo]
+
+Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
+bezpośrednio do wybranego dostawcy na jego warunkach.
 
 Na macOS status podpisu i notaryzacji znajdziesz w MACOS.txt.
 Wersja dla Windows nie ma jeszcze podpisu wydawcy.
