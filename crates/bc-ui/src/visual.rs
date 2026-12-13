@@ -147,6 +147,30 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 cx.notify();
             });
         }
+        if let Ok(names) = std::env::var("BC_UI_DISABLED") {
+            // Comma-separated profile names shown as switched off (not saved).
+            view.update(cx, |workspace, _| {
+                workspace.disabled.extend(names.split(',').map(str::to_owned));
+                workspace.release_disabled();
+            });
+        }
+        if let Ok(mode) = std::env::var("BC_UI_SETTINGS") {
+            theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
+            view.update(cx, |workspace, cx| {
+                if mode == "live" {
+                    // Real passive checks; the capture waits for all of them.
+                    workspace.open_settings(None, cx);
+                } else {
+                    fake_providers(workspace, cx);
+                }
+                if let Ok(name) = std::env::var("BC_UI_PROVIDER") {
+                    let Some(index) = workspace.profiles.iter().position(|p| p.name == name) else {
+                        fail(format_args!("unknown provider: {name}"));
+                    };
+                    workspace.settings.selected = index;
+                }
+            });
+        }
         if let Some(folded) = std::env::var_os("BC_UI_COLLAPSE") {
             // Fold the sidebar group of the project folder with this name.
             view.update(cx, |workspace, _| {
@@ -200,7 +224,13 @@ fn save_when_loaded(
         if let History::Failed(error) = &chat.history {
             fail(error);
         }
-        let ready = matches!(chat.history, History::Ready) && chat.settings_editable();
+        let ready = matches!(chat.history, History::Ready)
+            && chat.settings_editable()
+            && workspace
+                .settings
+                .providers
+                .iter()
+                .all(|p| p.checking.is_none());
         if !ready {
             save_when_loaded(view, output, window, cx);
             return;
@@ -286,6 +316,14 @@ fn save_when_loaded(
                 });
             }
         }
+        let workspace = view.read(cx);
+        if workspace.settings_open {
+            for (profile, provider) in workspace.profiles.iter().zip(&workspace.settings.providers)
+            {
+                let state = provider.status.as_ref().map(|s| &s.state);
+                println!("{}: {state:?}", profile.name);
+            }
+        }
         // Let asynchronous assets and layout settle before reading the scene.
         eprintln!("visual-test: drawing");
         window.refresh();
@@ -302,4 +340,157 @@ fn save_when_loaded(
             cx.quit();
         });
     });
+}
+
+/// Deterministic statuses for the providers page, independent of this machine:
+/// Claude ready on the old shared install, Codex signed out, Kilo not
+/// installed with the install confirmation open. `BC_UI_STEP` shows another
+/// step on the selected provider: `log`, `login` or `logout`.
+fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    use bc_engine::{
+        AuthKind, AuthMethod, CommandLine, InstallPlan, Logout, ProviderState, ProviderStatus,
+    };
+    use settings::{Note, Step};
+    let root = PathBuf::from(r"C:\Users\Ty\AppData\Local\BetterCode\agents");
+    let node = PathBuf::from(r"C:\Program Files\nodejs\node.exe");
+    let five_minutes_ago = bc_engine::store::now() - 5 * 60_000;
+    let status = |profile: &'static str, state, version: Option<&str>, dir: Option<PathBuf>| {
+        let mut status = ProviderStatus::new(profile, state);
+        status.adapter_version = version.map(Into::into);
+        status.node_version = Some("v22.12.0".into());
+        status.legacy_install = dir.as_ref().is_some_and(|d| d.ends_with("v1"));
+        status.install_dir = dir;
+        status.checked_at = five_minutes_ago;
+        status
+    };
+    let terminal = |id: &str, name: &str, args: &[&str]| AuthMethod {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+        kind: AuthKind::Terminal(CommandLine {
+            program: node.clone(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+            cwd: None,
+        }),
+    };
+    let claude_entry = root
+        .join(r"v1\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js")
+        .display()
+        .to_string();
+    let mut claude = status(
+        "Claude Code",
+        ProviderState::Ready,
+        Some("0.117.1"),
+        Some(root.join("v1")),
+    );
+    claude.auth_methods = vec![
+        terminal(
+            "claude-ai-login",
+            "Claude Subscription",
+            &[&claude_entry, "--cli", "auth", "login", "--claudeai"],
+        ),
+        terminal(
+            "console-login",
+            "Anthropic Console",
+            &[&claude_entry, "--cli", "auth", "login", "--console"],
+        ),
+    ];
+    claude.logout = Logout::Acp;
+    let mut codex = status(
+        "Codex",
+        ProviderState::NotSignedIn,
+        Some("2.14.1"),
+        Some(root.join(r"v2\codex")),
+    );
+    codex.auth_methods = vec![
+        AuthMethod {
+            id: "chat-gpt".into(),
+            name: "ChatGPT".into(),
+            description: Some("Logowanie kontem ChatGPT w przeglądarce".into()),
+            kind: AuthKind::Agent,
+        },
+        AuthMethod {
+            id: "api-key".into(),
+            name: "API Key".into(),
+            description: None,
+            kind: AuthKind::ApiKey,
+        },
+    ];
+    codex.logout = Logout::Acp;
+    let kilo = status("Kilo Code", ProviderState::NotInstalled, None, None);
+    let target = root.join(r"v2\kilo");
+    let profiles = workspace.profiles;
+    let kilo_profile = *profiles
+        .iter()
+        .find(|p| p.name == "Kilo Code")
+        .expect("Kilo profile");
+    let plan = InstallPlan {
+        profile: kilo_profile,
+        command: CommandLine {
+            program: PathBuf::from(r"C:\Program Files\nodejs\npm.cmd"),
+            args: ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+                .map(String::from)
+                .to_vec(),
+            env: Vec::new(),
+            cwd: Some(root.join(r"v2\.staging-kilo")),
+        },
+        target,
+    };
+    workspace.settings_open = true;
+    for (index, profile) in profiles.iter().enumerate() {
+        let provider = &mut workspace.settings.providers[index];
+        provider.checking = None;
+        provider.status = Some(if workspace.disabled.contains(profile.name) {
+            ProviderStatus::new(profile.name, ProviderState::Disabled)
+        } else {
+            match profile.name {
+                "Claude Code" => claude.clone(),
+                "Codex" => codex.clone(),
+                _ => kilo.clone(),
+            }
+        });
+        if profile.name == "Kilo Code" {
+            provider.step = Step::ConfirmInstall(plan.clone());
+            workspace.settings.selected = index;
+        }
+    }
+    let index = std::env::var("BC_UI_PROVIDER")
+        .ok()
+        .and_then(|name| profiles.iter().position(|p| p.name == name))
+        .unwrap_or(workspace.settings.selected);
+    let provider = &mut workspace.settings.providers[index];
+    match std::env::var("BC_UI_STEP").ok().as_deref() {
+        Some("log") => {
+            provider.step = Step::Installing(Task::ready(()));
+            provider.log = [
+                "npm warn deprecated inflight@1.0.6: This module is not supported",
+                "added 214 packages in 9s",
+                "Przenoszenie do folderu docelowego…",
+            ]
+            .map(String::from)
+            .to_vec();
+        }
+        Some("login") => {
+            let method = provider
+                .status
+                .as_ref()
+                .and_then(|s| s.auth_methods.first().cloned());
+            if let Some(method) = method {
+                provider.step = Step::ConfirmLogin(method);
+            }
+        }
+        Some("logout") => provider.step = Step::ConfirmLogout,
+        Some("note") => {
+            provider.step = Step::Idle;
+            provider.note = Some(Note {
+                text: "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, potem kliknij „Sprawdź ponownie”.".into(),
+                command: Some(format!("\"{}\" kilo auth login", node.display())),
+                error: false,
+            });
+        }
+        Some(_) => provider.step = Step::Idle,
+        None => {}
+    }
+    cx.notify();
 }
