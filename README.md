@@ -53,9 +53,6 @@ projekcie. Historia pozostanie w poprzedniej rozmowie.
 Ostatni wybór jest zapisywany w SQLite także przed wysłaniem pierwszej wiadomości.
 Nowe rozmowy korzystają z niego również po ponownym uruchomieniu aplikacji.
 
-Ta funkcja powstała po wydaniu `v0.1.0`. Aby ją sprawdzić, uruchom aktualny kod
-poleceniem `cargo run -p bc-app --locked`.
-
 Przy długich listach pojawia się wyszukiwarka. Obok modelu można wybrać
 dostępny poziom rozumowania i tryb agenta
 (np. Manual / Accept edits / Auto w Claude, Read-only / Full access w Codex,
@@ -66,8 +63,12 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 
 Wersje testowe dla Windows, macOS i Linuksa znajdziesz w
 [Releases](https://github.com/whoyoux/better-code-rust/releases).
-Wydanie `v0.1.0` poprzedza ekran Dostawcy i podpisywanie macOS. W aktualnych
-paczkach instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
+Od `v0.2.0` paczki zawierają ekran Dostawcy, wybór modelu i podpisaną, notaryzowaną
+aplikację dla macOS. Instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
+
+Interfejs używa tych samych czcionek co T3 Code: na macOS systemowej (SF), na Windows
+i Linuksie dołączonego Intera (SIL OFL, [`crates/bc-ui/fonts`](crates/bc-ui/fonts/OFL.txt)).
+Kod: pierwsza zainstalowana z SF Mono, Menlo, Consolas, Liberation Mono.
 
 Wymaga Node.js 22+ z npm. Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy**
 (przycisk na dole paska bocznego, Ctrl+, / ⌘,). Przed instalacją ekran pokazuje dokładne
