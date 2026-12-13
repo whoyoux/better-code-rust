@@ -39,7 +39,9 @@ jest oznaczona i nigdy nie jest wysyłana drugi raz. Rozmowa może pracować w f
 projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w danych
 aplikacji. Po ponownym połączeniu aplikacja wznawia sesję agenta przez `session/load`,
 więc agent pamięta wcześniejsze tury; gdy agent tego nie potrafi, UI mówi, że zaczyna
-od zera.
+od zera. Panel plików (przycisk w nagłówku, Ctrl+Shift+E / ⌘⇧E) pokazuje folder rozmowy
+jako drzewo z gałęzią i oznaczeniami Git oraz podgląd plików tekstowych tylko do odczytu.
+Odświeża się po każdej turze i po narzędziu, które mogło coś zapisać.
 
 ### Wybór modelu przed pierwszą wiadomością
 
