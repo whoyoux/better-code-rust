@@ -1,6 +1,10 @@
 # Better Code Rust · stan prac
 
-Stan kodu po `620e92d`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
+Stan kodu po `f393242`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.1.0` odpowiada `a7f2e2c`. Późniejsze zmiany wymagają nowszej kompilacji.
+
+**Przekazanie pracy.** Zacznij od [zadań do przekazania](#zadania-do-przekazania-równolegle). Sprawdź najnowszy stan `main` i otwarte zmiany w swoim zakresie. Opisy pomiarów poniżej dotyczą wskazanych rewizji.
+
+**Decyzja o Claude, 13 grudnia 2026 r.** Utrzymujemy logowanie jak w T3 Code. Better Code wyświetla metody adaptera ACP, a oficjalne narzędzie CLI obsługuje logowanie w terminalu. Nie pobieramy tokenów subskrypcji. Osobnym, wolnym zadaniem jest obsługa kluczy API podanych przez użytkownika (PRV-07).
 
 ## Stan etapów
 
@@ -11,23 +15,33 @@ Stan kodu po `620e92d`, 13 grudnia 2026 r. Identyfikatory funkcji, granice pakie
 | Opcje sesji · Windows i część prób macOS | Tryb `4a014d1`, model i rozumowanie `795bb5d`, katalog ACP przed pierwszym promptem `96f6e0c`. Od `c624518` jeden przycisk otwiera menu dostawców i modeli. Ostatni wybór dla nowych rozmów zapisuje się niezależnie od historii. | Na macOS sprawdzić Codex po zalogowaniu oraz interakcję myszą i klawiaturą. Na Linuksie powtórzyć całą próbę. AGT-07 obejmuje również własny katalog modeli, który pozostaje do wdrożenia. |
 | Interfejs · wdrożone elementy | Motywy jasny i ciemny `ffb731c`, ikony agentów i projektów `16e61e5`, logo modeli i zwijanie projektów `913dc4c`, ikony aplikacji `e0dd0fe`. Pasek tytułu używa [produkcyjnego znaku B3](../crates/bc-ui/src/logos/SOURCES.md) od `8561ffe`. Na Windows potwierdzono go w obu motywach i ponownie uruchomiono 48 testów, Clippy i kontrolę formatowania. | Zwijanie grup działa w obrębie uruchomienia. Na macOS sprawdzono B3 w oknie i Docku. Natywne ikony do sprawdzenia na X11, integracja z pulpitem Wayland do uzupełnienia. |
 | M0c · otwarte | Aplikacja zna katalog projektu. PoC zawiera przykłady edytora i drzewa plików. | Przenieść edytor, drzewo, status Git, stronicowanie oraz motywy JSON. Zadania poniżej. |
-| M0d · otwarte | Pakowanie `168179d` i publikacja z tagu `a7f2e2c`. | DSK-03 wymaga podpisanego manifestu, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
+| M0d · częściowo wdrożone | Publikacja z tagu `a7f2e2c`. Od `f393242` [xtask](../xtask/src/main.rs) obsługuje paczki, testy, podpis macOS, notaryzację i instalację adapterów z CLI. Ekran Dostawcy korzysta z tej samej logiki instalacji. | DSK-03 wymaga podpisanego manifestu aktualizacji, weryfikacji, instalacji po zamknięciu i próby powrotu do wcześniejszej wersji. |
 | PRV-01 · ekran Dostawcy (Windows) | `5cf5157`: [`bc-ui/src/settings.rs`](../crates/bc-ui/src/settings.rs). Ustawienia zastępują panel rozmowy (pasek boczny, Ctrl+, / ⌘,), na razie jedna strona, „Dostawcy”, w układzie T3: lista z logo, wersją, stanem i przełącznikiem, szczegóły ze stanem, „Sprawdź ponownie” (głęboko) i czasem kontroli, instalacja po potwierdzeniu z dokładnym poleceniem, folderem i warunkami dostawcy, dziennik npm z Anuluj, logowanie każdą ogłoszoną metodą (polecenie terminala widoczne przed startem), wylogowanie z potwierdzeniem. Klucze API oznaczone „wkrótce” (PRV-07). Etykieta „Claude” w całym UI, `Profile.name` bez zmian ([`identity.rs`](../crates/bc-ui/src/identity.rs) `agent_label`). Wyłączony dostawca znika z menu w composerze i z domyślnych nowych rozmów, rozmowa z nim pokazuje komunikat z przyciskiem do Ustawień. Zrzuty `620e92d`: `BC_UI_SETTINGS=1` (stałe stany, `BC_UI_PROVIDER`, `BC_UI_STEP=log\|login\|logout\|note`, `BC_UI_DISABLED`), `BC_UI_SETTINGS=live` (prawdziwa kontrola pasywna; na Windows 11 wszyscy trzej „Gotowy”). | Instalacji, logowania i wylogowania z ekranu nie wykonano na prawdziwym katalogu ani kontach. Próba na macOS i Linuksie. Kolejne strony Ustawień (SET-04) dodaje się w `settings::Page`. |
 | PRV-02…06 · warstwa bez UI | API w [`bc-engine/src/providers.rs`](../crates/bc-engine/src/providers.rs) (opis na początku pliku): włączanie dostawców (SQLite, schemat 7), stan z Node.js, wersją z `package.json`, poleceniem stanu dostawcy i ACP `initialize` (głęboko: `session/new`), instalacja `npm ci --ignore-scripts` do `agents/v2/<dostawca>` z wycofaniem do `agents/v1`, logowanie w terminalu systemowym lub przez ACP `authenticate`, wylogowanie przez ACP `logout` albo CLI. Sonda: `acp_probe -- all --providers`. | Ekran PRV-01 gotowy (wiersz wyżej). Terminal sprawdzony tylko na Windows; macOS (Terminal.app) i Linux (lista emulatorów) do próby. Logowania i wylogowania nie wykonano na prawdziwych kontach. |
 | M1–M4 · plan | Część funkcji P0 działa w etapach M0. | Do odbioru M1 pozostają m.in. próby instalacji i logowania z UI na każdym systemie, klucze API (PRV-07), kolejka, załączniki, personalizacja i aktualizacje. Pozostałe warunki określają §9–10 planu. |
 
 ## Zadania do przekazania równolegle
 
-Każdy wiersz można przekazać osobnemu agentowi na osobnej gałęzi z tej samej rewizji. Poniższe zakresy są wolne. Wpisz właściciela i gałąź przy przejęciu zadania.
+Każdy wiersz stanowi niezależny zakres pierwszej zmiany. Przy przejęciu wpisz właściciela, gałąź i stan zadania. Przy oddaniu dopisz rewizję, wynik sprawdzenia i ewentualne blokady. Wspólne punkty integracji opisano pod tabelą.
 
-| Zadanie | Zakres pierwszej zmiany | Warunek odbioru |
-|---|---|---|
-| GIT-01 · status Git | `crates/bc-platform/src/git/`. Odczyt i parser `git status --porcelain=v2 -z --branch`, wynik dla wskazanego katalogu. | Testy w repozytorium tymczasowym obejmują nowy plik, zmiany w indeksie i poza nim, zmianę nazwy, spacje i Unicode oraz katalog poza repozytorium. |
-| SET-14–17 · motywy | Nowy pakiet `crates/bc-theme/`. Format, dziedziczenie i walidacja palety według §6.12. | Przykładowy motyw dziedziczy brakujące kolory. Testy wykrywają cykl, zły kolor i brak bazy. Błędne dane zachowują poprzednią paletę. |
-| PNL-05 / GIT-11 · pliki | `crates/bc-platform/src/files/`. Lista dzieci katalogu i odczyt dokumentu z identyfikatorem rewizji według §6.8. | Rozdzielone projekty, odrębne wyniki dla tekstu, pliku binarnego, zbyt dużego pliku i błędu dostępu. Zmiana na dysku wykrywana przed zapisem. |
-| M0a / M0b · testy systemowe | Oddzielne raporty w `docs/testy/` dla macOS, X11 i Wayland. Użyć tymczasowego profilu `BETTER_CODE_DATA_DIR`. | Zapisać rewizję, OS, CPU, backend, profil ACP, wynik wyboru modelu, odpowiedzi, Stop i wznowienia. Pominąć treści rozmów i poświadczenia. |
+| Zadanie | Zakres pierwszej zmiany | Warunek odbioru | Stan | Właściciel i gałąź |
+|---|---|---|---|---|
+| PRV-07 · własne klucze API | `crates/bc-platform/src/secrets/`. Odczyt, zapis i usuwanie klucza przekazanego przez użytkownika w magazynie systemowym. Uzgodnić interfejs z `bc-engine` przed podpięciem UI. | Testy na danych fikcyjnych obejmują rozdzielenie dostawców, brak magazynu oraz brak sekretu w logach i błędach. | Wolne | — |
+| DSK-03 · manifest aktualizacji | Walidacja formatu i podpisu manifestu z §6.14 na lokalnych próbkach i testowych kluczach. | Poprawny manifest przechodzi. Zmienione bajty, niewłaściwy klucz lub niewłaściwa platforma blokują instalację. | Wolne | — |
+| GIT-01 · status Git | `crates/bc-platform/src/git/`. Odczyt i parser `git status --porcelain=v2 -z --branch`, wynik dla wskazanego katalogu. | Testy w repozytorium tymczasowym obejmują nowy plik, zmiany w indeksie i poza nim, zmianę nazwy, spacje i Unicode oraz katalog poza repozytorium. | Wolne | — |
+| SET-14–17 · motywy | Nowy pakiet `crates/bc-theme/`. Format, dziedziczenie i walidacja palety według §6.12. | Przykładowy motyw dziedziczy brakujące kolory. Testy wykrywają cykl, zły kolor i brak bazy. Błędne dane zachowują poprzednią paletę. | Wolne | — |
+| PNL-05 / GIT-11 · pliki | `crates/bc-platform/src/files/`. Lista dzieci katalogu i odczyt dokumentu z identyfikatorem rewizji według §6.8. | Rozdzielone projekty, odrębne wyniki dla tekstu, pliku binarnego, zbyt dużego pliku i błędu dostępu. Zmiana na dysku wykrywana przed zapisem. | Wolne | — |
+| M0a / M0b · testy systemowe | Oddzielne raporty w `docs/testy/` dla macOS, X11 i Wayland. Użyć tymczasowego profilu `BETTER_CODE_DATA_DIR`. | Zapisać rewizję, OS, CPU, backend, profil ACP, wynik wyboru modelu, odpowiedzi, Stop i wznowienia. Pominąć treści rozmów i poświadczenia. | Wolne | — |
 
 Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/src/{lib,view}.rs` oraz uzgadnia zmiany w `Cargo.lock`. Panel plików może połączyć statusy Git i dokumenty po ustaleniu wspólnego sposobu identyfikowania ścieżek względem projektu. Prace nad DSK-03 można zacząć od lokalnych próbek manifestu i testowych kluczy zgodnie z §6.14.
+
+## Narzędzia wydaniowe · 13 grudnia 2026
+
+Rewizja `f393242` przeniosła budowanie paczek, testy, podpis macOS i instalator adapterów do Rust. [Instrukcja budowania](../README.md#budowanie-w-trybie-release) i [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#616-narzędzia-projektu-bez-pythona) opisują dostępne polecenia.
+
+- [Testy GitHub Actions](https://github.com/whoyoux/better-code-rust/actions/runs/49098485465) przeszły na Windows, macOS i Ubuntu. Na Windows wykonano 91 testów workspace, w tym 12 testów `xtask`, oraz dwa testy instalatora CLI. W oddzielnym katalogu polecenie `cargo xtask install-agents kilo` zainstalowało adapter i przy drugiej próbie rozpoznało zgodną wersję.
+- [Przebieg z notaryzacją](https://github.com/whoyoux/better-code-rust/actions/runs/49098484459) zbudował trzy paczki. Po pobraniu każdej sprawdzono zawartość i sumę SHA-256. Weryfikacja końcowego ZIP-a na macOS przeszła przez `codesign` i `stapler validate`. Gatekeeper potwierdził `accepted, source=Notarized Developer ID`.
+- To była próba bez publikowania tagu. Testy integracyjne uruchamiają małe aplikacje próbne. Do sprawdzenia na urządzeniach pozostaje pierwsze otwarcie właściwej aplikacji po pobraniu z przeglądarki.
 
 ## macOS ARM64 · 12 grudnia 2026
 
@@ -43,8 +57,6 @@ Wersję z funkcją `bc-ui/visual-test` zbudowano z `dd1db1d` (ten sam kod). W os
 
 Test GPUI wywoływał metody aplikacji. Bez uprawnień Dostępności nie sprawdzono kliknięć ani klawiatury. Nie wysyłano promptów. Oczekiwane błędy testu katalogu przy braku logowania i braku Node.js wywołały dwa raporty diagnostyczne procesu testowego.
 
-| Otwarte problemy | Odtworzenie i kryterium sprawdzenia |
-|---|---|
 | Problem (12–13 grudnia 2026 r.) | Stan |
 |---|---|
 | Node.js poza ścieżką aplikacji graficznej | ✅ Naprawione w `c1a4787`. Launcher macOS szuka też w Vite+, Volta, nvm i Homebrew. Na MacBooku Air paczka uruchomiona przez `open` z `PATH=/usr/bin:/bin:/usr/sbin:/sbin` znalazła `~/.vite-plus/bin/node`. Claude Code (14), Kilo Code (413) i Codex (10) zwróciły modele. Nie sprawdzono Volta, samego nvm ani Homebrew na żywo. |
@@ -64,7 +76,7 @@ Na Windows 11 x86_64 sprawdzono na żywo przypięte adaptery (Claude 0.117.1, Co
 
 Claude otwiera `session/new` także bez logowania, dlatego jednoznaczne „niezalogowano” z polecenia stanu ma pierwszeństwo przed udaną sesją. Kilo w świeżym profilu czasem pada, gdy dwa jego procesy startują naraz. Polecenie stanu i ACP biegną więc po kolei. Z pustymi `CLAUDE_CONFIG_DIR`, `CODEX_HOME` i katalogiem domowym Kilo wszystkie trzy dały „Niezalogowany”, a z kontami użytkownika „Gotowy” (tryb zwykły i głęboki).
 
-`npm ci --ignore-scripts` do osobnych katalogów `agents/v2/<dostawca>` dał działające adaptery: `acp_probe -- all` przeszło `initialize` i `session/new` dla każdego. Ponowna instalacja zastępuje katalog dopiero po sukcesie. Przy niedostępnym rejestrze aplikacja zgłasza brak połączenia i zostawia poprzednią instalację. Okno `cmd` z neutralnym poleceniem otworzyło się z przekazanymi zmiennymi i katalogiem. Testy: formatowanie, Clippy ze wszystkimi funkcjami, `cargo test --workspace` i `scripts/test_release.py`.
+`npm ci --ignore-scripts` do osobnych katalogów `agents/v2/<dostawca>` dał działające adaptery: `acp_probe -- all` przeszło `initialize` i `session/new` dla każdego. Ponowna instalacja zastępuje katalog dopiero po sukcesie. Przy niedostępnym rejestrze aplikacja zgłasza brak połączenia i zostawia poprzednią instalację. Okno `cmd` z neutralnym poleceniem otworzyło się z przekazanymi zmiennymi i katalogiem. Testy: formatowanie, Clippy ze wszystkimi funkcjami, `cargo test --workspace` i ówczesne testy pakowania (teraz `cargo xtask test-release`).
 
 Migracja do schematu 7 dodaje tabelę `provider_settings`. Starsze kompilacje nie otworzą tej bazy.
 

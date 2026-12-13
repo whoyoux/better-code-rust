@@ -738,7 +738,7 @@ Pierwszym kandydatem do próby na trzech systemach jest [Velopack dla Rust](http
 
 #### Od tagu do instalacji
 
-- **Dziś** [workflow release.yml](../.github/workflows/release.yml) i [skrypt pakowania](../scripts/release.py) tworzą archiwa testowe oraz sumy SHA-256. Są dostępne jako artefakty Actions. Nie publikują wydań ani paczek do samoczynnej instalacji.
+- **Dziś** [workflow release.yml](../.github/workflows/release.yml) i [pakiet xtask](../xtask/src/main.rs) tworzą archiwa i sumy SHA-256. Wypchnięcie tagu zgodnego z wersją aplikacji publikuje wydanie testowe po notaryzacji macOS. Aplikacja nie instaluje jeszcze aktualizacji automatycznie.
 - **Docelowo** zatwierdzony tag `vX.Y.Z` musi odpowiadać wersji `bc-app`. Osobne zadanie wydaniowe po testach buduje [instalatory i pełne paczki aktualizacji](https://docs.velopack.io/distributing/overview) dla trzech platform. Dla Velopack oznacza to także pliki `*-full.nupkg` oraz indeksy `releases.{channel}.json` z osobnymi nazwami dla każdej platformy. Zwykłe kompilacje i PR-y nie mają dostępu do kluczy ani do publikacji.
 - **Podpisy** obejmują końcowe pliki po podpisaniu kodu na Windows i po podpisaniu oraz notaryzacji na macOS. Dla wszystkich systemów tworzymy `update-v1.json` z identyfikatorem produktu, wersją schematu, wersją aplikacji, kanałem, tagiem, platformami, nazwami, rozmiarami i skrótami SHA-256 plików. Podpisujemy dokładne bajty manifestu, np. przy użyciu [Minisign](https://docs.rs/minisign-verify/latest/minisign_verify/). Klucz publiczny trafia do aplikacji. Przed zmianą klucza wydajemy wersję przejściową ufającą obu kluczom.
 - **Publikacja** następuje dopiero po dołączeniu kompletu paczek, manifestu, podpisu i opisu zmian do [szkicu GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository). Wydanie stabilne oznaczamy jako najnowsze po sprawdzeniu kompletności. Zalecane są niezmienne wydania. Poprawkę dostarczamy pod wyższym numerem.
@@ -767,19 +767,19 @@ Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI ni
    - Wylogowanie tylko przez CLI albo metodę `logout`, jeśli adapter ją ogłasza.
 3. **Stan logowania sprawdzamy pasywnie.** Najpierw obecność Node.js i adaptera oraz wersja z jego `package.json`. Potem ACP `initialize` (i `session/new` tylko na wyraźne „Sprawdź”) albo polecenie statusu CLI (`--cli auth status`, `codex login status`, `kilo auth list`). Kontrola w tle nie może otwierać logowania, uruchamiać hooków ani serwerów MCP. Pól `name`, `email` i `organization` nie zapisujemy w logach ani nigdzie nie wysyłamy. Pokazujemy stan („Zalogowano”), nie dane konta.
 4. **Własny sekret to tylko wklejony przez użytkownika klucz API** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`/`CODEX_API_KEY`, klucz Kilo). Trzymamy go w pęku kluczy systemu (Windows Credential Manager, Keychain, Secret Service), przekazujemy wyłącznie procesowi danego adaptera, nigdy nie wyświetlamy ponownie i nie logujemy. To etap PRV-07.
-5. **Instalacja tylko na kliknięcie, z potwierdzeniem i dokładnym poleceniem.** Adaptery w przypiętych wersjach (`scripts/agents/package-lock.json`) instalujemy przez `npm ci` do katalogu danych aplikacji. Nie modyfikujemy ich i nie dołączamy plików Claude ani Codex do naszych paczek. Gdy brak Node.js 22+, pokazujemy komunikat z linkiem do nodejs.org i nie instalujemy Node.js sami. Przed instalacją pokazujemy linki do licencji i regulaminu dostawcy.
+5. **Instalacja tylko na kliknięcie, z potwierdzeniem i dokładnym poleceniem.** Adaptery w przypiętych wersjach (`scripts/agents/<dostawca>/package-lock.json`) instalujemy przez `npm ci` do katalogu danych aplikacji. Nie modyfikujemy ich i nie dołączamy plików Claude ani Codex do naszych paczek. Gdy brak Node.js 22+, pokazujemy komunikat z linkiem do nodejs.org i nie instalujemy Node.js sami. Przed instalacją pokazujemy linki do licencji i regulaminu dostawcy.
 6. **Tylko lokalnie i jedno konto użytkownika na instancję.** Bez przekaźnika, trybu hostowanego, współdzielenia kont ani automatycznego przełączania lub rotacji kont. T3 celowo tego nie robi: „to avoid risking provider TOS bans”. Kilka kont wolno obsłużyć tylko jako osobne instancje z udokumentowanym `CLAUDE_CONFIG_DIR` / `CODEX_HOME` (AGT-06).
 7. **Nazwy i oznaczenia.** Dostawcę Anthropic pokazujemy jako **„Claude”**. Opis to „uruchamia Claude Code zainstalowany lokalnie”. Etykieta „Claude Code” jest niedozwolona dla produktów na Agent SDK. Bez „Claude”, „Codex” ani „GPT” w nazwie naszej aplikacji. W ustawieniach i README: „Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code”. Identyfikatory profili zapisane w bazie (`Claude Code`, `Codex`, `Kilo Code`) się nie zmieniają, zmienia się tylko etykieta.
 8. **Prywatność.** Prompty trafiają bezpośrednio do dostawcy na jego warunkach i mówimy to w ustawieniach. Własna telemetria tylko po włączeniu, bez promptów i kodu. Wyłączniki telemetrii dostawców są etapem PRV-08: Claude `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`; Codex `analytics.enabled=false`; Kilo `KILO_TELEMETRY_LEVEL=off`.
 
-**Obszar szary, decyzja właściciela projektu.** [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) mówi, że bez zgody Anthropic zewnętrzne produkty nie mogą „offer claude.ai login”. Strona legal dopuszcza z kolei, by użytkownik logował się własną subskrypcją do niezmodyfikowanego Claude Code przez przepływ Anthropic. Pokazujemy metody, które ogłasza sam adapter, i uruchamiamy oficjalne CLI, tak jak T3. Zalecamy pisemne potwierdzenie od Anthropic. Awaryjnie adapter ma tryb tylko z kluczem API.
+**Decyzja właściciela projektu z 13 grudnia 2026 r.** Dla Claude zachowujemy sposób logowania stosowany w T3 Code. Aplikacja pokazuje metody ogłoszone przez adapter ACP i na żądanie użytkownika otwiera oficjalne CLI w terminalu. Better Code nie obsługuje formularza logowania ani tokenów subskrypcji. Ta decyzja dotyczy integracji technicznej. Nie oznacza uzyskania zgody Anthropic. Przy zmianach integracji należy ponownie sprawdzić [warunki Claude Code](https://code.claude.com/docs/en/legal-and-compliance) i [dokumentację Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
 
 | ID | Funkcja | Rozwiązanie | Moduł | Priorytet |
 |---|---|---|---|---|
 | PRV-01 | Ekran **Ustawienia → Dostawcy**: lista z przełącznikiem włączenia, wersją i stanem. Szczegóły po wybraniu dostawcy. | Stany jak w T3 `providerStatus.ts`: Sprawdzanie / Wyłączony / Nie zainstalowano / Brak Node.js / Niezalogowany / Wymaga uwagi / Gotowy · wersja. Przycisk „Sprawdź ponownie” z czasem ostatniej kontroli. | `bc-ui/settings` | P0 |
 | PRV-02 | Włączanie i wyłączanie | Zapis w ustawieniach aplikacji. Wyłączony dostawca nie jest sprawdzany, znika z wyboru w composerze i nie przyjmuje nowych tur. Historia zostaje. | `bc-engine/settings` | P0 |
 | PRV-03 | Wykrywanie instalacji | Node.js 22+ (z obsługą PATH z Findera), adapter w katalogu danych, wersja z `package.json`. Wynik z czasem kontroli. | `bc-platform/providers` | P0 |
-| PRV-04 | Instalacja i naprawa | `npm ci` z przypiętym lockfile do `agents/v<n>`, po potwierdzeniu i z widocznym poleceniem, postępem i błędem. Zastępuje `install_agents.py` dla użytkowników. | `bc-platform/providers` | P0 |
+| PRV-04 | Instalacja i naprawa | `npm ci` z przypiętym lockfile do `agents/v<n>`, po potwierdzeniu i z widocznym poleceniem, postępem i błędem. Ten sam mechanizm obsługuje instalację z terminala. | `bc-platform/providers` | P0 |
 | PRV-05 | Stan logowania | Pasywny status z adaptera lub CLI (zasada 3). „Niezalogowany” tylko przy jednoznacznym sygnale, w innym razie „Wymaga uwagi”. | `bc-agent/auth` | P0 |
 | PRV-06 | Logowanie i wylogowanie | Metody `terminal` w terminalu systemowym, `agent` przez `authenticate` (zasada 2), potem ponowne sprawdzenie. | `bc-agent/auth` | P0 |
 | PRV-07 | Klucze API | Pole „Klucz API” na dostawcę, pęk kluczy systemu, zmienna tylko dla procesu adaptera | `bc-platform/secrets` | P1 |
@@ -789,7 +789,17 @@ Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI ni
 
 ### 6.16 Narzędzia projektu bez Pythona
 
-Python obsługuje dziś dwie rzeczy: narzędzia wydania (`release.py`, `macos_release.py`, `test_release.py`) i instalator adapterów dla użytkowników (`install_agents.py`). **Użytkownik końcowy nie powinien potrzebować Pythona.** PRV-04 przenosi instalację adapterów do aplikacji, a `install_agents.py` zostaje tylko dla deweloperów. Narzędzia wydania przenosimy do wzorca [`cargo xtask`](https://github.com/matklad/cargo-xtask). To osobny pakiet `xtask` w workspace, wywoływany przez `cargo xtask release|sign-macos|test-release`. Jedyną zależnością zostaje wtedy Cargo, a CI nie potrzebuje `setup-python`. Migracja jest osobnym zadaniem i zachowuje dokładnie obecne kontrole podpisu i notaryzacji (§10).
+**Wdrożone w `f393242`.** [Pakiet xtask](../xtask/src/main.rs) i [alias Cargo](../.cargo/config.toml) zastąpiły narzędzia wydaniowe i instalator napisane w Pythonie. Polecenia działają w repozytorium na Windows, macOS i Linuksie.
+
+| Polecenie | Zakres |
+|---|---|
+| `cargo xtask test-release` | Testy pakowania i podpisywania, w tym uruchomienie programu po rozpakowaniu. |
+| `cargo xtask release` | Testy i kompilacja w trybie release z blokadą wersji zależności, następnie ZIP lub tar.gz oraz SHA-256. |
+| `cargo xtask release --notary-profile PROFIL` | Lokalny podpis Developer ID i notaryzacja na Macu. |
+| `xtask sign-macos` | Krok CI z gotowym plikiem wykonywalnym. Sekrety Apple trafiają tylko do kroku podpisywania. Weryfikujemy rozpakowane archiwum. |
+| `cargo xtask install-agents [claude] [codex] [kilo]` | Instalacja wskazanych adapterów lub wszystkich bez argumentów. Deleguje do [instalatora Rust](../crates/bc-app/examples/install_agents.rs) i tych samych funkcji `bc-platform` co ekran Dostawcy. |
+
+Nadal potrzebne są natywne zależności GPUI, narzędzia Apple do podpisywania na macOS oraz Node.js 22+ z npm do instalacji i uruchamiania adapterów. [Instrukcja wydawania](../README.md#budowanie-w-trybie-release) opisuje tryby podpisu i testy.
 
 ## 7. Biblioteki i kryteria wyboru
 

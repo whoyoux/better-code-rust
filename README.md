@@ -15,7 +15,7 @@ motywy z podglądem na żywo.
 ## Stan projektu
 
 **[Stan etapów i zadania do przekazania](docs/STAN-PRAC.md)** zawiera rewizje,
-wyniki prób i podział prac między agentów.
+wyniki prób i [wolne zadania dla agentów](docs/STAN-PRAC.md#zadania-do-przekazania-równolegle).
 
 M0a (próba techniczna) zrobiona na Windows, M0b (pierwszy pełny przepływ) w toku:
 
@@ -64,10 +64,10 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 
 ### Uruchomienie
 
-Gotowe paczki dla Windows, macOS i Linuksa są w
-[Releases](https://github.com/whoyoux/better-code-rust/releases) (wersje testowe; aplikacja macOS
-z podpisem Developer ID i notaryzacją Apple, Windows i Linux bez podpisu wydawcy).
-Każda zawiera `README.txt`, skrypt `install_agents.py` dla deweloperów i sumę kontrolną `.sha256`.
+Wersje testowe dla Windows, macOS i Linuksa znajdziesz w
+[Releases](https://github.com/whoyoux/better-code-rust/releases).
+Wydanie `v0.1.0` poprzedza ekran Dostawcy i podpisywanie macOS. W aktualnych
+paczkach instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
 
 Wymaga Node.js 22+ z npm. Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy**
 (przycisk na dole paska bocznego, Ctrl+, / ⌘,). Przed instalacją ekran pokazuje dokładne
@@ -85,9 +85,10 @@ plików logowania dostawców.
 Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
 bezpośrednio do wybranego dostawcy na jego warunkach.
 
-Z kodu źródłowego: `cargo run -p bc-app`. Python jest potrzebny tylko deweloperom:
-`scripts/install_agents.py` instaluje te same adaptery bez okna (np. w CI),
-`python3 scripts/install_agents.py kilo` tylko Kilo Code (Windows: `py -3`).
+Z kodu źródłowego uruchom aplikację poleceniem `cargo run -p bc-app`.
+Do instalacji bez okna użyj `cargo xtask install-agents` dla wszystkich adapterów
+lub podaj ich nazwy, np. `cargo xtask install-agents claude kilo`. Instalator pomija
+zgodne instalacje. Przy innym pliku blokady odmawia nadpisania katalogu.
 `BETTER_CODE_AGENTS_DIR` wskazuje inny katalog adapterów, np. do próbnej instalacji.
 Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_probe -- all`.
 Stan dostawców (Node.js, wersja adaptera, zalogowanie, ogłaszane metody logowania),
@@ -124,51 +125,46 @@ Testy na pulpicie i z agentami mają osobne kryteria odbioru.
 
 ## Budowanie w trybie release
 
-[Skrypt wydaniowy](scripts/release.py) wymaga Pythona 3.11 lub nowszego.
-Korzysta wyłącznie z biblioteki standardowej Pythona i lokalnego toolchainu Rust.
-
-**Windows (PowerShell)**
-
-```powershell
-py -3 scripts/release.py
-```
-
-**macOS i Linux**
+Na wszystkich trzech systemach korzystamy z [narzędzia xtask](xtask/src/main.rs)
+w Rust. Uruchom polecenia z katalogu repozytorium. Python nie jest potrzebny.
 
 ```sh
-python3 scripts/release.py
+cargo xtask test-release
+cargo xtask release
 ```
 
-Skrypt uruchamia testy i kompilację całego workspace z `--release --locked`
+Polecenie `release` uruchamia testy i kompilację całego workspace z `--release --locked`
 dla architektury lokalnego kompilatora. W katalogu `dist/` zapisuje archiwum
 oraz plik `.sha256`. Nazwa zawiera wersję pakietu i docelową platformę Rust.
 
-Skrypt pakuje program z `bc-app`, instrukcję i instalator adapterów ACP.
+Archiwum zawiera program z `bc-app` i instrukcję. Adaptery instaluje się z Ustawień.
 
 | Platforma | Paczka aplikacji |
 |---|---|
 | Windows x64 | ZIP z `better-code.exe` |
-| macOS arm64 | ZIP z `Better Code.app` (podpis Developer ID, notaryzacja przy tagach) |
+| macOS arm64 | ZIP z `Better Code.app` i opisem podpisu w `MACOS.txt` |
 | Linux x64 | tar.gz z `better-code` |
 
-Adaptery ACP pobiera się osobno za pomocą instalatora. Windows i Linux nie mają
-jeszcze podpisu wydawcy.
+Windows i Linux nie mają jeszcze podpisu wydawcy.
 
-**Podpis macOS.** [`scripts/macos_release.py`](scripts/macos_release.py) importuje
+**Podpis macOS.** W CI [moduł podpisywania](xtask/src/macos.rs) importuje
 certyfikat Developer ID Application do tymczasowego pęku kluczy na runnerze, podpisuje
 aplikację z hardened runtime, wysyła ją do notaryzacji, zszywa bilet i sprawdza podpis,
 `stapler validate` oraz Gatekeepera (`spctl`) na kopii rozpakowanej z końcowego ZIP-a.
 Tag wymaga notaryzacji. Ręczne uruchomienie na `main` pozwala wybrać `adhoc`,
 `developer-id` albo `notarized`. Sekrety repozytorium: `CSC_LINK` (P12 w base64),
 `CSC_KEY_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
-Lokalnie na Macu: `python3 scripts/release.py --macos-sign` (pęk kluczy logowania)
-albo `--notary-profile <profil notarytool>`.
+Lokalnie na Macu `cargo xtask release` stosuje podpis ad hoc. Polecenie
+`cargo xtask release --macos-sign` korzysta z Developer ID z pęku kluczy.
+Do notaryzacji użyj `cargo xtask release --notary-profile NAZWA_PROFILU`.
+W CI przygotowanie aplikacji i podpis to osobne kroki. Wyłącznie gotowy program
+`xtask sign-macos` otrzymuje sekrety w kroku podpisywania.
 
 ### GitHub Actions
 
 [Release builds](.github/workflows/release.yml) uruchamia się po wypchnięciu
 zmian do `main`, dla tagów `v*`, ręcznie przez **Run workflow** oraz w PR
-zmieniających skrypty wydaniowe lub ich workflow. W [historii uruchomień](https://github.com/whoyoux/better-code-rust/actions/workflows/release.yml)
+zmieniających narzędzie wydaniowe lub jego workflow. W [historii uruchomień](https://github.com/whoyoux/better-code-rust/actions/workflows/release.yml)
 wybierz przebieg i pobierz paczkę z sekcji **Artifacts**. Archiwa z sumami
 kontrolnymi pozostają dostępne przez 14 dni.
 
@@ -182,9 +178,9 @@ ma pobierać podpisane aktualizacje w tle i instalować je po bezpiecznym
 zakończeniu pracy. Użytkownik będzie mógł też wybrać „Uruchom ponownie teraz”.
 Obecne paczki testowe z Actions nie są źródłem aktualizacji.
 
-Testy pakowania uruchomisz poleceniem `python3 scripts/test_release.py -v`
-lub `py -3 scripts/test_release.py -v` na Windows. Korzystają z tymczasowych
-projektów Cargo i sprawdzają m.in. uruchomienie programu po rozpakowaniu.
+Testy `cargo xtask test-release` korzystają z tymczasowych projektów Cargo.
+Sprawdzają m.in. uruchomienie programu po rozpakowaniu, sumę kontrolną,
+odrzucenie niewłaściwego tagu i przerwanie wydania po błędzie testów.
 
 ## Pierwsza weryfikacja rdzenia
 
