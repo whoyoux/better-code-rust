@@ -1,4 +1,5 @@
 mod assets;
+mod fonts;
 mod identity;
 mod settings;
 mod theme;

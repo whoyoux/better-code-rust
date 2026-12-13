@@ -57,9 +57,16 @@ Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafi
 bezpośrednio do wybranego dostawcy na jego warunkach.
 
 {signing}
+
+Czcionka Inter: SIL Open Font License 1.1, tekst w LICENSE-Inter.txt.
 "
     );
     fs::write(folder.join("README.txt"), readme)?;
+    // The UI embeds Inter. The OFL requires its text in every distributed copy.
+    fs::copy(
+        root.join("crates/bc-ui/fonts/OFL.txt"),
+        folder.join("LICENSE-Inter.txt"),
+    )?;
     Ok(())
 }
 

@@ -1,5 +1,7 @@
 //! Translate the resolved theme to the same colors in custom views and GPUI controls.
 use bc_theme::{Appearance, ThemeStore, Token};
+
+use crate::fonts::{self, Defaults};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, px, rgba};
 
@@ -42,6 +44,7 @@ struct Themes(ThemeStore);
 impl Global for Themes {}
 
 pub fn install(themes: &ThemeStore, cx: &mut App) {
+    fonts::install(cx);
     cx.set_global(Themes(themes.clone()));
 }
 
@@ -95,37 +98,24 @@ pub fn apply(dark: bool, cx: &mut App) {
         None,
         cx,
     );
-    Theme::update(cx, |theme| configure(theme, &source));
+    let defaults = fonts::defaults(cx).clone();
+    Theme::update(cx, |theme| configure(theme, &source, &defaults));
     cx.set_global(resolve(&source));
     cx.refresh_windows();
 }
 
-fn configure(t: &mut Theme, source: &bc_theme::Palette) {
+fn configure(t: &mut Theme, source: &bc_theme::Palette, defaults: &Defaults) {
     let fonts = source.typography();
-    let default_font = if cfg!(target_os = "macos") {
-        ".SystemUIFont"
-    } else if cfg!(windows) {
-        "Segoe UI"
-    } else {
-        "Inter"
-    };
-    let default_mono = if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(windows) {
-        "Consolas"
-    } else {
-        "DejaVu Sans Mono"
-    };
     t.font_family = fonts
         .font_family
         .clone()
         .map(Into::into)
-        .unwrap_or_else(|| default_font.into());
+        .unwrap_or_else(|| defaults.sans.clone());
     t.mono_font_family = fonts
         .mono_font_family
         .clone()
         .map(Into::into)
-        .unwrap_or_else(|| default_mono.into());
+        .unwrap_or_else(|| defaults.mono.clone());
     t.font_size = px(fonts.font_size);
     t.mono_font_size = px(fonts.mono_font_size);
     t.radius = px(8.);
@@ -190,11 +180,29 @@ mod tests {
         for mode in [Appearance::Dark, Appearance::Light] {
             let source = themes.palette(mode);
             let mut theme = Theme::default();
-            configure(&mut theme, source);
+            configure(&mut theme, source, &defaults());
             let expected = Hsla::from(rgba(0x7051d5ff));
             assert_eq!(theme.button_primary, expected);
             assert_eq!(theme.ring, expected);
             assert_eq!(resolve(source).accent, expected);
         }
+    }
+
+    fn defaults() -> Defaults {
+        Defaults {
+            sans: "Inter".into(),
+            mono: "Consolas".into(),
+        }
+    }
+
+    #[test]
+    fn t3_defaults_apply_without_theme_fonts() {
+        let themes = ThemeStore::new();
+        let mut theme = Theme::default();
+        configure(&mut theme, themes.palette(Appearance::Dark), &defaults());
+        assert_eq!(theme.font_family.as_ref(), "Inter");
+        assert_eq!(theme.mono_font_family.as_ref(), "Consolas");
+        assert_eq!(theme.font_size, px(14.));
+        assert_eq!(theme.mono_font_size, px(13.));
     }
 }

@@ -96,6 +96,9 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     let assets = root.join("crates/bc-app/assets");
     fs::create_dir_all(&assets)?;
     fs::write(assets.join("better-code.icns"), b"icon fixture")?;
+    let fonts = root.join("crates/bc-ui/fonts");
+    fs::create_dir_all(&fonts)?;
+    fs::write(fonts.join("OFL.txt"), b"SIL Open Font License fixture")?;
     let refused = release(root, &["--tag", "v1.2.3"])?;
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("does not match"));
@@ -128,6 +131,11 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     assert_eq!(String::from_utf8(output.stdout)?.trim(), "ok");
     let readme = fs::read_to_string(folder.join("README.txt"))?;
     assert!(readme.contains("1.2.3-beta.1") && readme.contains("Dostawcy"));
+    assert!(readme.contains("LICENSE-Inter.txt"));
+    assert_eq!(
+        fs::read_to_string(folder.join("LICENSE-Inter.txt"))?,
+        "SIL Open Font License fixture"
+    );
     assert!(!folder.join("install_agents.py").exists());
     Ok(())
 }
