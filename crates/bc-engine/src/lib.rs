@@ -5,6 +5,7 @@ mod pump;
 pub mod secrets;
 pub mod store;
 mod tools;
+pub mod updates;
 
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
@@ -32,6 +33,10 @@ pub use store::{
     StoredPermission, StoredRun, StoredTool, ThreadInfo,
 };
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
+pub use updates::{
+    DisabledReason, DownloadEvent, ReadyUpdate, Schedule, UpdateError, UpdateMode, UpdatePhase,
+    UpdateSource, UpdateState, UpdateSummary, Updates,
+};
 
 /// A session setting the agent offers as a list of choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

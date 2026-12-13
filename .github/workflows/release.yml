@@ -96,6 +96,43 @@ jobs:
           path: dist
           pattern: better-code-*
           merge-multiple: true
+      # The signing key exists only as a secret of tag releases. Without it
+      # the release is published as before, without update-v1.json.
+      - name: Check for the update signing key
+        id: update-key
+        env:
+          CONFIGURED: ${{ secrets.BC_UPDATE_SIGNING_KEY != '' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$CONFIGURED" != true ]]; then
+            echo "::warning::BC_UPDATE_SIGNING_KEY is not set: publishing without update-v1.json."
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == *-* || "$TAG" == *+* ]]; then
+            echo "::warning::$TAG is not a stable version: publishing without update-v1.json."
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.update-key.outputs.sign == 'true'
+        with:
+          persist-credentials: false
+          path: source
+      - name: Build the manifest tool without the signing key
+        if: steps.update-key.outputs.sign == 'true'
+        working-directory: source
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo build --locked -p xtask
+      - name: Sign update-v1.json for the downloaded archives
+        if: steps.update-key.outputs.sign == 'true'
+        env:
+          BC_UPDATE_SIGNING_KEY: ${{ secrets.BC_UPDATE_SIGNING_KEY }}
+          TAG: ${{ github.ref_name }}
+        # Use the binary built above. Cargo and build scripts never see the key.
+        run: ./source/target/debug/xtask update-manifest --tag "$TAG" --dist dist
       - name: Create pre-release with the three archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,6 +148,9 @@ jobs:
           zainstaluj wybrane adaptery ACP i zaloguj się narzędziami dostawców.
           Każda paczka zawiera `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
           NOTES
+          if [[ -f dist/update-v1.json ]]; then
+            echo "Pliki \`update-v1.json\` i \`update-v1.json.sig\` to podpisany manifest aktualizacji." >> notes.md
+          fi
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "Better Code $TAG" \

@@ -3,8 +3,12 @@
 //! The detached signature is 64 raw Ed25519 bytes over the original UTF-8
 //! document. Supply public keys pinned in the client, never from a release.
 //! During key rotation a signature from either pinned key is sufficient.
+//!
+//! An `archive` installation (the ZIP or tar.gz published today) has no
+//! index. Every other installation kind, such as `velopack`, signs one.
 
 use std::collections::HashSet;
+use std::io::Read;
 
 use ring::{digest, signature};
 use semver::Version;
@@ -12,7 +16,15 @@ use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
-const PRODUCT: &str = "io.github.whoyoux.better-code";
+/// The `product` value of every Better Code manifest.
+pub const PRODUCT: &str = "io.github.whoyoux.better-code";
+/// The released asset name of the manifest. Its signature adds [`SIGNATURE_SUFFIX`].
+pub const MANIFEST_NAME: &str = "update-v1.json";
+pub const SIGNATURE_SUFFIX: &str = ".sig";
+/// Plain ZIP or tar.gz packages without an installer index.
+pub const ARCHIVE_INSTALLATION: &str = "archive";
+/// The length of a detached Ed25519 signature.
+pub const SIGNATURE_LEN: usize = 64;
 
 /// Metadata returned by GitHub for the release containing the manifest.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +99,8 @@ struct Manifest {
 #[serde(deny_unknown_fields)]
 struct Platform {
     target: Object<Target>,
-    index: Object<Asset>,
+    #[serde(default)]
+    index: Option<Object<Asset>>,
     package: Object<Asset>,
 }
 
@@ -110,6 +123,10 @@ impl Asset {
         self.size
     }
 
+    pub fn sha256(&self) -> &[u8; 32] {
+        &self.sha256
+    }
+
     /// Also use this after resuming a partial download or recovering from disk.
     pub fn verify(&self, name: &str, bytes: &[u8]) -> Result<(), VerifyError> {
         if name != self.name
@@ -120,13 +137,39 @@ impl Asset {
         }
         Ok(())
     }
+
+    /// Stream a file from disk. Reads at most one byte past the signed size.
+    pub fn verify_reader(&self, name: &str, reader: impl Read) -> Result<(), VerifyError> {
+        if name != self.name {
+            return Err(VerifyError::FileMismatch);
+        }
+        let mut reader = reader.take(self.size.saturating_add(1));
+        let mut context = digest::Context::new(&digest::SHA256);
+        let mut buffer = vec![0; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(VerifyError::FileMismatch),
+            };
+            total += read as u64;
+            context.update(&buffer[..read]);
+        }
+        if total != self.size || context.finish().as_ref() != self.sha256 {
+            return Err(VerifyError::FileMismatch);
+        }
+        Ok(())
+    }
 }
 
-/// One unambiguous pair of files from a signed release. Both need verification.
+/// The signed files for one target. Verify each before use. An `archive`
+/// installation has no index.
 #[derive(Debug)]
 pub struct VerifiedManifest {
     version: Version,
-    index: Asset,
+    index: Option<Asset>,
     package: Asset,
 }
 
@@ -135,8 +178,8 @@ impl VerifiedManifest {
         &self.version
     }
 
-    pub fn index(&self) -> &Asset {
-        &self.index
+    pub fn index(&self) -> Option<&Asset> {
+        self.index.as_ref()
     }
 
     pub fn package(&self) -> &Asset {
@@ -185,18 +228,27 @@ pub fn verify_manifest(
     // Validate the entire manifest. A second entry must never silently
     // override the selected target or reuse its filenames on another OS.
     let mut targets = HashSet::new();
-    let mut names = HashSet::new();
+    // The manifest and its signature share the release with the packages.
+    let mut names: HashSet<String> = [
+        MANIFEST_NAME.to_owned(),
+        format!("{MANIFEST_NAME}{SIGNATURE_SUFFIX}"),
+    ]
+    .into();
     let mut selected = None;
     for Object(platform) in manifest.platforms {
         let Platform {
             target: Object(candidate),
-            index: Object(index),
+            index,
             package: Object(package),
         } = platform;
-        if !valid_identifier(&candidate.triple) || !valid_identifier(&candidate.installation) {
+        let index = index.map(|Object(index)| index);
+        if !valid_identifier(&candidate.triple)
+            || !valid_identifier(&candidate.installation)
+            || index.is_some() == (candidate.installation == ARCHIVE_INSTALLATION)
+        {
             return Err(VerifyError::Format);
         }
-        for asset in [&index, &package] {
+        for asset in index.iter().chain([&package]) {
             if asset.size == 0
                 || !safe_filename(&asset.name)
                 || !names.insert(asset.name.to_ascii_lowercase())

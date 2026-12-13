@@ -1,0 +1,665 @@
+//! Against a local HTTP server with keys generated here. No network access.
+use super::*;
+use bc_engine::UpdatePhase;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::json;
+use std::fs;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const TRIPLE: &str = "x86_64-pc-windows-msvc";
+const PACKAGE: &str = "better-code-0.3.0-x86_64-pc-windows-msvc.zip";
+
+#[derive(Clone)]
+struct Route {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    /// Close the connection after this many body bytes.
+    cut: Option<usize>,
+}
+
+impl Route {
+    fn ok(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body: body.into(),
+            cut: None,
+        }
+    }
+}
+
+/// A request path and its Range header.
+type Hit = (String, Option<String>);
+
+#[derive(Clone, Default)]
+struct Server {
+    base: String,
+    routes: Arc<Mutex<HashMap<String, Route>>>,
+    /// Each request's path and Range header.
+    hits: Arc<Mutex<Vec<Hit>>>,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Self {
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            ..Self::default()
+        };
+        let state = server.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(state.clone().serve(stream));
+            }
+        });
+        server
+    }
+
+    fn route(&self, path: &str, route: Route) {
+        self.routes.lock().unwrap().insert(path.into(), route);
+    }
+
+    fn hits(&self, path: &str) -> Vec<Option<String>> {
+        let hits = self.hits.lock().unwrap();
+        hits.iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, r)| r.clone())
+            .collect()
+    }
+
+    async fn serve(self, mut stream: tokio::net::TcpStream) {
+        let mut request = Vec::new();
+        let mut buffer = [0; 4096];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => request.extend_from_slice(&buffer[..n]),
+            }
+        }
+        let request = String::from_utf8_lossy(&request).into_owned();
+        let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+        let range = request.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("range")
+                .then(|| value.trim().to_owned())
+        });
+        self.hits
+            .lock()
+            .unwrap()
+            .push((path.clone(), range.clone()));
+        let route = self.routes.lock().unwrap().get(&path).cloned();
+        let mut route = route.unwrap_or(Route {
+            status: 404,
+            ..Route::ok("missing")
+        });
+        let start = range
+            .as_deref()
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| r.strip_suffix('-'))
+            .and_then(|r| r.parse::<usize>().ok());
+        if let (200, Some(start)) = (route.status, start) {
+            let len = route.body.len();
+            if start < len {
+                route.status = 206;
+                route
+                    .headers
+                    .push(("content-range", format!("bytes {start}-{}/{len}", len - 1)));
+                route.body.drain(..start);
+            } else {
+                route = Route {
+                    status: 416,
+                    ..Route::ok("")
+                };
+            }
+        }
+        let mut head = format!(
+            "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
+            route.status,
+            route.body.len()
+        );
+        for (name, value) in &route.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        let body = &route.body[..route.cut.unwrap_or(route.body.len()).min(route.body.len())];
+        let _ = stream.write_all(head.as_bytes()).await;
+        let _ = stream.write_all(body).await;
+        let _ = stream.shutdown().await;
+    }
+}
+
+fn key(seed: u8) -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+}
+
+fn public(key: &Ed25519KeyPair) -> [u8; 32] {
+    key.public_key().as_ref().try_into().unwrap()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes))
+}
+
+fn package_bytes() -> Vec<u8> {
+    (0..300_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+/// A published release as `release.yml` and `cargo xtask update-manifest` make it.
+struct Published {
+    tag: String,
+    draft: bool,
+    prerelease: bool,
+    triple: String,
+    package: Vec<u8>,
+    signed_size: Option<u64>,
+}
+
+impl Default for Published {
+    fn default() -> Self {
+        Self {
+            tag: "v0.3.0".into(),
+            draft: false,
+            prerelease: false,
+            triple: TRIPLE.into(),
+            package: package_bytes(),
+            signed_size: None,
+        }
+    }
+}
+
+impl Published {
+    fn manifest(&self) -> Vec<u8> {
+        let size = self.signed_size.unwrap_or(self.package.len() as u64);
+        let mut bytes = serde_json::to_vec_pretty(&json!({
+            "schema": 1,
+            "product": bc_update::PRODUCT,
+            "version": self.tag.trim_start_matches('v'),
+            "channel": "stable",
+            "tag": self.tag,
+            "platforms": [{
+                "target": { "triple": self.triple, "installation": "archive" },
+                "package": { "name": PACKAGE, "size": size, "sha256": sha256(&self.package) },
+            }],
+        }))
+        .unwrap();
+        bytes.push(b'\n');
+        bytes
+    }
+
+    fn install(&self, server: &Server, manifest: &[u8], signature: &[u8]) {
+        let size = self.signed_size.unwrap_or(self.package.len() as u64);
+        let asset = |name: &str, size: usize| {
+            json!({
+                "name": name,
+                "size": size,
+                "browser_download_url": format!("{}/download/{name}", server.base),
+            })
+        };
+        let release = json!({
+            "tag_name": self.tag,
+            "draft": self.draft,
+            "prerelease": self.prerelease,
+            "body": "Poprawki.",
+            "assets": [
+                asset(PACKAGE, size as usize),
+                asset("update-v1.json", manifest.len()),
+                asset("update-v1.json.sig", signature.len()),
+            ],
+        });
+        server.route(
+            "/releases/latest",
+            Route::ok(serde_json::to_vec(&release).unwrap()),
+        );
+        server.route("/download/update-v1.json", Route::ok(manifest));
+        server.route("/download/update-v1.json.sig", Route::ok(signature));
+        server.route(
+            &format!("/download/{PACKAGE}"),
+            Route::ok(self.package.clone()),
+        );
+    }
+
+    /// Signed with the trusted test key.
+    fn publish(&self, server: &Server) {
+        let manifest = self.manifest();
+        let signature = key(1).sign(&manifest);
+        self.install(server, &manifest, signature.as_ref());
+    }
+}
+
+struct Fixture {
+    server: Server,
+    dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self {
+            server: Server::start().await,
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn directory(&self) -> PathBuf {
+        self.dir.path().join("data/updates")
+    }
+
+    fn source(&self) -> GitHubSource {
+        GitHubSource::new(UpdateConfig {
+            installed: Version::new(0, 2, 1),
+            trusted_keys: vec![public(&key(1))],
+            target: Target {
+                triple: TRIPLE.into(),
+                installation: ARCHIVE_INSTALLATION.into(),
+            },
+            directory: self.directory(),
+            releases_url: format!("{}/releases/latest", self.server.base),
+            allow_loopback_http: true,
+        })
+    }
+
+    fn ready_file(&self) -> PathBuf {
+        self.directory().join("v0.3.0").join(PACKAGE)
+    }
+
+    fn partial_file(&self) -> PathBuf {
+        self.directory()
+            .join("v0.3.0")
+            .join(format!("{PACKAGE}.part"))
+    }
+}
+
+async fn download(source: &GitHubSource) -> Result<Option<PathBuf>, UpdateError> {
+    let Some(offer) = source.check().await? else {
+        return Ok(None);
+    };
+    let events = Mutex::new(Vec::new());
+    let record = |event: DownloadEvent| events.lock().unwrap().push(event);
+    let path = source.download(&offer, &record).await?;
+    let events = events.into_inner().unwrap();
+    // Verification is always the last step before a file is reported ready.
+    assert_eq!(events.last(), Some(&DownloadEvent::Verifying));
+    Ok(Some(path))
+}
+
+#[tokio::test]
+async fn valid_manifest_and_package_become_ready() {
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    let source = fixture.source();
+    let offer = source.check().await.unwrap().unwrap();
+    let summary = source.summary(&offer);
+    assert_eq!(summary.version, "0.3.0");
+    assert_eq!(summary.size, package_bytes().len() as u64);
+    assert_eq!(summary.notes, "Poprawki.");
+
+    let path = download(&source).await.unwrap().unwrap();
+    assert_eq!(path, fixture.ready_file());
+    assert_eq!(fs::read(&path).unwrap(), package_bytes());
+    assert!(!fixture.partial_file().exists());
+    // The signed manifest stays next to the package for the installer.
+    let folder = path.parent().unwrap();
+    assert_eq!(
+        fs::read(folder.join("update-v1.json")).unwrap(),
+        Published::default().manifest()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(fixture.directory())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    // A complete file on disk is verified again, not trusted.
+    fs::write(&path, b"replaced").unwrap();
+    let again = download(&source).await.unwrap().unwrap();
+    assert_eq!(fs::read(again).unwrap(), package_bytes());
+}
+
+#[tokio::test]
+async fn the_coordinator_reaches_ready_with_the_real_source() {
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    let schedule = Schedule {
+        first_check: Duration::from_millis(10),
+        ..Schedule::default()
+    };
+    let updates = Updates::start(
+        fixture.source(),
+        UpdateMode::Automatic,
+        schedule,
+        &tokio::runtime::Handle::current(),
+    );
+    let mut watcher = updates.subscribe();
+    let phase = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let phase = watcher.borrow_and_update().phase.clone();
+            if matches!(phase, UpdatePhase::Ready(_) | UpdatePhase::Failed { .. }) {
+                return phase;
+            }
+            watcher.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let UpdatePhase::Ready(ready) = phase else {
+        panic!("{phase:?}")
+    };
+    assert_eq!(ready.package, fixture.ready_file());
+}
+
+#[tokio::test]
+async fn changed_manifest_bad_signature_or_other_key_block_ready() {
+    let published = Published::default();
+    let manifest = published.manifest();
+    let mut changed = manifest.clone();
+    let at = changed.iter().position(|&b| b == b'3').unwrap();
+    changed[at] = b'4';
+    let good = key(1).sign(&manifest);
+    let other = key(2).sign(&manifest);
+    let mut flipped = good.as_ref().to_vec();
+    flipped[5] ^= 1;
+    for (bytes, signature) in [
+        (changed.as_slice(), good.as_ref()),
+        (manifest.as_slice(), flipped.as_slice()),
+        (manifest.as_slice(), other.as_ref()),
+        (manifest.as_slice(), &[0; 64][..]),
+        (manifest.as_slice(), &good.as_ref()[..63]),
+    ] {
+        let fixture = Fixture::new().await;
+        published.install(&fixture.server, bytes, signature);
+        let error = fixture.source().check().await.err();
+        assert!(
+            matches!(error, Some(UpdateError::Verification(_))),
+            "{error:?}"
+        );
+        assert!(
+            fixture
+                .server
+                .hits(&format!("/download/{PACKAGE}"))
+                .is_empty()
+        );
+        assert!(!fixture.ready_file().exists());
+    }
+}
+
+#[tokio::test]
+async fn other_platform_older_versions_and_prereleases_are_not_offered() {
+    for (published, fetches_manifest) in [
+        (
+            Published {
+                triple: "aarch64-apple-darwin".into(),
+                ..Published::default()
+            },
+            true,
+        ),
+        (
+            Published {
+                tag: "v0.2.1".into(),
+                ..Published::default()
+            },
+            false,
+        ),
+        (
+            Published {
+                tag: "v0.2.0".into(),
+                ..Published::default()
+            },
+            false,
+        ),
+        (
+            Published {
+                tag: "v0.3.0-rc.1".into(),
+                ..Published::default()
+            },
+            false,
+        ),
+        (
+            Published {
+                prerelease: true,
+                ..Published::default()
+            },
+            false,
+        ),
+        (
+            Published {
+                draft: true,
+                ..Published::default()
+            },
+            false,
+        ),
+    ] {
+        let fixture = Fixture::new().await;
+        published.publish(&fixture.server);
+        assert!(download(&fixture.source()).await.unwrap().is_none());
+        assert_eq!(
+            fixture.server.hits("/download/update-v1.json").len(),
+            usize::from(fetches_manifest)
+        );
+        assert!(!fixture.ready_file().exists());
+    }
+
+    // A release published without the signing secret is not an update.
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    fixture
+        .server
+        .routes
+        .lock()
+        .unwrap()
+        .remove("/download/update-v1.json.sig");
+    let release = fixture.server.routes.lock().unwrap()["/releases/latest"].clone();
+    let mut value: Value = serde_json::from_slice(&release.body).unwrap();
+    value["assets"].as_array_mut().unwrap().truncate(2);
+    fixture.server.route(
+        "/releases/latest",
+        Route::ok(serde_json::to_vec(&value).unwrap()),
+    );
+    assert!(download(&fixture.source()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn changed_truncated_or_oversized_packages_never_become_ready() {
+    let route = format!("/download/{PACKAGE}");
+    let mut changed = package_bytes();
+    changed[1000] ^= 1;
+    let mut longer = package_bytes();
+    longer.extend_from_slice(b"extra");
+    let short = package_bytes()[..1000].to_vec();
+    for (served, expect_verification) in [(changed, true), (longer, true), (short, false)] {
+        let fixture = Fixture::new().await;
+        Published::default().publish(&fixture.server);
+        fixture.server.route(&route, Route::ok(served));
+        let error = download(&fixture.source()).await.unwrap_err();
+        assert_eq!(
+            matches!(error, UpdateError::Verification(_)),
+            expect_verification,
+            "{error:?}"
+        );
+        assert!(!fixture.ready_file().exists());
+    }
+
+    // The signed size limits the download even if GitHub lists a larger file.
+    let fixture = Fixture::new().await;
+    let published = Published {
+        signed_size: Some(1000),
+        ..Published::default()
+    };
+    published.publish(&fixture.server);
+    let error = download(&fixture.source()).await.unwrap_err();
+    assert!(matches!(error, UpdateError::Verification(_)), "{error:?}");
+    assert!(!fixture.ready_file().exists());
+    assert!(!fixture.partial_file().exists());
+}
+
+#[tokio::test]
+async fn interrupted_downloads_resume_and_are_verified_as_a_whole() {
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    let route = format!("/download/{PACKAGE}");
+    fixture.server.route(
+        &route,
+        Route {
+            cut: Some(100_000),
+            ..Route::ok(package_bytes())
+        },
+    );
+    let source = fixture.source();
+    let error = download(&source).await.unwrap_err();
+    assert!(matches!(error, UpdateError::Network(_)), "{error:?}");
+    assert!(!fixture.ready_file().exists());
+    let kept = fs::metadata(fixture.partial_file()).unwrap().len();
+    assert!(kept > 0 && kept <= 100_000);
+
+    fixture.server.route(&route, Route::ok(package_bytes()));
+    let path = download(&source).await.unwrap().unwrap();
+    assert_eq!(fs::read(path).unwrap(), package_bytes());
+    assert_eq!(
+        fixture.server.hits(&route).last().unwrap().as_deref(),
+        Some(format!("bytes={kept}-").as_str())
+    );
+
+    // A corrupted partial file is caught by the hash of the whole file.
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    fs::create_dir_all(fixture.partial_file().parent().unwrap()).unwrap();
+    fs::write(fixture.partial_file(), vec![0xff; 5000]).unwrap();
+    let error = download(&fixture.source()).await.unwrap_err();
+    assert!(matches!(error, UpdateError::Verification(_)), "{error:?}");
+    assert!(!fixture.partial_file().exists());
+    assert!(!fixture.ready_file().exists());
+    // The next attempt starts again from zero.
+    let path = download(&fixture.source()).await.unwrap().unwrap();
+    assert_eq!(fs::read(path).unwrap(), package_bytes());
+}
+
+#[tokio::test]
+async fn rate_limits_report_when_to_retry() {
+    let fixture = Fixture::new().await;
+    let limited = |status, headers: Vec<(&'static str, String)>| Route {
+        status,
+        headers,
+        ..Route::ok("{}")
+    };
+    for (route, expected) in [
+        (
+            limited(429, vec![("retry-after", "120".into())]),
+            Some(Duration::from_secs(120)),
+        ),
+        (
+            limited(403, vec![("retry-after", "30".into())]),
+            Some(Duration::from_secs(30)),
+        ),
+        (
+            limited(403, vec![("x-ratelimit-remaining", "0".into())]),
+            None,
+        ),
+    ] {
+        fixture.server.route("/releases/latest", route);
+        assert_eq!(
+            fixture.source().check().await.err(),
+            Some(UpdateError::RateLimited {
+                retry_after: expected
+            })
+        );
+    }
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    fixture.server.route(
+        "/releases/latest",
+        limited(
+            403,
+            vec![
+                ("x-ratelimit-remaining", "0".into()),
+                ("x-ratelimit-reset", reset.to_string()),
+            ],
+        ),
+    );
+    let Some(UpdateError::RateLimited {
+        retry_after: Some(wait),
+    }) = fixture.source().check().await.err()
+    else {
+        panic!("expected a rate limit");
+    };
+    assert!(wait > Duration::from_secs(590) && wait <= Duration::from_secs(600));
+
+    // Any other 403 or a server error is an ordinary network failure.
+    fixture
+        .server
+        .route("/releases/latest", limited(403, Vec::new()));
+    assert!(matches!(
+        fixture.source().check().await,
+        Err(UpdateError::Network(_))
+    ));
+    fixture
+        .server
+        .route("/releases/latest", limited(404, Vec::new()));
+    assert!(matches!(fixture.source().check().await, Ok(None)));
+}
+
+#[tokio::test]
+async fn redirects_are_followed_but_plain_http_is_refused_in_production() {
+    let fixture = Fixture::new().await;
+    Published::default().publish(&fixture.server);
+    let route = format!("/download/{PACKAGE}");
+    let stored = fixture.server.routes.lock().unwrap()[&route].clone();
+    fixture.server.route("/cdn/package", stored);
+    fixture.server.route(
+        &route,
+        Route {
+            status: 302,
+            headers: vec![("location", "/cdn/package".into())],
+            ..Route::ok("")
+        },
+    );
+    assert!(download(&fixture.source()).await.unwrap().is_some());
+
+    let mut source = fixture.source();
+    source.config.allow_loopback_http = false;
+    let error = source.check().await.unwrap_err();
+    assert!(matches!(error, UpdateError::Network(ref m) if m.contains("HTTPS")));
+    assert!(fixture.server.hits("/releases/latest").len() <= 1);
+
+    // Loopback HTTP is the only exception even in tests.
+    let mut remote = fixture.source();
+    remote.config.releases_url = "http://example.invalid/releases/latest".into();
+    assert!(matches!(
+        remote.check().await,
+        Err(UpdateError::Network(ref m)) if m.contains("HTTPS")
+    ));
+}
+
+#[test]
+fn cargo_builds_and_builds_without_a_pinned_key_are_disabled() {
+    // Tests are Cargo builds without the release marker.
+    assert!(!is_packaged_build());
+    assert_eq!(
+        source_for_this_build("0.2.1").err(),
+        Some(DisabledReason::DevelopmentBuild)
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let updates = start("0.2.1", UpdateMode::Automatic, runtime.handle());
+    assert_eq!(
+        updates.state().phase,
+        UpdatePhase::Disabled(DisabledReason::DevelopmentBuild)
+    );
+    // No production key exists yet, so even a packaged build stays disabled.
+    assert!(PRODUCTION_KEYS.is_empty());
+    assert!(current_target().is_some_and(|t| t.installation == ARCHIVE_INSTALLATION));
+}

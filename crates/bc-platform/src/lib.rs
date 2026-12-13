@@ -10,6 +10,7 @@ pub mod git;
 mod macos_node;
 pub mod providers;
 pub mod secrets;
+pub mod updates;
 
 pub struct LocalLauncher;
 

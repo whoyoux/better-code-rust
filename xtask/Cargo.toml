@@ -7,7 +7,11 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
+bc-update.workspace = true
 flate2 = "1"
+hex = "0.4"
+ring = "0.17"
+semver = "1"
 serde_json.workspace = true
 sha2 = "0.10"
 shlex = "2"

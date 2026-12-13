@@ -1,5 +1,6 @@
 mod macos;
 mod package;
+mod update;
 
 use anyhow::{Context, Result, bail, ensure};
 use macos::Mode;
@@ -16,10 +17,31 @@ const HELP: &str = "\
 cargo xtask release [--tag vVERSION] [--macos-sign | --notary-profile NAME | --stage-macos DIR]
 cargo xtask test-release
 cargo xtask install-agents [claude] [codex] [kilo]
-cargo xtask sign-macos DIR --mode developer-id|notarized   (GitHub Actions only)";
+cargo xtask sign-macos DIR --mode developer-id|notarized   (GitHub Actions only)
+cargo xtask update-manifest --tag vVERSION [--dist DIR]   (key in BC_UPDATE_SIGNING_KEY)
+cargo xtask update-keygen --out FILE_OUTSIDE_THE_REPOSITORY";
 
 fn cargo() -> Command {
-    Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    // `cargo run` exports xtask's package variables. Build scripts that track
+    // them (ring) would rebuild and relink the running xtask.exe on Windows.
+    for (key, _) in env::vars_os() {
+        if key.to_str().is_some_and(|key| {
+            key.starts_with("CARGO_PKG_")
+                || matches!(
+                    key,
+                    "CARGO_MANIFEST_DIR"
+                        | "CARGO_MANIFEST_PATH"
+                        | "CARGO_MANIFEST_LINKS"
+                        | "CARGO_CRATE_NAME"
+                        | "CARGO_BIN_NAME"
+                        | "CARGO_PRIMARY_PACKAGE"
+                )
+        }) {
+            command.env_remove(key);
+        }
+    }
+    command
 }
 
 fn check(command: &mut Command) -> Result<()> {
@@ -79,6 +101,21 @@ fn main() -> Result<()> {
                 _ => bail!("{HELP}"),
             };
             macos::sign_ci(Path::new(stage), Path::new("dist"), mode)
+        }
+        "update-manifest" => {
+            let (tag, dist) = update::parse_manifest_args(rest).context(HELP)?;
+            let key = env::var(update::KEY_ENV)
+                .ok()
+                .filter(|k| !k.trim().is_empty());
+            update::manifest(&tag, &dist, key.as_deref(), &mut std::io::stdout())
+        }
+        "update-keygen" => {
+            let [flag, path] = rest else { bail!("{HELP}") };
+            ensure!(flag == "--out" && !path.is_empty(), "{HELP}");
+            let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .context("Missing repository root")?;
+            update::keygen(Path::new(path), repo, &mut std::io::stdout())
         }
         "--help" | "-h" => {
             println!("{HELP}");
@@ -183,10 +220,20 @@ fn select(metadata: &Value, tag: Option<&str>) -> Result<Package> {
 
 fn build(package: &Package, host: &str) -> Result<PathBuf> {
     let flags = ["--workspace", "--locked", "--release", "--target", host];
-    check(cargo().arg("test").args(flags))?;
+    // Marks a packaged build: only these may download updates (bc-platform
+    // reads it with option_env!). Test and build use the same value so the
+    // release build is not compiled twice.
+    let distribution = ("BETTER_CODE_DISTRIBUTION", "archive");
+    check(
+        cargo()
+            .arg("test")
+            .args(flags)
+            .env(distribution.0, distribution.1),
+    )?;
     let mut child = cargo()
         .arg("build")
         .args(flags)
+        .env(distribution.0, distribution.1)
         .arg("--message-format=json-render-diagnostics")
         .stdout(Stdio::piped())
         .spawn()?;

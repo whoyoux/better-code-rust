@@ -79,6 +79,7 @@ fn selects_each_signed_pair_and_orders_versions_numerically() {
         );
         update
             .index()
+            .unwrap()
             .verify(&format!("releases.{suffix}.json"), index.as_bytes())
             .unwrap();
     }
@@ -236,8 +237,77 @@ fn rejects_renamed_truncated_or_corrupted_files() {
         update.package().verify("other.nupkg", package),
         update.package().verify(name, &package[..package.len() - 1]),
         update.package().verify(name, &changed),
-        update.index().verify(update.index().name(), &[0; 183]),
+        update
+            .index()
+            .unwrap()
+            .verify("releases.win-x64.json", &[0; 183]),
     ] {
         assert_eq!(result, Err(VerifyError::FileMismatch));
+    }
+}
+
+fn archive_manifest(index: Option<Value>) -> Vec<u8> {
+    let package = b"archive bytes";
+    let mut platform = json!({
+        "target": { "triple": WINDOWS, "installation": "archive" },
+        "package": {
+            "name": "better-code-0.10.0-x86_64-pc-windows-msvc.zip",
+            "size": package.len(),
+            "sha256": hex::encode(ring::digest::digest(&ring::digest::SHA256, package)),
+        }
+    });
+    if let Some(index) = index {
+        platform["index"] = index;
+    }
+    serde_json::to_vec(&json!({
+        "schema": 1,
+        "product": bc_update::PRODUCT,
+        "version": "0.10.0",
+        "channel": "stable",
+        "tag": "v0.10.0",
+        "platforms": [platform],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn archive_installations_have_no_index_and_stream_verification() {
+    let client = Target {
+        triple: WINDOWS.into(),
+        installation: bc_update::ARCHIVE_INSTALLATION.into(),
+    };
+    let update = signed(&archive_manifest(None), RELEASE, &INSTALLED, &client).unwrap();
+    assert!(update.index().is_none());
+    let package = update.package();
+    let name = package.name().to_owned();
+    package
+        .verify_reader(&name, b"archive bytes".as_slice())
+        .unwrap();
+    for (file, bytes) in [
+        (name.as_str(), b"archive byte".as_slice()),
+        (name.as_str(), b"archive bytes!".as_slice()),
+        (name.as_str(), b"Archive bytes".as_slice()),
+        ("other.zip", b"archive bytes".as_slice()),
+    ] {
+        assert_eq!(
+            package.verify_reader(file, bytes),
+            Err(VerifyError::FileMismatch)
+        );
+    }
+
+    let index = json!({ "name": "index.json", "size": 1, "sha256": "00".repeat(32) });
+    assert_eq!(
+        signed(&archive_manifest(Some(index)), RELEASE, &INSTALLED, &client).unwrap_err(),
+        VerifyError::Format
+    );
+}
+
+#[test]
+fn packages_cannot_reuse_the_manifest_names() {
+    for name in ["update-v1.json", "UPDATE-V1.JSON.sig"] {
+        rejects_change(
+            |v| v["platforms"][1]["package"]["name"] = json!(name),
+            VerifyError::Format,
+        );
     }
 }

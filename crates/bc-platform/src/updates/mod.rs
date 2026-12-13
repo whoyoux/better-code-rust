@@ -1,0 +1,348 @@
+//! DSK-03b, stage 1: the GitHub Releases [`UpdateSource`] (§6.14).
+//!
+//! Checks `releases/latest` without a token, verifies the signed
+//! `update-v1.json` with [`bc_update`] against keys pinned in this file,
+//! then downloads the package for this target into a private directory
+//! under the data directory. Nothing here installs an update.
+use bc_engine::{
+    DisabledReason, DownloadEvent, Schedule, UpdateError, UpdateMode, UpdateSource, UpdateSummary,
+    Updates,
+};
+use bc_update::{
+    ARCHIVE_INSTALLATION, MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VerifiedManifest,
+    VerifyError, verify_manifest,
+};
+use futures::future::BoxFuture;
+use http::{HeaderValue, header};
+use semver::Version;
+use serde_json::Value;
+use std::{path::PathBuf, sync::OnceLock};
+
+mod client;
+mod download;
+#[cfg(test)]
+mod tests;
+
+/// The stable channel. GitHub never returns drafts or pre-releases here.
+pub const RELEASES_URL: &str =
+    "https://api.github.com/repos/whoyoux/better-code-rust/releases/latest";
+
+/// Ed25519 public keys trusted for `update-v1.json`, from
+/// `cargo xtask update-keygen`. During a key change, ship a version that
+/// trusts both keys first. Empty until the owner creates the production key,
+/// which disables updates.
+pub const PRODUCTION_KEYS: &[[u8; 32]] = &[];
+
+const MANIFEST_LIMIT: usize = 256 * 1024;
+const SIGNATURE_LIMIT: usize = 1024;
+const RELEASE_LIMIT: usize = 4 * 1024 * 1024;
+const NOTES_LIMIT: usize = 20_000;
+
+/// Only archives produced by `cargo xtask release` may update themselves.
+/// Cargo builds, including `cargo run --release`, never download anything.
+pub fn is_packaged_build() -> bool {
+    !cfg!(debug_assertions) && option_env!("BETTER_CODE_DISTRIBUTION") == Some("archive")
+}
+
+/// This build's Rust target triple, as used in archive names.
+pub fn current_target() -> Option<Target> {
+    let triple = if cfg!(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        target_env = "msvc"
+    )) {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(all(
+        target_os = "windows",
+        target_arch = "aarch64",
+        target_env = "msvc"
+    )) {
+        "aarch64-pc-windows-msvc"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    )) {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        return None;
+    };
+    Some(Target {
+        triple: triple.into(),
+        installation: ARCHIVE_INSTALLATION.into(),
+    })
+}
+
+/// What a source needs. Production values come from [`source_for_this_build`].
+pub struct UpdateConfig {
+    pub installed: Version,
+    pub trusted_keys: Vec<[u8; 32]>,
+    pub target: Target,
+    /// Private download directory, e.g. `data/updates`.
+    pub directory: PathBuf,
+    releases_url: String,
+    allow_loopback_http: bool,
+}
+
+/// The production source, or why this build has updates disabled.
+pub fn source_for_this_build(installed: &str) -> Result<GitHubSource, DisabledReason> {
+    if !is_packaged_build() {
+        return Err(DisabledReason::DevelopmentBuild);
+    }
+    if PRODUCTION_KEYS.is_empty() {
+        return Err(DisabledReason::NoTrustedKey);
+    }
+    let target = current_target().ok_or(DisabledReason::UnsupportedPlatform)?;
+    let installed = Version::parse(installed).map_err(|_| DisabledReason::DevelopmentBuild)?;
+    let directory = crate::data_dir()
+        .map_err(|_| DisabledReason::NoDataDirectory)?
+        .join("updates");
+    Ok(GitHubSource::new(UpdateConfig {
+        installed,
+        trusted_keys: PRODUCTION_KEYS.to_vec(),
+        target,
+        directory,
+        releases_url: RELEASES_URL.into(),
+        allow_loopback_http: false,
+    }))
+}
+
+/// Start the process-wide coordinator, or a disabled one with its reason.
+/// Never blocks: the first check runs about 15 s later on `runtime`.
+pub fn start(installed: &str, mode: UpdateMode, runtime: &tokio::runtime::Handle) -> Updates {
+    match source_for_this_build(installed) {
+        Ok(source) => Updates::start(source, mode, Schedule::default(), runtime),
+        Err(reason) => Updates::disabled(reason),
+    }
+}
+
+/// A verified release with a package for this target.
+pub struct Offer {
+    summary: UpdateSummary,
+    manifest: Vec<u8>,
+    signature: Vec<u8>,
+    verified: std::sync::Arc<VerifiedManifest>,
+    package_url: String,
+}
+
+impl std::fmt::Debug for Offer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Offer")
+            .field("summary", &self.summary)
+            .field("package_url", &self.package_url)
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct GitHubSource {
+    config: UpdateConfig,
+    http: OnceLock<Result<client::Http, String>>,
+}
+
+impl GitHubSource {
+    pub fn new(config: UpdateConfig) -> Self {
+        Self {
+            config,
+            http: OnceLock::new(),
+        }
+    }
+
+    /// Built on first use, so reading the system roots never delays start-up.
+    fn http(&self) -> Result<&client::Http, UpdateError> {
+        self.http
+            .get_or_init(|| {
+                client::Http::new(self.config.allow_loopback_http)
+                    .map_err(|_| "brak certyfikatów systemowych".to_owned())
+            })
+            .as_ref()
+            .map_err(|error| UpdateError::Network(error.clone()))
+    }
+
+    async fn fetch(&self, url: &str, limit: usize) -> Result<Vec<u8>, UpdateError> {
+        let response = self
+            .http()?
+            .get(
+                url,
+                &[(
+                    header::ACCEPT,
+                    HeaderValue::from_static("application/octet-stream"),
+                )],
+            )
+            .await?;
+        if !response.status().is_success() {
+            return Err(client::status_error(&response));
+        }
+        client::read_limited(response, limit).await
+    }
+
+    async fn check_release(&self) -> Result<Option<Offer>, UpdateError> {
+        let response = self
+            .http()?
+            .get(
+                &self.config.releases_url,
+                &[
+                    (
+                        header::ACCEPT,
+                        HeaderValue::from_static("application/vnd.github+json"),
+                    ),
+                    (
+                        header::HeaderName::from_static("x-github-api-version"),
+                        HeaderValue::from_static("2022-11-28"),
+                    ),
+                ],
+            )
+            .await?;
+        if response.status() == http::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(client::status_error(&response));
+        }
+        let body = client::read_limited(response, RELEASE_LIMIT).await?;
+        let release: Value = serde_json::from_slice(&body)
+            .map_err(|_| UpdateError::Network("nieprawidłowa odpowiedź GitHuba".into()))?;
+        let Some(release) = GitHubRelease::parse(&release) else {
+            return Err(UpdateError::Network(
+                "nieprawidłowa odpowiedź GitHuba".into(),
+            ));
+        };
+        // Skip what can never apply before downloading anything else.
+        if release.draft || release.prerelease {
+            return Ok(None);
+        }
+        let Some(version) = release
+            .tag
+            .strip_prefix('v')
+            .and_then(|v| Version::parse(v).ok())
+        else {
+            return Ok(None);
+        };
+        if !version.pre.is_empty() || !version.cmp_precedence(&self.config.installed).is_gt() {
+            return Ok(None);
+        }
+        let signature_name = format!("{MANIFEST_NAME}{SIGNATURE_SUFFIX}");
+        let (Some(manifest_url), Some(signature_url)) =
+            (release.asset(MANIFEST_NAME), release.asset(&signature_name))
+        else {
+            // A release published without the signing key is not an update.
+            return Ok(None);
+        };
+        let manifest = self.fetch(&manifest_url.url, MANIFEST_LIMIT).await?;
+        let signature = self.fetch(&signature_url.url, SIGNATURE_LIMIT).await?;
+        let verified = match verify_manifest(
+            &manifest,
+            &signature,
+            &self.config.trusted_keys,
+            Release {
+                tag: &release.tag,
+                draft: release.draft,
+                prerelease: release.prerelease,
+            },
+            &self.config.installed,
+            &self.config.target,
+        ) {
+            Ok(verified) => verified,
+            Err(VerifyError::NotNewer | VerifyError::Unstable | VerifyError::NoPackage) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(UpdateError::Verification(error.to_string())),
+        };
+        let package = verified.package();
+        let asset = release
+            .asset(package.name())
+            .filter(|asset| asset.size == package.size())
+            .ok_or_else(|| {
+                UpdateError::Verification("paczka nie zgadza się z manifestem".into())
+            })?;
+        let notes: String = release.body.chars().take(NOTES_LIMIT).collect();
+        Ok(Some(Offer {
+            summary: UpdateSummary {
+                version: verified.version().to_string(),
+                tag: release.tag.clone(),
+                size: package.size(),
+                notes,
+            },
+            package_url: asset.url.clone(),
+            manifest,
+            signature,
+            verified: std::sync::Arc::new(verified),
+        }))
+    }
+}
+
+struct GitHubAsset {
+    name: String,
+    url: String,
+    size: u64,
+}
+
+struct GitHubRelease {
+    tag: String,
+    draft: bool,
+    prerelease: bool,
+    body: String,
+    assets: Vec<GitHubAsset>,
+}
+
+impl GitHubRelease {
+    fn parse(value: &Value) -> Option<Self> {
+        let assets = value["assets"]
+            .as_array()?
+            .iter()
+            .filter_map(|asset| {
+                Some(GitHubAsset {
+                    name: asset["name"].as_str()?.to_owned(),
+                    url: asset["browser_download_url"].as_str()?.to_owned(),
+                    size: asset["size"].as_u64()?,
+                })
+            })
+            .collect();
+        Some(Self {
+            tag: value["tag_name"].as_str()?.to_owned(),
+            draft: value["draft"].as_bool()?,
+            prerelease: value["prerelease"].as_bool()?,
+            body: value["body"].as_str().unwrap_or_default().to_owned(),
+            assets,
+        })
+    }
+
+    fn asset(&self, name: &str) -> Option<&GitHubAsset> {
+        let mut matches = self.assets.iter().filter(|asset| asset.name == name);
+        // GitHub names are unique. Anything else is ambiguous.
+        let asset = matches.next()?;
+        matches.next().is_none().then_some(asset)
+    }
+}
+
+impl UpdateSource for GitHubSource {
+    type Offer = Offer;
+
+    fn check(&self) -> BoxFuture<'_, Result<Option<Offer>, UpdateError>> {
+        Box::pin(self.check_release())
+    }
+
+    fn summary(&self, offer: &Offer) -> UpdateSummary {
+        offer.summary.clone()
+    }
+
+    fn download<'a>(
+        &'a self,
+        offer: &'a Offer,
+        events: &'a (dyn Fn(DownloadEvent) + Send + Sync),
+    ) -> BoxFuture<'a, Result<PathBuf, UpdateError>> {
+        Box::pin(async move {
+            let http = self.http()?;
+            download::package(http, &self.config.directory, offer, events).await
+        })
+    }
+}

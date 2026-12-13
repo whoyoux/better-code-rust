@@ -13,11 +13,22 @@ bc-core.workspace = true
 futures.workspace = true
 directories.workspace = true
 which.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 process-wrap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 keyring-core = "1.1"
+# DSK-03b updates. Already locked through GPUI: hyper-rustls with ring and
+# the system roots, HTTP/1.1 only, no new crates.
+bc-update.workspace = true
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
@@ -30,6 +41,8 @@ zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 
 [dev-dependencies]
 tempfile.workspace = true
+hex = "0.4"
+ring = "0.17"
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
