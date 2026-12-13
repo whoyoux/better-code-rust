@@ -25,8 +25,8 @@ pub use providers::{
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
 };
 pub use store::{
-    Change, ChoiceName, MemoryStore, Millis, ModelPreference, StateStore, StoredPermission,
-    StoredRun, ThreadInfo,
+    Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelPreference, StateStore,
+    StoredPermission, StoredRun, ThreadInfo,
 };
 
 /// A session setting the agent offers as a list of choices.
@@ -372,6 +372,10 @@ impl EngineHandle {
 
     pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::DefaultModel(model)]))
+    }
+
+    pub fn remember_color_mode(&self, mode: ColorMode) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::ColorMode(mode)]))
     }
 
     pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {

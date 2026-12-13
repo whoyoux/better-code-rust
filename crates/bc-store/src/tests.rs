@@ -385,3 +385,16 @@ fn choice_names_survive_restart_and_are_renamed_in_place() {
         ]
     );
 }
+
+#[test]
+fn the_color_mode_survives_restart_and_defaults_to_the_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.color_mode()).unwrap(), ColorMode::System);
+    for mode in [ColorMode::Dark, ColorMode::Light] {
+        block(store.commit(vec![Change::ColorMode(mode)])).unwrap();
+    }
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.color_mode()).unwrap(), ColorMode::Light);
+}

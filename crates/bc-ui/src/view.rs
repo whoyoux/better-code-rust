@@ -238,7 +238,17 @@ impl Workspace {
                     )
                 })
         };
-        let dark = p.dark;
+        let (theme_icon, theme_hint) = match self.color_mode {
+            ColorMode::System => (
+                Glyph::Monitor,
+                "Motyw systemowy. Kliknij, żeby włączyć jasny.",
+            ),
+            ColorMode::Light => (Glyph::Sun, "Motyw jasny. Kliknij, żeby włączyć ciemny."),
+            ColorMode::Dark => (
+                Glyph::Moon,
+                "Motyw ciemny. Kliknij, żeby wrócić do systemowego.",
+            ),
+        };
         v_flex()
             .w(px(SIDEBAR))
             .h_full()
@@ -287,11 +297,10 @@ impl Workspace {
                         Button::new("theme")
                             .ghost()
                             .small()
-                            .icon(Icon::new(if dark { Glyph::Sun } else { Glyph::Moon }))
-                            .tooltip(if dark { "Jasny motyw" } else { "Ciemny motyw" })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                theme::apply(!dark, cx);
-                                cx.notify();
+                            .icon(Icon::new(theme_icon))
+                            .tooltip(theme_hint)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.next_color_mode(window, cx);
                             })),
                     ),
             )

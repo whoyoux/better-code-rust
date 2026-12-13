@@ -10,8 +10,9 @@ mod visual;
 
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    ChoiceName, Choices, EngineHandle, Event, ModelPreference, PermissionOption, PermissionRequest,
-    Picks, Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun, ThreadInfo, Workdir,
+    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
+    PermissionRequest, Picks, Profile, Session, SessionOptions, SessionPlan, Setting, StoredRun,
+    ThreadInfo, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -42,6 +43,7 @@ pub struct Startup {
     pub disabled_providers: Vec<String>,
     /// Display names of choices seen in earlier sessions.
     pub choice_names: Vec<ChoiceName>,
+    pub color_mode: ColorMode,
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
@@ -52,7 +54,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::install(&startup.themes, cx);
-            theme::apply(true, cx);
+            theme::follow(startup.color_mode, cx.window_appearance(), cx);
             let (new, open, settings) = if cfg!(target_os = "macos") {
                 ("cmd-n", "cmd-o", "cmd-,")
             } else {
@@ -543,6 +545,7 @@ struct Workspace {
     default_model: Option<ModelPreference>,
     /// Names of choices, to label saved picks before a session lists them.
     names: HashMap<(String, Setting, String), String>,
+    color_mode: ColorMode,
     /// Browsing a different provider must not replace the active session or draft.
     preview: Option<Chat>,
     open_menu: Option<Setting>,
@@ -554,7 +557,7 @@ struct Workspace {
     settings: settings::Settings,
     /// Settings replaces the conversation pane; the sidebar stays.
     settings_open: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Workspace {
@@ -592,6 +595,14 @@ impl Workspace {
         }
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Szukaj modelu…"));
         let search_subscription = cx.observe(&model_search, |_, _, cx| cx.notify());
+        // The window knows its appearance best; the system can change it any time.
+        theme::follow(startup.color_mode, window.appearance(), cx);
+        let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.color_mode == ColorMode::System {
+                theme::follow(this.color_mode, window.appearance(), cx);
+                cx.notify();
+            }
+        });
         let mut chats: Vec<Chat> = startup
             .threads
             .into_iter()
@@ -647,7 +658,8 @@ impl Workspace {
             disabled,
             settings: settings::Settings::new(profiles.len()),
             settings_open: false,
-            _subscriptions: [subscription, search_subscription],
+            color_mode: startup.color_mode,
+            _subscriptions: [subscription, search_subscription, appearance_subscription],
         }
     }
 
@@ -814,6 +826,27 @@ impl Workspace {
             }
             cx.notify();
         }
+    }
+
+    /// System → light → dark → system.
+    fn next_color_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.color_mode = match self.color_mode {
+            ColorMode::System => ColorMode::Light,
+            ColorMode::Light => ColorMode::Dark,
+            ColorMode::Dark => ColorMode::System,
+        };
+        theme::follow(self.color_mode, window.appearance(), cx);
+        let save = self.engine.remember_color_mode(self.color_mode);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = save.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.warning = Some(format!("Nie udało się zapisać motywu: {error:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn remember_model(&mut self, model: ModelPreference, cx: &mut Context<Self>) {

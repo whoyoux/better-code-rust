@@ -2,8 +2,8 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, ChoiceName, ModelPreference, Picks, Setting, StateStore, StoredPermission, StoredRun,
-    ThreadInfo,
+    Change, ChoiceName, ColorMode, ModelPreference, Picks, Setting, StateStore, StoredPermission,
+    StoredRun, ThreadInfo,
     store::{now, parse_status, status_name},
 };
 use futures::future::BoxFuture;
@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 8;
+const SCHEMA: i32 = 9;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -86,6 +86,12 @@ CREATE TABLE choice_names (
     id TEXT NOT NULL,
     name TEXT NOT NULL,
     PRIMARY KEY (profile, setting, id)
+) STRICT;
+"#,
+    r#"
+CREATE TABLE app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 ) STRICT;
 "#,
 ];
@@ -304,6 +310,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![model.profile, model.id, model.label],
             )?;
         }
+        Change::ColorMode(mode) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('color_mode', ?1)",
+                [mode.name()],
+            )?;
+        }
         Change::ChoiceName(choice) => {
             tx.execute(
                 "INSERT OR REPLACE INTO choice_names (profile, setting, id, name)
@@ -395,6 +407,19 @@ impl StateStore for SqliteStore {
             )?;
             let rows = query.query_map([], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>> {
+        self.call(|connection| {
+            let saved: Option<String> = connection
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'color_mode'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(saved.as_deref().map(ColorMode::parse).unwrap_or_default())
         })
     }
 

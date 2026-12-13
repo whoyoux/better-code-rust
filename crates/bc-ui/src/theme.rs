@@ -1,9 +1,10 @@
 //! Translate the resolved theme to the same colors in custom views and GPUI controls.
+use bc_engine::ColorMode;
 use bc_theme::{Appearance, ThemeStore, Token};
 
 use crate::fonts::{self, Defaults};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, px, rgba};
+use gpui_kit::{App, Global, Hsla, WindowAppearance, px, rgba};
 
 #[derive(Clone, Debug)]
 pub struct Palette {
@@ -79,6 +80,22 @@ fn resolve(source: &bc_theme::Palette) -> Palette {
         warning_surface: color(Token::StatusWarningBackground),
         success: color(Token::SuccessBackground),
         success_foreground: color(Token::StatusSuccessForeground),
+    }
+}
+
+/// Applies the light or dark palette that `mode` asks for, given the system's.
+pub fn follow(mode: ColorMode, system: WindowAppearance, cx: &mut App) {
+    apply(is_dark(mode, system), cx);
+}
+
+fn is_dark(mode: ColorMode, system: WindowAppearance) -> bool {
+    match mode {
+        ColorMode::System => matches!(
+            system,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+        ColorMode::Light => false,
+        ColorMode::Dark => true,
     }
 }
 
@@ -170,6 +187,15 @@ fn configure(t: &mut Theme, source: &bc_theme::Palette, defaults: &Defaults) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_system_mode_follows_the_system() {
+        use WindowAppearance::{Dark, Light, VibrantDark};
+        assert!(is_dark(ColorMode::System, VibrantDark));
+        assert!(!is_dark(ColorMode::System, Light));
+        assert!(!is_dark(ColorMode::Light, Dark));
+        assert!(is_dark(ColorMode::Dark, Light));
+    }
 
     #[test]
     fn primary_override_reaches_both_gpui_buttons_and_views() {

@@ -21,6 +21,35 @@ pub struct ModelPreference {
     pub label: String,
 }
 
+/// Which palette the window uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    /// Follows the system appearance, also while running.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ColorMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// An unknown name follows the system.
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
 /// The name an agent gave to a choice of one of its settings. Kept so a saved
 /// pick reads well before the next session reports the lists again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +124,7 @@ pub enum Change {
     },
     ArchiveThread(ThreadId),
     DefaultModel(ModelPreference),
+    ColorMode(ColorMode),
     /// Adds or renames a remembered choice name.
     ChoiceName(ChoiceName),
     /// Remembers the agent session to resume. No-op until the thread exists.
@@ -126,6 +156,7 @@ pub trait StateStore: Send + Sync {
     /// Profile names switched off by the user, sorted. Others are enabled.
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>>;
+    fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -138,6 +169,7 @@ pub struct MemoryStore {
 struct Memory {
     default_model: Option<ModelPreference>,
     names: Vec<ChoiceName>,
+    color_mode: ColorMode,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
     disabled: Vec<String>,
@@ -236,6 +268,7 @@ impl StateStore for MemoryStore {
                         }
                     }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
+                    Change::ColorMode(mode) => memory.color_mode = mode,
                     Change::ChoiceName(name) => {
                         memory.names.retain(|known| {
                             (&known.profile, known.setting, &known.id)
@@ -282,6 +315,11 @@ impl StateStore for MemoryStore {
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().disabled.clone()) })
+    }
+
+    fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().color_mode) })
     }
 
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>> {
