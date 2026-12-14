@@ -58,9 +58,21 @@ W [kodzie oczekiwania Velopacka](https://docs.rs/crate/velopack/1.2.161/source/s
 
 Na macOS test z atrapą instalatora sprawdza brak WAL i SHM, zachowanie blokady instancji, odczyt ostatniej odpowiedzi i jej statusu z kopii samego `state.db` oraz po ponownym otwarciu oryginału. Osobne testy obejmują zajętą bazę, błąd zapisu, czytelnika blokującego checkpoint, błąd przekazania i argumenty obu trybów instalacji.
 
-**Próba DSK-03e na Windows pozostaje do wykonania.** Na zwykłym koncie bez podwyższenia uprawnień powtórzyć kroki 4 i 5 po zakończeniu ostatniej tury z lokalną atrapą ACP. Sprawdzić w N+1 jej pełną treść oraz status, brak działających adapterów przed podmianą i brak odmowy dostępu lub wymuszonego zamknięcia w logu. Powtórzyć kroki 6 i 7 i sprawdzić ostrzeżenie przy następnym starcie N.
+### Próba na Windows 14 grudnia 2026 r. · `4ea0e31`
 
-Dla DSK-03f spójną kopię bazy i pakiet N trzeba zachować pod blokadą instancji po zamknięciu SQLite, przed `download_updates`. Katalog kopii i znacznik próby powinny leżeć poza `data/updates/` albo trzeba wyłączyć je ze sprzątania w `download::prepare`, które usuwa wpisy inne niż aktualny tag.
+Windows 11 Pro 10.0.26300 x64, Ryzen 7 9800X3D, GPUI Windows, zwykłe konto. Rust 1.100.1, Velopack i vpk 1.2.161, .NET SDK 10.0.403, Node.js 26.2.0. Dwie kopie z `git archive`, wersje 0.2.1 i 0.2.2, kanał `x86_64-pc-windows-msvc`, `cargo xtask release --velopack` z opt-level 0 i dwoma zadaniami kompilacji. Osobny identyfikator pakietu, `Setup.exe --silent --installto`, testowy podpis Ed25519 i serwer na 127.0.0.1. Każda próba miała własne katalogi danych i adapterów oraz atrapę ACP Kilo. Odczyt magazynu kluczy był wyłączony. W kopiach dodano sterowanie turami, restartem i odczytem historii oraz diagnostykę. Kod instalatora pozostał bez zmian.
+
+| Przebieg | Wynik |
+|---|---|
+| Zamknięcie okna przez WM_CLOSE | Aktualizacja bez restartu. Ręcznie uruchomiona wersja 0.2.2 odczytała historię. |
+| Opóźnienie wyjścia o 3 s | Update.exe czekał od 17:20:16 do 17:20:19. Po 1,3 s wciąż była zainstalowana wersja 0.2.1. Podmiana nastąpiła po zakończeniu rodzica z kodem 0. |
+| Restart podczas drugiej tury | Odroczenie do końca tury, automatyczny start 0.2.2 i prawidłowa historia. |
+| Zmiana bajtu nupkg | Instalacja zablokowana, kod 1, zachowana 0.2.1. Przy kolejnym starcie ostrzeżenie i usunięcie znacznika błędu. |
+| Zmiana rozmiaru w indeksie | Tak samo jak dla zmienionej paczki. Brak nowego Apply w logu i brak pakietu 0.2.2 w instalacji. |
+
+W pięciu przebiegach atrapa zakończyła się przed zamknięciem SQLite. Nie zostały WAL ani SHM. Kopia samego `state.db` zawierała ostatnią turę już przed przekazaniem. Po aktualizacji obie tury miały status `completed`, prawidłową treść i czas zakończenia. Ostatnia zachowała 1150 tokenów wejścia i 350 wyjścia. Schemat 12, `integrity_check` zwróciło `ok`, `foreign_key_check` bez naruszeń. W trzech udanych instalacjach log potwierdził `WaitParent` i PID rodzica. Nie było odmowy dostępu ani wymuszonego zakończenia. Na osobnej kopii bez zmian przeszło 9 testów DSK-03e.
+
+Okna GPUI były ukryte. Ostrzeżenie sprawdzono w stanie okna. Próba nie objęła wieloprocesowych adapterów, kont, Authenticode ani SmartScreen. Usunięto pięć instalacji próbnych i ich skróty, wpisy, logi, narzędzia, klucz oraz katalogi tymczasowe.
 
 ## DSK-03f · powrót po nieudanym starcie
 
