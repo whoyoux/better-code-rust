@@ -29,11 +29,11 @@ use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Command, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest,
-    Picks, Profile, Ready, SessionOptions, SessionPlan, Setting, SignInCheck, SignInReply,
+    Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
 };
 use futures::future::BoxFuture;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -103,7 +103,7 @@ mod keepalive;
 mod options;
 mod transcript;
 mod usage;
-use options::Controls;
+use options::{Live, Shared};
 use transcript::Transcript;
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
@@ -179,7 +179,7 @@ fn permission_options(request: &RequestPermissionRequest) -> Vec<PermissionOptio
 /// Waits for the user's choice. Stop or the end of the turn answers `Cancelled`,
 /// as ACP requires for every pending request after `session/cancel`.
 async fn decide(
-    answer: tokio::sync::oneshot::Receiver<String>,
+    answer: oneshot::Receiver<String>,
     mut turn: watch::Receiver<Option<Turn>>,
     run: RunId,
 ) -> RequestPermissionOutcome {
@@ -222,9 +222,9 @@ impl AgentDriver for AcpDriver {
             let quota = usage::Quota::new(events.clone());
             let pushed = quota.clone();
             let chunks = (active.clone(), events.clone());
-            // The open session and how its settings are set, for setting
-            // notifications that arrive outside a turn.
-            let opened: Opened = Arc::default();
+            // The open session and its settings, which the agent can change at
+            // any time, also between turns.
+            let opened: Shared = Arc::default();
             let settings_watch = opened.clone();
             let permissions = Permissions {
                 active: active.clone(),
@@ -240,27 +240,26 @@ impl AgentDriver for AcpDriver {
                 .v1()
                 .on_receive_notification(
                     async move |note: SessionNotification, _cx| {
-                        let switched = settings_watch
+                        let setting = settings_watch
                             .lock()
                             .unwrap()
-                            .as_ref()
-                            .filter(|(session, _)| *session == note.session_id)
-                            .map(|(_, controls)| controls.switched(&note.update))
-                            .unwrap_or_default();
-                        if !switched.is_empty() {
-                            for (setting, value) in switched {
-                                let _ = chunks.1.send(Event::Changed(setting, value)).await;
+                            .as_mut()
+                            .filter(|live| live.session == note.session_id)
+                            .and_then(|live| Some((live.apply(&note.update)?, live.announced)));
+                        if let Some((event, announced)) = setting {
+                            // Before `Ready`, its options already carry this.
+                            if announced {
+                                let _ = chunks.1.send(event).await;
                             }
                             return Ok(());
                         }
                         let Some(id) = current(&chunks.0, &note.session_id) else {
                             // Context changes and autonomous activity can arrive between prompts.
                             // Ignore history replay before session/load has completed.
-                            let opened = settings_watch
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .is_some_and(|(session, _)| *session == note.session_id);
+                            let opened =
+                                settings_watch.lock().unwrap().as_ref().is_some_and(|live| {
+                                    live.announced && live.session == note.session_id
+                                });
                             if opened && let SessionUpdate::UsageUpdate(update) = note.update {
                                 let _ = chunks
                                     .1
@@ -437,13 +436,17 @@ fn redact(text: &str) -> String {
 /// change ends the session before any prompt reaches the agent.
 async fn apply_picks(
     cx: &ConnectionTo<Agent>,
-    session: &SessionId,
-    controls: &mut Controls,
-    options: &mut SessionOptions,
+    opened: &Shared,
+    events: &mpsc::Sender<Event>,
     mut picks: Picks,
     profile: Profile,
 ) -> Result<()> {
+    let offered = || {
+        let live = opened.lock().unwrap();
+        live.as_ref().map(|l| l.options.clone()).unwrap_or_default()
+    };
     if picks.model.is_none() {
+        let options = offered();
         // A model set for this agent in the environment must exist.
         if let Ok(model) = std::env::var(profile.model_env) {
             ensure!(
@@ -467,14 +470,14 @@ async fn apply_picks(
         let Some(wanted) = picks.get(setting) else {
             continue;
         };
+        let options = offered();
         let Some(choices) = options.get(setting) else {
             continue;
         };
         if choices.current == wanted || choices.get(wanted).is_none() {
             continue;
         }
-        controls
-            .set(cx, session, options, setting, wanted)
+        options::set(cx, opened, events, setting, wanted)
             .await
             .with_context(|| match setting {
                 Setting::Mode => "Nie udało się włączyć wybranego trybu agenta.",
@@ -485,14 +488,43 @@ async fn apply_picks(
     Ok(())
 }
 
-/// What `session/new` or `session/load` reported about the session.
-struct Opening {
-    session: SessionId,
-    configs: Vec<SessionConfigOption>,
-    modes: Option<SessionModeState>,
+/// Handles the reply before ACP dispatches the next message. The timeout
+/// covers waiting for the reply, so a reply already being processed cannot
+/// also be reported as a timeout.
+async fn in_order<Req, T, Handled>(
+    cx: &ConnectionTo<Agent>,
+    request: Req,
+    limit: Duration,
+    late: &'static str,
+    handle: impl FnOnce(Req::Response) -> Handled,
+) -> Result<T>
+where
+    Req: acp::JsonRpcRequest,
+    Handled: Future<Output = Result<T>>,
+{
+    let prepared = cx.prepare_request(request);
+    let cancel = prepared.cancellation_handle();
+    let (deliver, response) = oneshot::channel();
+    let (ack, handled) = oneshot::channel::<()>();
+    prepared
+        .on_receiving_result(async move |reply| {
+            if deliver.send(reply).is_ok() {
+                let _ = handled.await;
+            }
+            Ok(())
+        })
+        .map_err(explain)?;
+    let reply = match timeout(limit, response).await {
+        Ok(reply) => reply.context("Utracono połączenie z agentem.")?,
+        Err(_) => {
+            let _ = cancel.cancel();
+            bail!(late)
+        }
+    };
+    let result = handle(reply.map_err(explain)?).await;
+    drop(ack);
+    result
 }
-
-type Opened = Arc<std::sync::Mutex<Option<(SessionId, Controls)>>>;
 
 /// What the agent has reported in the turn in flight.
 type Turns = Arc<std::sync::Mutex<Transcript>>;
@@ -501,30 +533,56 @@ type Turns = Arc<std::sync::Mutex<Transcript>>;
 struct Links {
     active: Active,
     waiting: Arc<AtomicUsize>,
-    opened: Opened,
+    opened: Shared,
     turns: Turns,
     quota: usage::Quota,
 }
 
 /// Loads the saved agent session if the agent supports it. Any failure falls
 /// back to a new session; the UI tells the user the agent lost the context.
-async fn load(cx: &ConnectionTo<Agent>, cwd: &std::path::Path, session: String) -> Option<Opening> {
+async fn load(
+    cx: &ConnectionTo<Agent>,
+    cwd: &std::path::Path,
+    session: String,
+    opened: &Shared,
+) -> bool {
     let session = SessionId::new(session);
     let request = LoadSessionRequest::new(session.clone(), cwd.to_path_buf());
+    let opened = opened.clone();
     // Replayed history arrives as session updates while no turn is active, so
     // the notification handler drops it: the transcript comes from our store.
-    let loaded = timeout(
+    in_order(
+        cx,
+        request,
         Duration::from_secs(45),
-        cx.send_request(request).block_task(),
+        "",
+        |loaded| async move {
+            let configs = loaded.config_options.unwrap_or_default();
+            let live = Live::new(session, &configs, loaded.modes.as_ref());
+            *opened.lock().unwrap() = Some(live);
+            Ok(())
+        },
     )
     .await
-    .ok()?
-    .ok()?;
-    Some(Opening {
-        session,
-        configs: loaded.config_options.unwrap_or_default(),
-        modes: loaded.modes,
-    })
+    .is_ok()
+}
+
+/// Opens a new agent session in `cwd`.
+async fn create(cx: &ConnectionTo<Agent>, cwd: PathBuf, opened: &Shared) -> Result<()> {
+    let opened = opened.clone();
+    in_order(
+        cx,
+        NewSessionRequest::new(cwd),
+        Duration::from_secs(45),
+        "Agent nie otworzył sesji w ciągu 45 s.",
+        |created| async move {
+            let configs = created.config_options.unwrap_or_default();
+            let live = Live::new(created.session_id, &configs, created.modes.as_ref());
+            *opened.lock().unwrap() = Some(live);
+            Ok(())
+        },
+    )
+    .await
 }
 
 async fn conversation(
@@ -556,47 +614,29 @@ async fn conversation(
         "Nieobsługiwana wersja ACP."
     );
     let quota = init.agent_capabilities.quota.is_some().then_some(quota);
-    let loaded = match plan.resume {
-        Some(saved) if init.agent_capabilities.load_session => load(&cx, &cwd, saved).await,
-        _ => None,
-    };
-    let resumed = loaded.is_some();
-    let opening = match loaded {
-        Some(loaded) => loaded,
-        None => {
-            let created = timeout(
-                Duration::from_secs(45),
-                cx.send_request(NewSessionRequest::new(cwd)).block_task(),
-            )
-            .await
-            .context("Agent nie otworzył sesji w ciągu 45 s.")?
-            .map_err(explain)?;
-            Opening {
-                session: created.session_id,
-                configs: created.config_options.unwrap_or_default(),
-                modes: created.modes,
-            }
+    let resumed = match plan.resume {
+        Some(saved) if init.agent_capabilities.load_session => {
+            load(&cx, &cwd, saved, &opened).await
         }
+        _ => false,
     };
-    let session = opening.session.clone();
-    let (mut controls, mut options) = options::read(&opening.configs, opening.modes.as_ref());
-    apply_picks(
-        &cx,
-        &session,
-        &mut controls,
-        &mut options,
-        plan.picks,
-        profile,
-    )
-    .await?;
-    *opened.lock().unwrap() = Some((session.clone(), controls.clone()));
-    events
-        .send(Event::Ready(Ready {
-            session: session.0.to_string(),
+    if !resumed {
+        create(&cx, cwd, &opened).await?;
+    }
+    apply_picks(&cx, &opened, &events, plan.picks, profile).await?;
+    // Queued together with `announced`, so no change can slip between them.
+    let ready = events.reserve().await?;
+    let session = {
+        let mut live = opened.lock().unwrap();
+        let live = live.as_mut().context("Sesja nie jest otwarta.")?;
+        live.announced = true;
+        ready.send(Event::Ready(Ready {
+            session: live.session.0.to_string(),
             resumed,
-            options: options.clone(),
-        }))
-        .await?;
+            options: live.options.clone(),
+        }));
+        live.session.clone()
+    };
     if let Some(quota) = &quota {
         quota.refresh(&cx);
     }
@@ -604,16 +644,10 @@ async fn conversation(
         let prompt = match command {
             Command::Prompt(prompt) => prompt,
             Command::Set(setting, wanted) => {
-                let event = match controls
-                    .set(&cx, &session, &mut options, setting, &wanted)
-                    .await
-                {
-                    Ok(()) => Event::Options(options.clone()),
-                    Err(error) => Event::ChangeFailed(setting, format!("{error:#}")),
-                };
-                // Updates from the agent are read with the options it now has.
-                *opened.lock().unwrap() = Some((session.clone(), controls.clone()));
-                events.send(event).await?;
+                if let Err(error) = options::set(&cx, &opened, &events, setting, &wanted).await {
+                    let reason = format!("{error:#}");
+                    events.send(Event::ChangeFailed(setting, reason)).await?;
+                }
                 continue;
             }
         };

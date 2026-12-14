@@ -2,8 +2,8 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches.
 use crate::{
-    Command, Event, PermissionRequest, Picks, Prompt, Setting, ToolCall,
-    store::{Change, StateStore, ThreadInfo, now},
+    Command, Event, PermissionRequest, Picks, Prompt, SessionOptions, Setting, ToolCall,
+    store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
     usage::Meter,
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
@@ -216,6 +216,7 @@ impl Pump {
                             known = info.options.current();
                             changes.extend(self.remember(&known));
                             self.commit(changes).await?;
+                            self.save_catalog(&info.options).await;
                             let baseline = if info.resumed {
                                 self.store.session_cost(self.thread).await.ok().flatten()
                             } else {
@@ -229,7 +230,7 @@ impl Pump {
                         }
                         Event::Started(run) if current(run) => meter.started = true,
                         Event::ChangeFailed(..) => {}
-                        Event::Options(options) => {
+                        Event::Options(options) | Event::Offered(options) => {
                             let current = options.current();
                             let changes: Vec<Change> = self
                                 .remember(&current)
@@ -245,6 +246,7 @@ impl Pump {
                             if !changes.is_empty() {
                                 self.commit(changes).await?;
                             }
+                            self.save_catalog(options).await;
                         }
                         Event::Changed(setting, value) => {
                             if known.get(*setting) != Some(value.as_str()) {
@@ -371,6 +373,25 @@ impl Pump {
                 })
             })
             .collect()
+    }
+
+    async fn save_catalog(&self, options: &SessionOptions) {
+        let Some(list) = options
+            .model
+            .as_ref()
+            .filter(|list| !list.choices.is_empty())
+        else {
+            return;
+        };
+        // The catalog is a cache. Keep writes in event order without closing
+        // a working session if a catalog write fails.
+        let _ = self
+            .store
+            .commit(vec![Change::ModelCatalog(ModelCatalog {
+                profile: self.profile.to_owned(),
+                models: list.choices.clone(),
+            })])
+            .await;
     }
 
     async fn forward(&self, prompt: Prompt) -> Result<(), String> {

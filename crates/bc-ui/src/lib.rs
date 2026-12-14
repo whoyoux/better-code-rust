@@ -18,9 +18,9 @@ mod visual;
 use activity::{Block, Used};
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelCatalog, ModelPreference,
-    PermissionOption, PermissionRequest, Picks, Place, Profile, Session, SessionOptions,
-    SessionPlan, Setting, StoredRun, ThreadInfo, ToolCall, Workdir,
+    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
+    PermissionRequest, Picks, Place, Profile, Session, SessionOptions, SessionPlan, Setting,
+    StoredRun, ThreadInfo, ToolCall, Workdir,
 };
 use gpui_kit::component::{
     TitleBar,
@@ -606,6 +606,11 @@ impl Chat {
                 self.setting_error = None;
                 return;
             }
+            Event::Offered(options) => {
+                // The agent's own update: the user's change stays as it was.
+                take_options(&mut self.picks, &mut self.options, options.clone());
+                return;
+            }
             Event::Ready(info) => {
                 // Chosen after the session had started to open.
                 let queued = self.queued_model.take().filter(|m| {
@@ -692,6 +697,7 @@ impl Chat {
             }
             Event::Started(_)
             | Event::Options(_)
+            | Event::Offered(_)
             | Event::Changed(..)
             | Event::ChangeFailed(..) => {}
         }
@@ -1274,19 +1280,23 @@ impl Workspace {
         if touched {
             self.refresh_files(key, cx);
         }
+        let refresh = matches!(
+            event,
+            Event::Ready(_) | Event::Options(_) | Event::Offered(_) | Event::Changed(..)
+        );
         if let Some(chat) = self.preview.as_mut().filter(|chat| chat.key == key) {
             chat.receive(event, cx);
-            let (profile, options) = (chat.profile, chat.options.clone());
-            self.remember_offered(profile, &options, cx);
+            if refresh {
+                let (profile, options) = (chat.profile, chat.options.clone());
+                self.remember_offered(profile, &options, cx);
+            }
             return;
         }
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
             return;
         };
-        let changed = matches!(event, Event::Options(_) | Event::Changed(..));
         let confirmed = matches!(event, Event::Options(_))
             && chat.session.as_ref().is_some_and(Session::switching);
-        let refresh = changed || matches!(event, Event::Ready(_));
         if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
             chat.pending_model = None;
         }
@@ -1370,8 +1380,7 @@ impl Workspace {
         });
     }
 
-    /// Keeps the model list and the names of the values in effect, for the
-    /// next connection and the next start.
+    /// Updates the menu cache and remembers the names of the values in effect.
     fn remember_offered(
         &mut self,
         profile: Profile,
@@ -1386,15 +1395,6 @@ impl Workspace {
         {
             self.catalogs
                 .insert(profile.name.to_owned(), saved_list(list.choices.clone()));
-            let save = self.engine.remember_models(ModelCatalog {
-                profile: profile.name.to_owned(),
-                models: list.choices.clone(),
-            });
-            // A lost list only costs a wait: the next session brings it again.
-            cx.background_spawn(async move {
-                let _ = save.await;
-            })
-            .detach();
         }
         let mut changed = Vec::new();
         for setting in Setting::ALL {
