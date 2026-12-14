@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use bc_engine::{DisabledReason, MemoryStore, StateStore, UpdateError, Updates};
+use bc_platform::updates::{StartupAction, begin_startup};
 use bc_store::SqliteStore;
 use std::sync::Arc;
 
@@ -13,20 +14,43 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     // Keep a concrete owner for the shutdown barrier. A fallback window
     // must never update an installation another instance may still be using.
-    let (store, sqlite, mut warning): (Arc<dyn StateStore>, _, _) =
-        match bc_platform::data_dir().and_then(|dir| SqliteStore::open(&dir)) {
-            Ok(store) => {
-                let store = Arc::new(store);
-                (store.clone(), Some(store), None)
+    let version = env!("CARGO_PKG_VERSION");
+    let mut confirmation = None;
+    let mut warning = None;
+    let locked = bc_platform::data_dir().and_then(|dir| {
+        let lock = SqliteStore::lock(&dir)?;
+        Ok((dir, lock))
+    });
+    let opened = match locked {
+        Ok((dir, lock)) => match begin_startup(&dir, version) {
+            Err(error) => {
+                Err(error.context("Aktualizacja wymaga naprawy. Dane pozostają na dysku."))
             }
-            Err(error) => (
-                Arc::new(MemoryStore::default()),
-                None,
-                Some(format!(
-                    "Rozmowy z tego okna nie zostaną zapisane. {error:#}"
-                )),
-            ),
-        };
+            Ok(StartupAction::Restarting) => return Ok(()),
+            Ok(StartupAction::Continue {
+                confirmation: pending,
+                warning: message,
+            }) => {
+                confirmation = pending;
+                warning = message;
+                SqliteStore::open_locked(lock, confirmation.is_some())
+            }
+        },
+        Err(error) => Err(error),
+    };
+    let (store, sqlite): (Arc<dyn StateStore>, _) = match opened {
+        Ok(store) => {
+            let store = Arc::new(store);
+            (store.clone(), Some(store))
+        }
+        Err(error) if confirmation.is_some() => return Err(error),
+        Err(error) => {
+            warning = Some(format!(
+                "Rozmowy z tego okna nie zostaną zapisane. {error:#}"
+            ));
+            (Arc::new(MemoryStore::default()), None)
+        }
+    };
     let failed = bc_platform::data_dir()
         .ok()
         .map(|dir| dir.join("update-failed"));
@@ -37,29 +61,46 @@ fn main() -> anyhow::Result<()> {
     {
         warning = Some("Nie udało się zainstalować aktualizacji przy ostatnim wyjściu. Sprawdź aktualizacje ponownie w ustawieniach.".into());
     }
-    let threads = runtime.block_on(store.threads()).unwrap_or_else(|error| {
-        warning.get_or_insert(format!("Nie udało się wczytać rozmów: {error:#}"));
-        Vec::new()
+    // A trial must not acknowledge a version that cannot read the user's data.
+    let trial = confirmation.is_some();
+    let threads = startup_read(
+        runtime.block_on(store.threads()),
+        trial,
+        &mut warning,
+        "rozmów",
+    )?;
+    let default_model = startup_read(
+        runtime.block_on(store.default_model()),
+        trial,
+        &mut warning,
+        "ostatniego modelu",
+    )?;
+    let disabled_providers = startup_read(
+        runtime.block_on(store.disabled_providers()),
+        trial,
+        &mut warning,
+        "ustawień dostawców",
+    )?;
+    let choice_names = startup_read(
+        runtime.block_on(store.choice_names()),
+        trial,
+        &mut warning,
+        "nazw ustawień",
+    )?;
+    let color_mode = startup_read(
+        runtime.block_on(store.color_mode()),
+        trial,
+        &mut warning,
+        "trybu kolorów",
+    )?;
+    let confirm_startup = confirmation.map(|pending| {
+        let sqlite = sqlite.clone().expect("trial database");
+        Box::new(move || {
+            pending
+                .confirm(|| sqlite.confirm_update())
+                .map_err(|error| format!("{error:#}"))
+        }) as Box<dyn FnOnce() -> Result<(), String>>
     });
-    let default_model = runtime
-        .block_on(store.default_model())
-        .unwrap_or_else(|error| {
-            warning.get_or_insert(format!(
-                "Nie udało się odczytać ostatniego modelu: {error:#}"
-            ));
-            None
-        });
-    let disabled_providers = runtime
-        .block_on(store.disabled_providers())
-        .unwrap_or_else(|error| {
-            warning.get_or_insert(format!(
-                "Nie udało się odczytać ustawień dostawców: {error:#}"
-            ));
-            Vec::new()
-        });
-    // Only labels: without them the UI shows the agents' own ids.
-    let choice_names = runtime.block_on(store.choice_names()).unwrap_or_default();
-    let color_mode = runtime.block_on(store.color_mode()).unwrap_or_default();
     let themes = bc_platform::config_dir()
         .and_then(|dir| themes::load(&dir))
         .unwrap_or_else(|error| {
@@ -79,7 +120,6 @@ fn main() -> anyhow::Result<()> {
             None
         })
         .unwrap_or_default();
-    let version = env!("CARGO_PKG_VERSION");
     let coordinator = if sqlite.is_some() {
         bc_platform::updates::start(version, mode, runtime.handle())
     } else {
@@ -107,6 +147,7 @@ fn main() -> anyhow::Result<()> {
             choice_names,
             color_mode,
             updates,
+            confirm_startup,
         },
     );
     // GPUI has released the sessions. Join the runtime (including ACP
@@ -127,4 +168,20 @@ fn main() -> anyhow::Result<()> {
             })?;
     }
     Ok(())
+}
+
+fn startup_read<T: Default>(
+    result: anyhow::Result<T>,
+    trial: bool,
+    warning: &mut Option<String>,
+    label: &str,
+) -> anyhow::Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) if trial => Err(error),
+        Err(error) => {
+            warning.get_or_insert_with(|| format!("Nie udało się odczytać {label}: {error:#}"));
+            Ok(T::default())
+        }
+    }
 }

@@ -165,7 +165,14 @@ CREATE TABLE quota_windows (
 // Report failures even if shutdown dropped the future waiting for the reply.
 type Job = Box<dyn FnOnce(&mut Connection) -> bool + Send>;
 
+/// Exclusive instance guard held across recovery and opening SQLite.
+pub struct StoreLock {
+    dir: PathBuf,
+    file: File,
+}
+
 pub struct SqliteStore {
+    trial_dir: Option<PathBuf>,
     jobs: mpsc::Sender<Job>,
     worker: std::thread::JoinHandle<Result<Connection>>,
     /// Held for the life of the store: a second instance would mark our
@@ -212,6 +219,10 @@ impl SqliteStore {
     /// when the previous instance stopped become `interrupted`: they are shown
     /// as such and never sent again.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_locked(Self::lock(dir)?, false)
+    }
+
+    pub fn lock(dir: &Path) -> Result<StoreLock> {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("Nie można utworzyć katalogu {}.", dir.display()))?;
         let lock = File::create(dir.join("state.lock"))?;
@@ -222,8 +233,35 @@ impl SqliteStore {
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        let mut connection = Connection::open(dir.join("state.db"))?;
-        prepare(&mut connection, dir)?;
+        Ok(StoreLock {
+            dir: dir.to_owned(),
+            file: lock,
+        })
+    }
+
+    /// During an update all migrations run on a disposable copy. The original
+    /// stays closed until the first frame; even a crash halfway through a
+    /// migration leaves the previous program a compatible database.
+    pub fn open_locked(lock: StoreLock, trial: bool) -> Result<Self> {
+        let StoreLock { dir, file: lock } = lock;
+        let db = dir.join("state.db");
+        let mut connection = if trial {
+            let copy = dir.join("update-trial.db");
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let path = dir.join(format!("update-trial.db{suffix}"));
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
+            }
+            std::fs::copy(&db, &copy)?;
+            Connection::open(copy)?
+        } else {
+            Connection::open(db)?
+        };
+        prepare(&mut connection, &dir)?;
+        if trial {
+            connection.pragma_update(None, "query_only", true)?;
+        }
         let (jobs, queue) = mpsc::channel::<Job>();
         let worker = std::thread::Builder::new()
             .name("bc-store".into())
@@ -238,14 +276,44 @@ impl SqliteStore {
                 );
                 Ok(connection)
             })?;
-        Ok(Self { jobs, worker, lock })
+        Ok(Self {
+            jobs,
+            worker,
+            lock,
+            trial_dir: trial.then_some(dir),
+        })
+    }
+
+    /// Run once from the first-frame callback, before enabling user input.
+    pub fn confirm_update(&self) -> Result<()> {
+        let dir = self.trial_dir.clone().context("Brak próbnej bazy.")?;
+        futures::executor::block_on(self.call(move |connection| {
+            let db = dir.join("state.db");
+            let trial = dir.join("update-trial.db");
+            ensure!(
+                connection.query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))?,
+                "Próba już zakończona."
+            );
+            connection.pragma_update(None, "query_only", false)?;
+            let busy: i32 =
+                connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            ensure!(busy == 0, "Nie udało się opróżnić dziennika WAL.");
+            let previous = std::mem::replace(connection, Connection::open_in_memory()?);
+            previous.close().map_err(|(_, e)| e)?;
+            File::options().write(true).open(&trial)?.sync_all()?;
+            std::fs::rename(trial, &db)?;
+            *connection = Connection::open(db)?;
+            configure(connection)?;
+            Ok(())
+        }))
     }
 
     /// Require exclusive ownership after session shutdown. Drain the queue,
     /// checkpoint and close SQLite, retaining the instance lock for the caller.
     pub fn close_for_update(self: Arc<Self>) -> Result<File> {
-        let Self { jobs, worker, lock } =
-            Arc::try_unwrap(self).map_err(|_| anyhow!("Baza jest nadal używana."))?;
+        let Self {
+            jobs, worker, lock, ..
+        } = Arc::try_unwrap(self).map_err(|_| anyhow!("Baza jest nadal używana."))?;
         drop(jobs);
         let connection = worker
             .join()
@@ -277,7 +345,7 @@ impl SqliteStore {
     }
 }
 
-fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
+fn configure(connection: &Connection) -> Result<()> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     ensure!(
@@ -285,6 +353,11 @@ fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
         "SQLite odmówił trybu WAL ({mode})."
     );
     connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+    Ok(())
+}
+
+fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
+    configure(connection)?;
     let version: i32 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA {
         bail!(

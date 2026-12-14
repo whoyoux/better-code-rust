@@ -62,14 +62,20 @@ Na macOS test z atrapą instalatora sprawdza brak WAL i SHM, zachowanie blokady 
 
 Dla DSK-03f spójną kopię bazy i pakiet N trzeba zachować pod blokadą instancji po zamknięciu SQLite, przed `download_updates`. Katalog kopii i znacznik próby powinny leżeć poza `data/updates/` albo trzeba wyłączyć je ze sprzątania w `download::prepare`, które usuwa wpisy inne niż aktualny tag.
 
-## Powrót po nieudanym starcie: projekt (niezaimplementowany)
+## DSK-03f · powrót po nieudanym starcie
 
-Velopack tego nie zapewnia, więc zgodnie z poleceniem opisuję projekt:
+[Obsługa próby i powrotu](../../crates/bc-platform/src/updates/recovery.rs) działa w wydaniu Windows zainstalowanym przez Velopack. Katalog `data/recovery` leży poza katalogami sprzątanymi przez Velopack i pobieranie aktualizacji.
 
-1. Przed przekazaniem stara wersja zapisuje w `data/updates/attempt.json` wersje `z` i `do`, identyfikator próby i licznik startów = 0. Zachowuje też kopię nupkg N w `data/updates/rollback/` (Velopack swoją usuwa) i spójną kopię SQLite (`VACUUM INTO` albo backup API) po zatrzymaniu zapisów.
-2. Nowa wersja zwiększa licznik na samym początku `main` (po `VelopackApp::run`). Potwierdza start dopiero po migracjach, otwarciu okna i pierwszym narysowaniu klatki, a wtedy usuwa `attempt.json`.
-3. Jeśli przy starcie licznik ≥ 2 i wersja bieżąca = `do`, aplikacja nie otwiera okna. Odtwarza kopię SQLite, jeśli migracje zmieniły schemat, i instaluje zachowany pakiet N przez `UpdateManager` z `FileSource(rollback/)` i `AllowVersionDowngrade: true`, z tym samym sprawdzeniem podpisanego manifestu co przy aktualizacji. Wadliwą wersję wpisuje na listę `blocked`, którą koordynator pomija przy kolejnych sprawdzeniach.
-4. Awaria przed punktem 2 (np. brak DLL) nie uruchamia kodu nowej wersji. Pomoże tu tylko zewnętrzny strażnik, czyli stub lub Update.exe. To trzeba zgłosić do Velopacka albo rozwiązać własnym, małym programem startowym.
+1. Przed pobraniem N+1 klient pobiera z wydania o tagu N jego podpisany manifest, indeks i pełny pakiet. Weryfikuje je tymi samymi kluczami i dla tej samej platformy co N+1. Wymaga dokładnie zainstalowanej wersji N. Brak podpisanej kopii N blokuje automatyczną instalację. Dotyczy to również wersji testowych bez manifestu.
+2. Po zamknięciu SQLite, pod blokadą instancji, instalator sprawdza ponownie pakiet N, tworzy `snapshot.db`, porównuje SHA-256 kopii i oryginału, zapisuje atomowo `attempt.json` z identyfikatorem, wersjami, licznikiem i sumą bazy. Dopiero wtedy Velopack dostaje N+1.
+3. Po uruchomieniu N+1 aplikacja przejmuje blokadę przed otwarciem bazy i zwiększa licznik. [SQLite](../../crates/bc-store/src/lib.rs) wykonuje migracje na osobnym pliku `update-trial.db`. Do potwierdzenia okna baza próbna pracuje w trybie `query_only`. Oryginał pozostaje zamknięty. Po pierwszej klatce program ponownie sprawdza sumę oryginału i brak dzienników, zaznacza podmianę, opróżnia WAL kopii, zamyka ją, atomowo przenosi na miejsce oryginału i wznawia zapis. Usuwa znacznik i kopię zapasową. Jeśli proces urwał się po podmianie, brak pliku próbnego przy ustawionym znaczniku podmiany pozwala dokończyć operację bez cofania danych.
+4. Po dwóch niepotwierdzonych startach przy trzecim uruchomieniu N+1 sprawdza oryginał, kopię bazy, podpis i pliki N. Zapisuje blokadę wadliwej wersji i zleca Velopackowi powrót do N z lokalnego źródła z opcją `AllowVersionDowngrade`. Oryginalna baza jest nadal zgodna z N. N wyświetla ostrzeżenie o powrocie i pomija wadliwe wydanie. Jeśli oryginał się zmienił, program zachowuje oba stany do naprawy.
+
+**Na MacBooku** testy z lokalnym serwerem HTTP, kluczem testowym i atrapą przekazania pakietu objęły dwa nieudane starty, wybór zweryfikowanego N bez sieci, blokadę N+1, podmianę pakietu, nowsze dane i przerwanie po zmianie nazwy bazy. Test SQLite objął blokadę drugiej instancji i zapis dopiero po potwierdzeniu.
+
+W dodatkowej próbie GPUI na macOS 14 grudnia 2026 r. tymczasowy build kierował sztuczny znacznik do obsługi startu z pominięciem rozpoznania instalacji Windows. Obecność dzienników SQLite zatrzymała podmianę. Na zamkniętej bazie po otwarciu okna zniknął znacznik próby, wpis kontrolny pozostał, a `PRAGMA integrity_check` zwróciło `ok`. W wersji docelowej błąd sprawdzenia kopii otwiera okno z ostrzeżeniem i pamięcią tymczasową.
+
+**Do sprawdzenia na Windows** pozostaje rzeczywista podmiana przez Update.exe na zwykłym koncie, oba sposoby wyjścia, przerwanie migracji oraz dwie awarie przed pierwszą klatką. Po trzecim starcie sprawdzić wersję N, zachowanie ostatniej tury i brak ponownej propozycji N+1. Awaria przed wejściem do programu (np. brak wymaganej DLL) wymaga osobnego programu startowego. Obecny licznik nie wykrywa takiej awarii.
 
 ## macOS i Linux
 

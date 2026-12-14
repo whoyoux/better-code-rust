@@ -31,6 +31,9 @@ mod download;
 // compiled and tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod installer;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod recovery;
+pub use recovery::{Confirmation, StartupAction, begin_startup};
 #[cfg(test)]
 mod tests;
 
@@ -312,6 +315,11 @@ impl GitHubSource {
         if !version.pre.is_empty() || !version.cmp_precedence(&self.config.installed).is_gt() {
             return Ok(None);
         }
+        if recovery::blocked(&self.config.directory, &version)
+            .map_err(|error| UpdateError::Storage(error.kind().to_string()))?
+        {
+            return Ok(None);
+        }
         let signature_name = format!("{MANIFEST_NAME}{SIGNATURE_SUFFIX}");
         let (Some(manifest_url), Some(signature_url)) =
             (release.asset(MANIFEST_NAME), release.asset(&signature_name))
@@ -437,6 +445,12 @@ impl UpdateSource for GitHubSource {
         events: &'a (dyn Fn(DownloadEvent) + Send + Sync),
     ) -> BoxFuture<'a, Result<PathBuf, UpdateError>> {
         Box::pin(async move {
+            #[cfg(windows)]
+            if self.config.target.installation == VELOPACK_INSTALLATION
+                && !self.config.allow_loopback_http
+            {
+                recovery::cache_previous(&self.config).await?;
+            }
             let http = self.http()?;
             download::package(http, &self.config.directory, offer, events).await
         })

@@ -47,7 +47,7 @@ fn rejected(detail: &str) -> UpdateError {
 }
 
 /// A regular file (not a link) read with a size limit.
-fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UpdateError> {
+pub(super) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UpdateError> {
     let missing = || rejected("brak pliku aktualizacji");
     let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
     if !meta.is_file() {
@@ -215,11 +215,16 @@ mod velopack_installer {
     }
 
     impl VelopackInstaller {
-        fn hand_over(&self, checked: &Checked, restart: bool) -> Result<(), UpdateError> {
+        pub(in crate::updates) fn hand_over(
+            &self,
+            checked: &Checked,
+            restart: bool,
+            rollback: bool,
+        ) -> Result<(), UpdateError> {
             let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)
                 .map_err(installer_error)?;
             let options = UpdateOptions {
-                AllowVersionDowngrade: false,
+                AllowVersionDowngrade: rollback,
                 ExplicitChannel: Some(checked.channel.clone()),
                 MaximumDeltasBeforeFallback: -1,
             };
@@ -236,7 +241,7 @@ mod velopack_installer {
             if target.FileName != package.name()
                 || target.Version != checked.verified.version().to_string()
                 || !info.DeltasToTarget.is_empty()
-                || info.IsDowngrade
+                || info.IsDowngrade != rollback
             {
                 return Err(rejected("instalator wybrał inną paczkę"));
             }
@@ -279,7 +284,9 @@ mod velopack_installer {
         fn apply(&self, ready: &ReadyUpdate, restart: bool) -> Result<(), UpdateError> {
             let checked = check(ready, &self.expected)?;
             debug_assert_eq!(checked.package, ready.package);
-            self.hand_over(&checked, restart)
+            super::super::recovery::stage(&self.expected, checked.verified.version())
+                .map_err(|e| UpdateError::Storage(e.to_string()))?;
+            self.hand_over(&checked, restart, false)
         }
     }
 }

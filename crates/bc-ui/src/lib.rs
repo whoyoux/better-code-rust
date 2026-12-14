@@ -60,9 +60,11 @@ pub struct Startup {
     pub color_mode: ColorMode,
     /// The update coordinator and the mode setting (DSK-03).
     pub updates: AppUpdates,
+    /// Commit a trial migration after GPUI draws the first frame.
+    pub confirm_startup: Option<Box<dyn FnOnce() -> Result<(), String>>>,
 }
 
-pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup) {
+pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Startup) {
     #[cfg(feature = "visual-test")]
     visual::start_watchdog();
     gpui_kit::application()
@@ -108,6 +110,17 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], startup: Startup)
             };
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Better Code");
+                // GPUI draws the initial frame synchronously inside open_window.
+                // Its deferred effects run before the next input event.
+                if let Some(confirm) = startup.confirm_startup.take() {
+                    window.defer(cx, move |_, _| {
+                        if let Err(error) = confirm() {
+                            eprintln!("Nie udało się potwierdzić aktualizacji: {error}");
+                            // Never admit writes to an unconfirmed database.
+                            std::process::exit(1);
+                        }
+                    });
+                }
                 let view = cx.new(|cx| Workspace::new(engine, profiles, startup, window, cx));
                 #[cfg(feature = "visual-test")]
                 visual::capture(&view, window, cx);

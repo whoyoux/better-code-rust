@@ -767,3 +767,33 @@ fn a_reader_pinning_the_wal_prevents_handover() {
     let reopened = SqliteStore::open(dir.path()).unwrap();
     assert_eq!(block(reopened.threads()).unwrap().len(), 1);
 }
+
+#[test]
+fn trial_migrations_are_isolated_until_first_frame() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("state.db");
+    let store = Arc::new(SqliteStore::open(dir.path())?);
+    block(store.commit(vec![start(1, 10, "Last turn", 100)]))?;
+    drop(store.close_for_update()?);
+    let original = std::fs::read(&db)?;
+    let trial = Arc::new(SqliteStore::open_locked(
+        SqliteStore::lock(dir.path())?,
+        true,
+    )?);
+    assert_eq!(block(trial.threads())?.len(), 1);
+    assert!(block(trial.commit(vec![start(2, 20, "Premature", 200)])).is_err());
+    assert_eq!(std::fs::read(&db)?, original);
+    assert!(SqliteStore::lock(dir.path()).is_err());
+    assert!(trial.close_for_update().is_err());
+    let trial = Arc::new(SqliteStore::open_locked(
+        SqliteStore::lock(dir.path())?,
+        true,
+    )?);
+    trial.confirm_update()?;
+    assert!(!dir.path().join("update-trial.db").exists());
+    block(trial.commit(vec![start(2, 20, "New turn", 200)]))?;
+    drop(trial.close_for_update()?);
+    let reopened = SqliteStore::open(dir.path())?;
+    assert_eq!(block(reopened.threads())?.len(), 2);
+    Ok(())
+}

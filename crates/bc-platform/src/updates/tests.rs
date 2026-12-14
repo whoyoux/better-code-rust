@@ -867,3 +867,123 @@ fn the_install_folder_never_contains_the_data_folder() {
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
     assert!(!lower(&data).starts_with(&lower(&install)));
 }
+
+/// Stage N from a signed release by tag, then simulate an offline N+1.
+async fn staged_recovery(fixture: &Fixture) -> installer::Expected {
+    let mut config = fixture.config(VELOPACK_INSTALLATION);
+    config.installed = Version::new(0, 3, 0);
+    Published::velopack().publish(&fixture.server);
+    {
+        let mut routes = fixture.server.routes.lock().unwrap();
+        let release = routes.remove("/releases/latest").unwrap();
+        routes.insert("/releases/tags/v0.3.0".into(), release);
+    }
+    recovery::cache_previous(&config).await.unwrap();
+    let data = fixture.dir.path().join("data");
+    fs::write(data.join("state.db"), b"last completed turn").unwrap();
+    let next = Version::new(0, 4, 0);
+    recovery::stage(&config.expected(), &next).unwrap();
+    fixture.server.routes.lock().unwrap().clear();
+    config.installed = next;
+    config.expected()
+}
+
+fn trial(data: &Path, expected: &installer::Expected) -> Confirmation {
+    let StartupAction::Continue {
+        confirmation: Some(token),
+        ..
+    } = recovery::begin(data, expected, |_| panic!("unexpected downgrade")).unwrap()
+    else {
+        panic!("expected trial start")
+    };
+    token
+}
+
+#[tokio::test]
+async fn two_failed_starts_restore_the_signed_package_offline_and_block_it_from_repeating() {
+    let fixture = Fixture::new().await;
+    let mut expected = staged_recovery(&fixture).await;
+    let data = fixture.dir.path().join("data");
+    drop(trial(&data, &expected));
+    fs::write(data.join("update-trial.db"), b"incompatible migration").unwrap();
+    drop(trial(&data, &expected));
+    let mut launched = false;
+    let action = recovery::begin(&data, &expected, |checked| {
+        assert_eq!(checked.verified.version(), &Version::new(0, 3, 0));
+        assert_eq!(fs::read(&checked.package)?, package_bytes());
+        assert_eq!(fs::read(data.join("state.db"))?, b"last completed turn");
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched && matches!(action, StartupAction::Restarting));
+    assert!(recovery::blocked(&expected.directory, &expected.installed).unwrap());
+    expected.installed = Version::new(0, 3, 0);
+    assert!(matches!(
+        recovery::begin(&data, &expected, |_| panic!()).unwrap(),
+        StartupAction::Continue {
+            confirmation: None,
+            warning: Some(_)
+        }
+    ));
+    assert!(!data.join("recovery/attempt.json").exists());
+    Published {
+        tag: "v0.4.0".into(),
+        ..Published::velopack()
+    }
+    .publish(&fixture.server);
+    let source = fixture.velopack_source();
+    assert!(source.check().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn rollback_refuses_changed_user_data_or_replaced_package() {
+    let fixture = Fixture::new().await;
+    let expected = staged_recovery(&fixture).await;
+    let data = fixture.dir.path().join("data");
+    drop(trial(&data, &expected));
+    drop(trial(&data, &expected));
+    let db = data.join("state.db");
+    fs::write(&db, b"new data").unwrap();
+    assert!(recovery::begin(&data, &expected, |_| panic!()).is_err());
+    assert_eq!(fs::read(&db).unwrap(), b"new data");
+    assert_eq!(
+        fs::read(data.join("recovery/snapshot.db")).unwrap(),
+        b"last completed turn"
+    );
+    fs::write(&db, b"last completed turn").unwrap();
+    fs::write(
+        data.join("recovery/packages/v0.3.0").join(NUPKG),
+        b"changed",
+    )
+    .unwrap();
+    assert!(recovery::begin(&data, &expected, |_| panic!()).is_err());
+    assert!(data.join("recovery/attempt.json").is_file());
+}
+
+#[tokio::test]
+async fn a_crash_after_atomic_promotion_never_rolls_back_migrated_data() {
+    let fixture = Fixture::new().await;
+    let expected = staged_recovery(&fixture).await;
+    let data = fixture.dir.path().join("data");
+    let token = trial(&data, &expected);
+    let copy = data.join("update-trial.db");
+    fs::write(&copy, b"migrated").unwrap();
+    assert!(
+        token
+            .confirm(|| {
+                fs::rename(copy, data.join("state.db"))?;
+                anyhow::bail!("interrupted after rename")
+            })
+            .is_err()
+    );
+    assert!(matches!(
+        recovery::begin(&data, &expected, |_| panic!()).unwrap(),
+        StartupAction::Continue {
+            confirmation: None,
+            warning: None
+        }
+    ));
+    assert_eq!(fs::read(data.join("state.db")).unwrap(), b"migrated");
+    assert!(!data.join("recovery/attempt.json").exists());
+}
