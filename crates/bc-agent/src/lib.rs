@@ -313,10 +313,16 @@ impl AgentDriver for AcpDriver {
                         };
                         let id = permissions.next.fetch_add(1, Ordering::Relaxed);
                         let options = permission_options(&req);
-                        let (title, content, row) = asked.lock().unwrap().asked(req.tool_call);
+                        let mut tool_call = req.tool_call;
+                        let input = tool_call.fields.raw_input.take();
+                        let (title, content, row) = asked.lock().unwrap().asked(tool_call);
                         let title = title.unwrap_or_else(|| "Użycie narzędzia".to_owned());
                         let (request, answer) = PermissionRequest::new(id, title, options);
-                        let request = request.with_content(content);
+                        // Without a diff or text, the input is all there is to judge.
+                        let arguments = input
+                            .filter(|_| content.is_empty())
+                            .and_then(|input| transcript::arguments(&input));
+                        let request = request.with_content(content).with_arguments(arguments);
                         if let Some(row) = row {
                             let _ = permissions.events.send(Event::Tool(run, row)).await;
                         }

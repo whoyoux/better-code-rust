@@ -216,6 +216,12 @@ impl Asked {
     fn waiting(&self) -> bool {
         self.live.is_some() && !self.done && self.choice.is_none()
     }
+
+    /// The agent has its answer; the tool's arguments go with the request.
+    fn close(&mut self) {
+        self.live = None;
+        self.done = true;
+    }
 }
 
 fn outcome_notice(status: RunStatus, empty: bool) -> Option<String> {
@@ -356,7 +362,7 @@ impl Turn {
 
     fn close_permissions(&mut self) {
         for asked in &mut self.permissions {
-            asked.done = true;
+            asked.close();
         }
     }
 }
@@ -686,7 +692,7 @@ impl Chat {
             Event::PermissionRequested(_, request) => turn.ask(request),
             Event::PermissionResolved(_, id, _) => {
                 if let Some(asked) = turn.permissions.iter_mut().find(|a| a.id == id) {
-                    asked.done = true;
+                    asked.close();
                 }
             }
             Event::Disconnected(reason) => {

@@ -4,6 +4,8 @@
 //! `BC_UI_HISTORY=1 BC_UI_USAGE=1` checks the stored answer and composer
 //! measurements after an offline `acp_probe --usage` run. Optional `BC_UI_LIGHT=1`.
 //!
+//! `BC_UI_CHAT=1 BC_UI_ARGS=1` shows the card of a tool that has only arguments.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -120,7 +122,18 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 let proposed = bc_engine::ToolContent::Diff { path: "tests/add.rs".into(), old: None, new: new_test.into() };
                 turn.use_tool(tool("3", bc_engine::ToolKind::Edit, bc_engine::ToolStatus::Pending, "Write tests/add.rs", vec![proposed.clone()]));
                 let (request, _) = PermissionRequest::new(2, "Write tests/add.rs".into(), options());
-                turn.ask(request.with_content(vec![proposed]));
+                let request = request.with_content(vec![proposed]);
+                if std::env::var_os("BC_UI_ARGS").is_some() {
+                    // As the adapter formats the input of an MCP tool.
+                    let arguments = format!(
+                        "{{\n  \"body\": \"{}… (skrócono)\n  \"labels\": [\n    \"bug\"\n  ],\n  \"repository\": \"example/project\",\n  \"title\": \"Dodawanie zwraca różnicę\"\n}}",
+                        "Po wywołaniu add(2, 3) wynik to -1. ".repeat(8)
+                    );
+                    let (request, _) = PermissionRequest::new(2, "mcp__tracker__create_issue".into(), options());
+                    turn.ask(request.with_arguments(Some(arguments)));
+                } else {
+                    turn.ask(request);
+                }
                 chat.turns.push(turn);
                 chat.picks = bc_engine::Picks {
                     mode: Some("default".into()),

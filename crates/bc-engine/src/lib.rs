@@ -255,6 +255,9 @@ pub struct PermissionRequest {
     pub options: Vec<PermissionOption>,
     /// The change or details the user is asked to approve.
     pub content: Vec<ToolContent>,
+    /// The tool's input, bounded and ready to show, for a call that has no
+    /// content. Only the open card holds it; it is never stored.
+    pub arguments: Option<String>,
     reply: Arc<Mutex<Option<oneshot::Sender<String>>>>,
 }
 
@@ -270,6 +273,7 @@ impl PermissionRequest {
             title,
             options,
             content: Vec::new(),
+            arguments: None,
             reply: Arc::new(Mutex::new(Some(reply))),
         };
         (request, answer)
@@ -277,6 +281,11 @@ impl PermissionRequest {
 
     pub fn with_content(mut self, content: Vec<ToolContent>) -> Self {
         self.content = content;
+        self
+    }
+
+    pub fn with_arguments(mut self, arguments: Option<String>) -> Self {
+        self.arguments = arguments;
         self
     }
 

@@ -1084,6 +1084,7 @@ async fn tool_calls_split_the_answer_and_keep_their_place() {
     let request = requested(&mut chat).await;
     assert_eq!(request.title, "Write todo.js");
     assert_eq!(request.content, vec![proposed.clone()]);
+    assert_eq!(request.arguments, None);
     assert!(request.answer("allow"));
     assert_eq!(chat.read().await["id"], 7);
     assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
@@ -1115,6 +1116,37 @@ async fn tool_calls_split_the_answer_and_keep_their_place() {
     assert_eq!(run.tools[0].call, done);
     assert_eq!(run.tools[0].place, Place { at, order: 0 });
     assert_eq!(run.permissions[0].place, Place { at, order: 1 });
+}
+
+#[tokio::test]
+async fn a_tool_without_content_asks_with_its_arguments_and_does_not_store_them() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.send(
+        json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{
+            "sessionId":"chat",
+            "toolCall":{"toolCallId":"m","title":"mcp__tracker__create_issue",
+                "rawInput":{"body":"x".repeat(100_000),"title":"only-in-memory"}},
+            "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]
+        }}),
+    )
+    .await;
+    let request = requested(&mut chat).await;
+    assert_eq!(request.content, vec![]);
+    let arguments = request.arguments.clone().expect("arguments");
+    assert!(
+        arguments.contains(r#""title": "only-in-memory""#),
+        "{arguments}"
+    );
+    assert!(arguments.contains("(skrócono)") && arguments.len() < 4 * 1024 + 100);
+    assert!(request.answer("allow"));
+    assert_eq!(chat.read().await["id"], 7);
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let run = chat.stored().await.remove(0);
+    assert_eq!(run.permissions.len(), 1);
+    assert!(!format!("{run:?}").contains("only-in-memory"));
 }
 
 /// Codex streams command output in `_meta`, not in the content.

@@ -10,12 +10,16 @@ use agent_client_protocol::v1::schema::{
     ToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
 };
 use bc_engine::{ToolCall, ToolContent, ToolKind, ToolStatus};
+use serde_json::Value;
 
 const TITLE: usize = 2_000;
 const TEXT: usize = 16 * 1024;
 const DIFF: usize = 64 * 1024;
 const BLOCKS: usize = 20;
 const CALLS: usize = 500;
+const ARGUMENTS: usize = 4 * 1024;
+const ARGUMENT_LINES: usize = 60;
+const ARGUMENT_LINE: usize = 1_000;
 const CUT: &str = "… (skrócono)";
 
 #[derive(Default)]
@@ -222,6 +226,75 @@ impl Transcript {
     }
 }
 
+/// The input of a tool as indented JSON for the permission card. `None` when
+/// there is nothing in it. Long lines are cut one by one, so a huge value does
+/// not push the other arguments out of view.
+pub(crate) fn arguments(input: &Value) -> Option<String> {
+    let empty = match input {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    };
+    if empty {
+        return None;
+    }
+    let json = serde_json::to_string_pretty(input).ok()?;
+    let mut shown = String::new();
+    for (index, line) in json.lines().enumerate() {
+        let newline = if index == 0 { "" } else { "\n" };
+        if index == ARGUMENT_LINES {
+            shown.push_str(newline);
+            shown.push_str(CUT);
+            break;
+        }
+        let mut visible = String::new();
+        let mut long = false;
+        for c in line.chars() {
+            if visible.len() >= ARGUMENT_LINE {
+                long = true;
+                break;
+            }
+            // JSON leaves these as they are; they could hide or reorder text.
+            if unseen(c) {
+                visible.extend(c.escape_unicode());
+            } else {
+                visible.push(c);
+            }
+        }
+        shown.push_str(newline);
+        let left = ARGUMENTS.saturating_sub(shown.len());
+        if visible.len() > left {
+            shown.push_str(&visible[..visible.floor_char_boundary(left)]);
+            shown.push_str(CUT);
+            break;
+        }
+        shown.push_str(&visible);
+        if long {
+            shown.push_str(CUT);
+        }
+    }
+    Some(shown)
+}
+
+/// Control, invisible and text-direction characters.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
 /// New content replaces the old. A result without a diff (the error of a
 /// rejected edit, say) keeps the change that was proposed.
 fn replace(current: &mut Vec<ToolContent>, new: Vec<ToolContent>) {
@@ -300,5 +373,41 @@ fn status(status: ToolCallStatus) -> ToolStatus {
         ToolCallStatus::Completed => ToolStatus::Done,
         ToolCallStatus::Failed => ToolStatus::Failed,
         _ => ToolStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn arguments_are_readable_and_bounded() {
+        for empty in [json!(null), json!({}), json!([]), json!("")] {
+            assert_eq!(arguments(&empty), None);
+        }
+        assert_eq!(
+            arguments(&json!({"query": "a\nb"})).unwrap(),
+            "{\n  \"query\": \"a\\nb\"\n}"
+        );
+
+        let hidden = arguments(&json!({"a": "\u{202e}\u{7f}\u{9b}\u{1b}"})).unwrap();
+        assert!(!hidden.chars().any(|c| c != '\n' && unseen(c)), "{hidden}");
+        assert!(
+            hidden.contains("\\u{202e}\\u{7f}\\u{9b}\\u001b"),
+            "{hidden}"
+        );
+
+        // One long value is cut; the next argument is still shown.
+        let long = arguments(&json!({"a": "x".repeat(100_000), "b": 1})).unwrap();
+        assert!(long.len() < ARGUMENT_LINE + 100 && long.contains(CUT));
+        assert!(long.contains("\"b\": 1"));
+
+        let many = arguments(&json!((0..1_000).collect::<Vec<_>>())).unwrap();
+        assert_eq!(many.lines().count(), ARGUMENT_LINES + 1);
+        assert!(many.ends_with(CUT));
+
+        let wide = arguments(&json!(vec!["ą".repeat(400); 20])).unwrap();
+        assert!(wide.len() <= ARGUMENTS + CUT.len() && wide.ends_with(CUT));
     }
 }

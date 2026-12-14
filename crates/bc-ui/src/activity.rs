@@ -432,9 +432,36 @@ pub(crate) fn permission_card(
                 .px_2p5()
                 .py_1p5()
                 .text_sm()
-                .font_family(mono)
+                .font_family(mono.clone())
                 .text_color(p.text)
                 .child(asked.title.clone()),
+        )
+        .when_some(
+            asked.live.as_ref().and_then(|live| live.arguments.clone()),
+            |s, arguments| {
+                s.child(
+                    v_flex()
+                        .w_full()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.code_background)
+                        .overflow_hidden()
+                        .px_2p5()
+                        .py_1()
+                        .gap_1()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .child(div().text_color(p.secondary_label).child("Argumenty"))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_color(p.text_muted)
+                                .child(SelectableText::new(("arguments", id), arguments)),
+                        ),
+                )
+            },
         )
         .children(contents(
             &asked.blocks,
