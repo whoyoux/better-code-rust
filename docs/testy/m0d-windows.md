@@ -87,6 +87,22 @@ Okna GPUI były ukryte. Ostrzeżenie sprawdzono w stanie okna. Próba nie obję�
 
 W dodatkowej próbie GPUI na macOS 14 grudnia 2026 r. tymczasowy build kierował sztuczny znacznik do obsługi startu z pominięciem rozpoznania instalacji Windows. Obecność dzienników SQLite zatrzymała podmianę. Na zamkniętej bazie po otwarciu okna zniknął znacznik próby, wpis kontrolny pozostał, a `PRAGMA integrity_check` zwróciło `ok`. W wersji docelowej błąd sprawdzenia kopii otwiera okno z ostrzeżeniem i pamięcią tymczasową.
 
+### Próba powrotu na Windows 14 grudnia 2026 r. · `64ff037`
+
+PC właściciela z Windows 11, zwykłe konto. Próbę prowadził Gemini (Antigravity), bo Claude na PC nie był zalogowany, a Codex miał wyczerpany limit. Metoda jak w próbie DSK-03e: dwie kopie z `git archive` (0.2.1 i 0.2.2), `cargo xtask release --velopack` z `CARGO_BUILD_JOBS=2`, osobny identyfikator pakietu, testowy klucz Ed25519 tylko w kopiach, serwer na 127.0.0.1, atrapa ACP. Awarie 0.2.2 wywoływał przełącznik dodany tylko w kopii próbnej. Kod odzyskiwania pozostał bez zmian. Poprawki dotyczyły wyłącznie skryptu sterującego próbą (warunek końca tury, nazwa kolumny kosztu w zapytaniu kontrolnym).
+
+| Przebieg | Wyjście z 0.2.1 | Awaria 0.2.2 | Wynik |
+|---|---|---|---|
+| run1 | z restartem | przed pierwszą klatką | Dwa starty z licznikiem 1 i 2, przy trzecim powrót do 0.2.1 przez Update.exe. Ostrzeżenie o powrocie i blokada 0.2.2 potwierdzone w logach. |
+| run2 | bez restartu, start ręczny | przed pierwszą klatką | Jak run1. |
+| run3 | z restartem | w trakcie migracji kopii bazy | Jak run1. |
+| run4 | z restartem | po zaznaczeniu podmiany, przed nią | Jak run1. |
+| run5 | z restartem | po podmianie bazy, przed usunięciem znacznika | Start dokończył podmianę bez cofania danych. |
+
+Po każdym przebiegu baza: schemat 12, `integrity_check` = `ok`, brak naruszeń kluczy obcych, obie tury, ostatnia z 1150/350 tokenami i kosztem. Każda instalacja próbna została odinstalowana (`uninstall` z kodem 0), procesy serwera zakończone.
+
+Raport nie jest pełny: limit Antigravity przerwał agenta przed opisem wersji narzędzi i przed usunięciem `%TEMP%\dsk03f-trial` (kopie drzew, paczki, testowy klucz, narzędzie vpk). Pozostałości po przerwanej wcześniej próbie Codexa (`%TEMP%\bc03f8ab32c6`) usunięto. Nie ruszano `%LocalAppData%\BetterCode`, `bettercode-updater` ani zainstalowanej wersji 0.1.32.
+
 **Do sprawdzenia na Windows** pozostaje rzeczywista podmiana przez Update.exe na zwykłym koncie, oba sposoby wyjścia, przerwanie migracji oraz dwie awarie przed pierwszą klatką. Po trzecim starcie sprawdzić wersję N, zachowanie ostatniej tury i brak ponownej propozycji N+1. Awaria przed wejściem do programu (np. brak wymaganej DLL) wymaga osobnego programu startowego. Obecny licznik nie wykrywa takiej awarii.
 
 ## macOS i Linux
