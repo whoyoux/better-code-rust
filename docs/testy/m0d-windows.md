@@ -101,7 +101,7 @@ PC właściciela z Windows 11, zwykłe konto. Próbę prowadził Gemini (Antigra
 
 Po każdym przebiegu baza: schemat 12, `integrity_check` = `ok`, brak naruszeń kluczy obcych, obie tury, ostatnia z 1150/350 tokenami i kosztem. Każda instalacja próbna została odinstalowana (`uninstall` z kodem 0), procesy serwera zakończone.
 
-Raport nie jest pełny: limit Antigravity przerwał agenta przed opisem wersji narzędzi i przed usunięciem `%TEMP%\dsk03f-trial` (kopie drzew, paczki, testowy klucz, narzędzie vpk). Pozostałości po przerwanej wcześniej próbie Codexa (`%TEMP%\bc03f8ab32c6`) usunięto. Nie ruszano `%LocalAppData%\BetterCode`, `bettercode-updater` ani zainstalowanej wersji 0.1.32.
+Raport nie jest pełny: limit Antigravity przerwał agenta przed opisem wersji narzędzi i przed usunięciem `%TEMP%\dsk03f-trial` (kopie drzew, paczki, testowy klucz, narzędzie vpk). Przy ponownym sprawdzeniu 14 grudnia potwierdzono, że katalog już nie istnieje. Pozostałości po przerwanej wcześniej próbie Codexa (`%TEMP%\bc03f8ab32c6`) usunięto. Nie ruszano `%LocalAppData%\BetterCode`, `bettercode-updater` ani zainstalowanej wersji 0.1.32.
 
 **Do sprawdzenia na Windows** pozostaje rzeczywista podmiana przez Update.exe na zwykłym koncie, oba sposoby wyjścia, przerwanie migracji oraz dwie awarie przed pierwszą klatką. Po trzecim starcie sprawdzić wersję N, zachowanie ostatniej tury i brak ponownej propozycji N+1. Awaria przed wejściem do programu (np. brak wymaganej DLL) wymaga osobnego programu startowego. Obecny licznik nie wykrywa takiej awarii.
 
