@@ -70,6 +70,14 @@ impl Providers for LocalProviders {
                 status.adapter_version = adapter.version(profile);
                 status.install_dir = Some(adapter.root.clone());
                 status.legacy_install = adapter.legacy;
+                if status.api_key == Ok(true)
+                    && !profile.supports_api_key_version(status.adapter_version.as_deref())
+                {
+                    status.state = ProviderState::NeedsAttention(
+                        "Zainstaluj ponownie adapter, aby użyć zapisanego klucza API.".into(),
+                    );
+                    return status;
+                }
             }
             let mut observed = Observed {
                 node: match &node {
@@ -216,7 +224,7 @@ mod tests {
             let variable = match profile.id {
                 "claude" => Some("ANTHROPIC_API_KEY"),
                 "codex" => Some("CODEX_API_KEY"),
-                "kilo" => None,
+                "kilo" => Some("KILO_CONFIG_CONTENT"),
                 _ => panic!("unreviewed adapter"),
             };
             assert_eq!(profile.api_key_env(), variable);

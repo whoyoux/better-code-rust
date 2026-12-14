@@ -129,6 +129,26 @@ impl AdapterKey {
     }
 
     fn apply(&self, command: &mut tokio::process::Command) {
+        if self.variable == "KILO_CONFIG_CONTENT" {
+            // Kilo 7.8.32 strips inline config from shells and local MCP
+            // servers, but passes KILO_API_KEY through to both. Pin the
+            // endpoint and exclude project-defined providers and plugins.
+            // Kilo expands {env:...} and {file:...} before parsing JSON.
+            let key = serde_json::to_string(self.key.expose())
+                .expect("strings serialize to JSON")
+                .replace('{', "\\u007b");
+            let config = format!(
+                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}}}}"#
+            );
+            command
+                .env_remove("KILO_BIN_PATH")
+                .env_remove("KILO_API_KEY")
+                .env_remove("KILO_API_URL")
+                .env_remove("KILO_AI_GATEWAY_URL")
+                .env("KILO_DISABLE_PROJECT_CONFIG", "1")
+                .env(self.variable, config);
+            return;
+        }
         if self.variable == "CODEX_API_KEY" {
             command
                 .env("CODEX_CONFIG", CODEX_CONFIG)
@@ -154,6 +174,14 @@ pub(crate) fn spawn_adapter(
     mut command: CommandWrap,
     key: Option<&AdapterKey>,
 ) -> anyhow::Result<Box<dyn ChildWrapper>> {
+    // getKiloUrlFromToken accepts URL-prefixed credentials that override
+    // baseURL. Only ordinary keys for the official gateway are supported.
+    if let Some(key) = key
+        && key.variable == "KILO_CONFIG_CONTENT"
+        && (key.key.expose().starts_with("http://") || key.key.expose().starts_with("https://"))
+    {
+        anyhow::bail!("Podaj klucz API Kilo bez adresu serwera.");
+    }
     command
         .spawn_with(|cmd| {
             if let Some(key) = key {

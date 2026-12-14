@@ -115,6 +115,11 @@ impl LocalLauncher {
                 profile.name
             )
         })?;
+        if key.is_some() && !profile.supports_api_key_version(adapter.version(profile).as_deref()) {
+            anyhow::bail!(
+                "Aby użyć klucza API, zainstaluj obsługiwaną wersję adaptera w Ustawieniach → Dostawcy."
+            );
+        }
         let mut command = CommandWrap::with_new(&node.program, |cmd| {
             node.apply_path(cmd);
             cmd.arg(adapter.script(profile.entry))

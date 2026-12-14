@@ -33,6 +33,15 @@ const CLAUDE: Profile = Profile {
     entry: "@agentclientprotocol/claude-agent-acp/dist/index.js",
     ..CODEX
 };
+const KILO: Profile = Profile {
+    id: "kilo",
+    name: "Kilo Code",
+    package: "@kilocode/cli",
+    entry: "@kilocode/cli/bin/kilo",
+    args: &["acp", "--pure"],
+    ..CODEX
+};
+const KILO_FAKE: &str = r#"fake-kilo"{env:HOME}\{file:example}"#;
 
 /// Re-execute just this test as a stand-in for the adapter, with an empty
 /// inherited environment. Do not read any user-supplied environment keys.
@@ -43,9 +52,25 @@ fn adapter_child() {
     };
     let codex = std::env::var("CODEX_API_KEY").ok();
     let claude = std::env::var("ANTHROPIC_API_KEY").ok();
+    assert!(std::env::var_os("KILO_API_KEY").is_none());
+    let kilo = std::env::var("KILO_CONFIG_CONTENT").ok();
+    assert_eq!(kilo.is_some(), id == "kilo");
     assert!(std::env::var_os("OPENAI_API_KEY").is_none());
     assert!(std::env::args().all(|arg| !arg.contains("fake-")));
     match id.as_str() {
+        "kilo" => {
+            assert!(codex.is_none() && claude.is_none());
+            assert!(std::env::var_os("KILO_BIN_PATH").is_none());
+            assert!(std::env::var_os("KILO_API_URL").is_none());
+            assert!(std::env::var_os("KILO_AI_GATEWAY_URL").is_none());
+            assert_eq!(std::env::var("KILO_DISABLE_PROJECT_CONFIG").unwrap(), "1");
+            let config = kilo.unwrap();
+            assert!(!config.contains("{env:") && !config.contains("{file:"));
+            let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+            let options = &config["provider"]["kilo"]["options"];
+            assert!(options["apiKey"] == KILO_FAKE);
+            assert_eq!(options["baseURL"], "https://api.kilo.ai/api/openrouter");
+        }
         "codex" => {
             assert!(codex.as_deref() == Some(FAKE) && claude.is_none());
             let config = std::env::var("CODEX_CONFIG").unwrap();
@@ -62,13 +87,35 @@ fn adapter_child() {
     }
 }
 
+#[test]
+fn kilo_keys_require_a_reviewed_adapter_and_cannot_redirect_the_gateway() {
+    assert!(KILO.supports_api_key_version(Some("7.8.32")));
+    for version in [None, Some("7.8.31"), Some("7.8.33")] {
+        assert!(!KILO.supports_api_key_version(version));
+    }
+    let store = isolated_store();
+    for url in [
+        "https://example.invalid:fake-key",
+        "http://example.invalid:fake-key",
+    ] {
+        store
+            .write("kilo", &ApiKey::new(url.into()).unwrap())
+            .unwrap();
+        let key = AdapterKey::read(&store, KILO).unwrap().unwrap();
+        let command = CommandWrap::with_new("missing-better-code-adapter-test", |_| {});
+        let error = spawn_adapter(command, Some(&key)).unwrap_err();
+        assert!(error.to_string().contains("bez adresu serwera"));
+        assert!(!format!("{error:?}").contains(url));
+    }
+}
+
 #[tokio::test]
 async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
     let store = isolated_store();
     for (id, value) in [
         ("codex", FAKE),
         ("claude", "fake-claude"),
-        ("kilo", "fake-kilo"),
+        ("kilo", KILO_FAKE),
     ] {
         store
             .write(id, &ApiKey::new(value.into()).unwrap())
@@ -81,6 +128,14 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
     for (profile, expected) in [
         (CLAUDE, "claude"),
         (CODEX, "codex"),
+        (KILO, "kilo"),
+        (
+            Profile {
+                args: &["auth", "list"],
+                ..KILO
+            },
+            "none",
+        ),
         (kilo, "none"),
         (
             Profile {
@@ -103,6 +158,12 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
                 .env("BC_TEST_ADAPTER", expected)
                 .args(["--exact", "secrets::tests::adapter_child"])
                 .stdout(std::process::Stdio::null());
+            if expected == "kilo" {
+                cmd.env("KILO_BIN_PATH", "unexpected-binary")
+                    .env("KILO_API_KEY", "inherited-test-value")
+                    .env("KILO_API_URL", "http://localhost")
+                    .env("KILO_AI_GATEWAY_URL", "http://localhost");
+            }
         });
         assert!(!format!("{profile:?} {command:?} {key:?}").contains("fake-"));
         let mut child = spawn_adapter(command, key.as_ref()).unwrap();

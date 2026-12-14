@@ -48,6 +48,16 @@ pub const DISABLED: &str =
 pub const NODE_MAJOR: u32 = 22;
 
 impl Profile {
+    /// Kilo's child-process credential filtering is specific to the reviewed CLI.
+    /// Recheck shell and MCP environments before allowing another version.
+    pub fn supports_api_key_version(self, version: Option<&str>) -> bool {
+        match self.api_key_env() {
+            Some("KILO_CONFIG_CONTENT") => version == Some("7.8.32"),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// Only known ACP entry points may receive a key. Never use variable
     /// names, commands or provider ids suggested by an ACP message.
     pub fn api_key_env(self) -> Option<&'static str> {
@@ -64,6 +74,9 @@ impl Profile {
                 "@agentclientprotocol/codex-acp/dist/index.js",
                 [],
             ) => Some("CODEX_API_KEY"),
+            ("kilo", "@kilocode/cli", "@kilocode/cli/bin/kilo", ["acp", "--pure"]) => {
+                Some("KILO_CONFIG_CONTENT")
+            }
             _ => None,
         }
     }

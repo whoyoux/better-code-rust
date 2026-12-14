@@ -88,6 +88,11 @@ Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kil
 Logowanie w terminalu pokazuje polecenie, zanim otworzy okno. Better Code nie odczytuje
 plików logowania dostawców.
 
+W **Ustawieniach → Dostawcy** możesz zapisać własny klucz API w systemowym
+magazynie kluczy. Zmiana dotyczy nowych połączeń. W Kilo Code użyj klucza
+Kilo Gateway. Zapisane logowanie CLI ma pierwszeństwo. Gdy klucz jest zapisany,
+adapter Kilo pomija konfigurację projektu.
+
 Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
 bezpośrednio do wybranego dostawcy na jego warunkach.
 

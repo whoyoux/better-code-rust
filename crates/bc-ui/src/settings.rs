@@ -249,7 +249,12 @@ fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Opti
             ("Wymaga uwagi".into(), Some(reason.clone()), Tone::Warning)
         }
         ProviderState::Ready if supports_key && status.api_key == Ok(true) => {
-            ("Gotowy".into(), Some("Klucz API".into()), Tone::Ready)
+            let detail = if status.profile == "Kilo Code" {
+                "Klucz zapisany"
+            } else {
+                "Klucz API"
+            };
+            ("Gotowy".into(), Some(detail.into()), Tone::Ready)
         }
         ProviderState::Ready => ("Gotowy".into(), Some("Zalogowano".into()), Tone::Ready),
     }
@@ -1423,6 +1428,11 @@ impl Workspace {
         let idle = matches!(provider.step, Step::Idle) && provider.checking.is_none();
         let saved = status.api_key == Ok(true);
         let mut body = section("Klucz API", p);
+        if self.profiles[index].id == "kilo" {
+            body = body.child(div().text_sm().text_color(p.text_muted).child(
+                "Wpisz klucz Kilo Gateway. Zapisane logowanie Kilo ma pierwszeństwo. Gdy klucz jest zapisany, Kilo pomija konfigurację projektu.",
+            ));
+        }
         if matches!(provider.step, Step::ConfirmDeleteKey) {
             return body
                 .child(
@@ -1531,7 +1541,11 @@ impl Workspace {
         let label = agent_label(self.profiles[index].name);
         let ready = status.state == ProviderState::Ready;
         if ready && status.api_key == Ok(true) && self.profiles[index].api_key_env().is_some() {
-            let hint = "Adapter użyje klucza API przy nowym połączeniu. Aby wrócić do logowania przez konto, usuń klucz.";
+            let hint = if self.profiles[index].id == "kilo" {
+                "Aby użyć klucza zamiast konta, wyloguj się w terminalu poleceniem kilo auth logout."
+            } else {
+                "Adapter użyje klucza API przy nowym połączeniu. Aby wrócić do logowania przez konto, usuń klucz."
+            };
             return section("Logowanie", p)
                 .child(div().text_sm().text_color(p.text_muted).child(hint))
                 .into_any_element();
