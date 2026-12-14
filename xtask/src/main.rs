@@ -331,6 +331,13 @@ fn release(opts: Options) -> Result<()> {
     } else {
         publish(&package::archive(&folder)?, &dist)?;
         if opts.velopack {
+            if cfg!(windows) {
+                // Keep the portable ZIP self-contained. Only installed builds
+                // have a separate entry point that can recover from loader errors.
+                let entry = folder.join("better-code.exe");
+                fs::rename(&entry, folder.join("better-code-ui.exe"))?;
+                fs::copy(artifact.with_file_name("better-code-launcher.exe"), entry)?;
+            }
             velopack::pack(root, &folder, &dist, &package.version, host)?;
         }
         Ok(())

@@ -5,7 +5,7 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/better-code.ico");
         embed_resource::compile_for(
             "assets/better-code.rc",
-            ["better-code"],
+            ["better-code", "better-code-launcher"],
             embed_resource::NONE,
         )
         .manifest_required()

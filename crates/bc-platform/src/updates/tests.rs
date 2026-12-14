@@ -987,3 +987,6 @@ async fn a_crash_after_atomic_promotion_never_rolls_back_migrated_data() {
     assert_eq!(fs::read(data.join("state.db")).unwrap(), b"migrated");
     assert!(!data.join("recovery/attempt.json").exists());
 }
+
+#[path = "launch_tests.rs"]
+mod launch_tests;

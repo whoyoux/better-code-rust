@@ -31,6 +31,10 @@ mod download;
 // compiled and tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod installer;
+#[cfg(any(windows, test))]
+mod launch;
+#[cfg(windows)]
+pub use launch::start_windows_ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod recovery;
 pub use recovery::{Confirmation, StartupAction, begin_startup};
