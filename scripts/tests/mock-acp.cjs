@@ -6,11 +6,22 @@ const { join } = require("node:path");
 const memory = join(process.env.BETTER_CODE_DATA_DIR, "fixture.json");
 const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
 const reply = (id, result) => send({ id, result });
-const options = currentValue => ({
-  configOptions: [{
-    id: "model", category: "model", name: "Model", type: "select", currentValue,
-    options: [{ value: "fast", name: "Fast" }, { value: "deep", name: "Deep" }],
-  }],
+// Installed as the Claude adapter it lists models and efforts the way that one does.
+const claude = __filename.includes("claude-agent-acp");
+const models = claude ? [
+  { value: "default", name: "Default (recommended)", description: "Opus 5.5" },
+  { value: "opus", name: "Opus 5.5", description: "For complex work and everyday tasks" },
+  { value: "haiku", name: "Haiku 5.5", description: "Fastest for quick answers" },
+] : [{ value: "fast", name: "Fast" }, { value: "deep", name: "Deep" }];
+const current = { model: models[0].value, effort: "high" };
+const options = () => ({
+  configOptions: [
+    { id: "model", category: "model", name: "Model", type: "select", currentValue: current.model, options: models },
+    ...(claude ? [{
+      id: "effort", category: "thought_level", name: "Effort", type: "select", currentValue: current.effort,
+      options: [["default", "Default"], ["medium", "Medium"], ["high", "High"]].map(([value, name]) => ({ value, name })),
+    }] : []),
+  ],
 });
 const quota = () => ({ pools: [{ poolId: "mock", meters: [
   { meterId: "short", window: "PT5H", usedPercent: 68, resetsAt: "2030-01-02T18:45:00Z" },
@@ -27,13 +38,14 @@ createInterface({ input: process.stdin }).on("line", line => {
       return reply(id, quota());
     case "session/new":
       sessionId = randomUUID();
-      return reply(id, { sessionId, ...options("fast") });
+      return reply(id, { sessionId, ...options() });
     case "session/load":
       ({ sessionId, word, turns } = JSON.parse(readFileSync(memory, "utf8")));
       if (params.sessionId !== sessionId) throw Error("Session mismatch");
-      return reply(id, options("fast"));
+      return reply(id, options());
     case "session/set_config_option":
-      return reply(id, options(params.value));
+      current[params.configId] = params.value;
+      return reply(id, options());
     case "session/prompt": {
       const prompt = params.prompt[0].text;
       // The second turn of acp_probe --live must be interrupted by session/cancel.

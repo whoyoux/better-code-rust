@@ -19,7 +19,7 @@ mod visual;
 use activity::{Block, Used};
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
-    ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
+    Choice, ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
     PermissionRequest, Picks, Place, Profile, Session, SessionOptions, SessionPlan, Setting,
     StoredRun, ThreadInfo, ToolCall, Workdir,
 };
@@ -695,11 +695,13 @@ impl Chat {
                         }
                         let wanted = self.picks.get(setting)?;
                         (wanted != choices.current).then(|| {
-                            format!(
-                                "{} {}",
-                                setting_label(setting),
-                                choices.name_of(&choices.current)
-                            )
+                            let name = match choices.get(&choices.current) {
+                                Some(model) if setting == Setting::Model => {
+                                    view::model_name(choices, model)
+                                }
+                                _ => choices.name_of(&choices.current),
+                            };
+                            format!("{} {name}", setting_label(setting))
                         })
                     })
                     .collect();
@@ -1185,7 +1187,7 @@ impl Workspace {
             preference = Some(ModelPreference {
                 profile: candidate.profile.name.to_owned(),
                 id: value.clone(),
-                label: view::short_name(list, &choice.name).to_owned(),
+                label: view::model_name(list, choice).to_owned(),
             });
             if let Some(preview) = self.preview.take() {
                 // Nothing is known yet about one that is still opening.
@@ -1382,6 +1384,12 @@ impl Workspace {
         if refresh {
             self.options_seen
                 .insert(chat.profile.name, chat.options.clone());
+            // The first session of a provider: new chats start with what it
+            // runs, as they do after a restart.
+            keep_first(
+                self.preferred.entry(chat.profile.name).or_default(),
+                &chat.options,
+            );
         }
         let named = refresh.then(|| (chat.profile, chat.options.clone()));
         if confirmed {
@@ -1482,7 +1490,11 @@ impl Workspace {
             let Some(choice) = list.get(&list.current) else {
                 continue;
             };
-            let name = view::short_name(list, &choice.name).to_owned();
+            let name = match setting {
+                Setting::Model => view::model_name(list, choice),
+                _ => view::short_name(list, &choice.name),
+            }
+            .to_owned();
             let key = (profile.name.to_owned(), setting, choice.id.clone());
             if self.names.get(&key) != Some(&name) {
                 self.names.insert(key, name.clone());
@@ -1633,6 +1645,13 @@ fn initial_picks(previous: Option<&Picks>, model: Option<&ModelPreference>) -> P
     picks
 }
 
+/// Settings the agent started with, unless a model is already kept for it.
+fn keep_first(kept: &mut Picks, offered: &SessionOptions) {
+    if kept.model.is_none() && offered.model.is_some() {
+        *kept = offered.current();
+    }
+}
+
 /// Takes what the agent now offers and keeps the values in effect.
 fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: SessionOptions) {
     for setting in Setting::ALL {
@@ -1645,7 +1664,107 @@ fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: Sessio
 
 #[cfg(test)]
 mod tests {
-    use super::{Choices, ModelPreference, Picks, Piece, Place, initial_picks, sequence, view};
+    use super::{
+        Choice, Choices, ModelPreference, Picks, Piece, Place, SessionOptions, initial_picks,
+        keep_first, sequence, view,
+    };
+
+    fn models(current: &str, rows: &[(&str, &str, Option<&str>)]) -> Choices {
+        Choices {
+            current: current.into(),
+            choices: rows
+                .iter()
+                .map(|(id, name, description)| Choice {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    description: description.map(Into::into),
+                    group: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn label<'a>(list: &'a Choices, id: &str) -> &'a str {
+        view::model_name(list, list.get(id).unwrap())
+    }
+
+    #[test]
+    fn claude_default_is_named_after_its_model() {
+        let claude = |described| {
+            models(
+                "default",
+                &[
+                    ("default", "Default (recommended)", described),
+                    ("opus", "Opus 5.5", Some("For complex work")),
+                    ("claude-opus-5", "Opus 5", Some("Best for everyday tasks")),
+                ],
+            )
+        };
+        let list = claude(Some("Opus 5.5"));
+        assert_eq!(label(&list, "default"), "Opus 5.5");
+        assert_eq!(label(&list, "opus"), "Opus 5.5");
+        assert_eq!(label(&list, "claude-opus-5"), "Opus 5");
+        // An id of a listed model, and of one that is not listed.
+        assert_eq!(label(&claude(Some("claude-opus-5")), "default"), "Opus 5");
+        assert_eq!(
+            label(&claude(Some("claude-opus-4-8")), "default"),
+            "claude-opus-4-8"
+        );
+        // The agent did not name the model: no guess.
+        for described in [None, Some("Best for everyday tasks"), Some("Recommended")] {
+            assert_eq!(
+                label(&claude(described), "default"),
+                "Default (recommended)"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_and_kilo_models_keep_their_names() {
+        let codex = models(
+            "gpt-6.2-sol",
+            &[
+                (
+                    "gpt-6.3-astra",
+                    "6.3 Astra",
+                    Some("Our most capable model."),
+                ),
+                ("gpt-6.2-sol", "6.2 Sol", None),
+            ],
+        );
+        assert_eq!(label(&codex, "gpt-6.3-astra"), "6.3 Astra");
+        assert_eq!(label(&codex, "gpt-6.2-sol"), "6.2 Sol");
+        let kilo = models(
+            "kilo/kilo-auto/free",
+            &[
+                ("kilo/kilo-auto/free", "Kilo Gateway/Auto Free", None),
+                ("kilo/amazon/nova", "Kilo Gateway/Amazon: Nova", None),
+            ],
+        );
+        assert_eq!(label(&kilo, "kilo/kilo-auto/free"), "Auto Free");
+        assert_eq!(label(&kilo, "kilo/amazon/nova"), "Amazon: Nova");
+    }
+
+    #[test]
+    fn first_session_sets_the_start_of_new_chats() {
+        let offered = SessionOptions {
+            model: Some(models("opus", &[("opus", "Opus 5.5", None)])),
+            effort: Some(models("high", &[("high", "High", None)])),
+            mode: None,
+        };
+        let mut kept = Picks::default();
+        keep_first(&mut kept, &offered);
+        assert_eq!(kept.model.as_deref(), Some("opus"));
+        assert_eq!(kept.effort.as_deref(), Some("high"));
+        // What the user kept stays.
+        let mut kept = Picks {
+            model: Some("haiku".into()),
+            ..Picks::default()
+        };
+        keep_first(&mut kept, &offered);
+        assert_eq!(kept.model.as_deref(), Some("haiku"));
+        assert!(kept.effort.is_none());
+    }
 
     #[test]
     fn new_chat_uses_explicit_model_without_inheriting_unrelated_effort() {

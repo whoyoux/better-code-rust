@@ -22,6 +22,10 @@
 //! With `BC_UI_SETTLE` the run also waits for the last provider's session (an
 //! adapter must be installed) and requires the choice and the session's own
 //! list to be in effect.
+//! `scripts/tests/mock-acp.cjs` installed as the Claude adapter offers a
+//! `default` row and effort levels: `BC_UI_AGENT="Claude Code"` with
+//! `BC_UI_PICK=default` shows an open session, and a second run with only
+//! `BC_UI_CAPTURE` a new chat after a restart (UI-03).
 //! With `BC_UI_AGENT`, `BC_UI_LIVE_MODEL` waits for a model that the test
 //! adapter adds after opening the session.
 use super::*;
@@ -156,10 +160,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     group: group.map(Into::into),
                 };
                 let models = [
-                    ("default", "Default (recommended)", None),
-                    ("opus", "Opus", Some("Opus 5.5 · Most capable for complex work")),
-                    ("sonnet", "Sonnet", Some("Sonnet 5.5 · Best for everyday tasks")),
-                    ("haiku", "Haiku", Some("Haiku 5.5 · Fastest for quick answers")),
+                    ("default", "Default (recommended)", Some("Opus 5.5")),
+                    ("opus", "Opus 5.5", Some("For complex work and everyday tasks")),
+                    ("sonnet", "Sonnet 5.5", Some("Most efficient for simpler tasks")),
+                    ("haiku", "Haiku 5.5", Some("Fastest for quick answers")),
                 ];
                 workspace.options_seen.insert(
                     chat.profile.name,

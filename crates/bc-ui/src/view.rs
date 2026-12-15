@@ -371,7 +371,10 @@ impl Workspace {
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(model_mark(chat.profile.name, Some(&model), 12., p))
-                        .child(div().truncate().child(self.model_label(&model))),
+                        .child(div().truncate().child(match self.effort_label() {
+                            Some(effort) => format!("{} · {effort}", self.model_label(&model)),
+                            None => self.model_label(&model),
+                        })),
                 )
             })
             .when(chat.session.is_some(), |s| {
@@ -524,7 +527,7 @@ impl Workspace {
         if let Some(list) = listed
             && let Some(choice) = list.get(id)
         {
-            return short_name(list, &choice.name).to_owned();
+            return model_name(list, choice).to_owned();
         }
         if let Some(name) = self.saved_name(Setting::Model, id) {
             return name;
@@ -533,6 +536,20 @@ impl Workspace {
             .as_ref()
             .filter(|m| m.profile == chat.profile.name && m.id == id)
             .map_or_else(|| id.to_owned(), |m| m.label.clone())
+    }
+
+    /// The effort beside the model in the header. A level the agent calls
+    /// "default" says nothing there; the composer still shows it.
+    fn effort_label(&self) -> Option<String> {
+        let id = self.chats[self.active]
+            .current(Setting::Effort)
+            .filter(|id| *id != "default")?;
+        Some(match self.choices(Setting::Effort) {
+            Some(list) => short_name(list, list.name_of(id)).to_owned(),
+            None => self
+                .saved_name(Setting::Effort, id)
+                .unwrap_or_else(|| id.to_owned()),
+        })
     }
 
     /// The name an earlier session gave this choice of the active chat's agent.
@@ -560,9 +577,11 @@ impl Workspace {
         // Before the session opens (e.g. after a restart) only the saved choice
         // is known. It will be applied, so it must be visible.
         let unlisted = list.is_none() && (!chat.connected() || chat.connecting());
+        // A mode without an alternative says nothing; the effort always does.
+        let least = if setting == Setting::Effort { 1 } else { 2 };
         if !model
             && !(unlisted && current.is_some())
-            && list.as_ref().is_none_or(|l| l.choices.len() < 2)
+            && list.as_ref().is_none_or(|l| l.choices.len() < least)
         {
             return None;
         }
@@ -572,7 +591,9 @@ impl Workspace {
             (Some(id), None) => self.saved_name(setting, id).unwrap_or_else(|| id.clone()),
             (None, _) => match setting {
                 Setting::Mode => "Tryb agenta".into(),
-                Setting::Model => agent_label(chat.profile.name).into(),
+                // The agent names its model once a session opens; the logo
+                // already says whose it is.
+                Setting::Model => "Wybierz model".into(),
                 Setting::Effort => "Wysiłek".into(),
             },
         };
@@ -582,10 +603,9 @@ impl Workspace {
         let agent_name = agent_label(agent);
         let icon = match setting {
             Setting::Mode => Icon::new(Glyph::ShieldCheck).xsmall().into_any_element(),
-            Setting::Model => match current.as_deref() {
-                Some(id) => model_mark(chat.profile.name, Some(id), 15., &p),
-                None => agent_mark(chat.profile.name, 15., &p),
-            },
+            // The provider's logo stands for its name, also for another
+            // vendor's model (Kilo Code). The header shows the vendor's.
+            Setting::Model => agent_mark(chat.profile.name, 15., &p),
             Setting::Effort => Icon::new(Glyph::Brain).xsmall().into_any_element(),
         };
         let trigger = Button::new(("setting", setting as usize))
@@ -616,6 +636,9 @@ impl Workspace {
                 (_, _, false) => "Ustawienie można zmienić między turami.",
                 (Setting::Mode, ..) => "Tryb pracy agenta",
                 (Setting::Model, ..) => "Wybierz dostawcę i model",
+                (Setting::Effort, ..) if current.as_deref() == Some("default") => {
+                    "Wysiłek rozumowania dobiera agent i nie podaje poziomu"
+                }
                 (Setting::Effort, ..) => "Wysiłek rozumowania",
             });
         if !editable {
@@ -1193,6 +1216,28 @@ impl Render for Workspace {
                     .children(files),
             )
     }
+}
+
+/// The model a choice stands for. Claude lists its account default as "Default
+/// (recommended)" and names the model in the description: as another row does,
+/// or by its id. Any other text is no name, and then the row keeps its own.
+pub(super) fn model_name<'a>(list: &'a Choices, choice: &'a Choice) -> &'a str {
+    if choice.id == "default"
+        && let Some(described) = choice.description.as_deref().map(str::trim)
+    {
+        let named = list
+            .choices
+            .iter()
+            .filter(|c| c.id != choice.id)
+            .find(|c| c.name == described || c.id == described);
+        if let Some(named) = named {
+            return short_name(list, &named.name);
+        }
+        if described.contains('-') && !described.contains(char::is_whitespace) {
+            return described;
+        }
+    }
+    short_name(list, &choice.name)
 }
 
 /// A choice name without the provider prefix every choice shares, such as
