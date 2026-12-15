@@ -173,6 +173,12 @@ dostawców poleceniem `bash scripts/tests/velopack-macos.sh` na Macu lub
 `bash scripts/tests/velopack-linux.sh` na Linuksie. W `dist/` pozostaw zestaw
 dla jednej wersji. [Zakres prób](docs/testy/dsk-03g.md).
 
+Pełną próbę na Linuksie (aktualizacja i powrót dwóch wersji w zamontowanym
+AppImage) uruchamia ręczny workflow
+[Linux update trial](.github/workflows/linux-update.yml). Lokalnie służą do tego
+`scripts/tests/appimage-build.sh KATALOG` i
+`scripts/tests/appimage-desktop.sh KATALOG WYNIKI`. [Opis próby](docs/testy/dsk-03i.md).
+
 Windows i Linux nie mają jeszcze podpisu wydawcy.
 
 **Podpis macOS.** W CI [moduł podpisywania](xtask/src/macos.rs) importuje
