@@ -148,6 +148,8 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                         if let Err(failure) = confirm() {
                             // Never admit writes to an unconfirmed database.
                             cx.set_global(TrialFailed);
+                            // Only macOS keeps running without a window.
+                            cx.set_quit_mode(QuitMode::Explicit);
                             window.remove_window();
                             failure::open(failure, cx);
                         }
