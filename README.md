@@ -179,6 +179,11 @@ AppImage) uruchamia ręczny workflow
 `scripts/tests/appimage-build.sh KATALOG` i
 `scripts/tests/appimage-desktop.sh KATALOG WYNIKI`. [Opis próby](docs/testy/dsk-03i.md).
 
+Kolejkę wiadomości w prawdziwym oknie sprawdza
+`node scripts/tests/queue-desktop.cjs target/debug/better-code WYNIKI`,
+a na Windows i Linuksie ręczny workflow
+[Queue trial](.github/workflows/queue-trial.yml). [Opis próby](docs/testy/cmp-07b.md).
+
 Windows i Linux nie mają jeszcze podpisu wydawcy.
 
 **Podpis macOS.** W CI [moduł podpisywania](xtask/src/macos.rs) importuje

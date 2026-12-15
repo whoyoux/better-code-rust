@@ -5,8 +5,6 @@ name: Queue trial
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["integracja/cmp-07b"]
 
 permissions:
   contents: read
