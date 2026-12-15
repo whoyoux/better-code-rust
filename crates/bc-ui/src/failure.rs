@@ -55,6 +55,8 @@ pub(super) fn open(failure: StartupFailure, cx: &mut App) {
             cx,
         ))),
         is_resizable: false,
+        #[cfg(target_os = "linux")]
+        icon: Some(window_icon()),
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {

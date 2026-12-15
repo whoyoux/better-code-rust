@@ -160,7 +160,7 @@ scenario=rollback
 install_update
 step="two failed starts of 1.4.1"
 hash=$(sha256sum <"$data/state.db")
-message='^Better Code · błąd uruchomienia$'
+message='uruchomienia$' # ASCII: the title does not match in a C locale
 for start in 1 2; do
   if ((start == 1)); then
     # The trial database cannot be opened: fails before GPUI starts.
@@ -181,7 +181,7 @@ for start in 1 2; do
     flock -n "$data/state.lock" true || fail "the database is still locked"
     xdotool key Return
   else
-    wmctrl -c 'błąd uruchomienia'
+    wmctrl -c uruchomienia
   fi
   code=0
   timeout 20 tail --pid="$app" -f /dev/null || fail "the message did not close"

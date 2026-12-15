@@ -46,6 +46,15 @@ actions!(
 /// Production B3 icon shared by the title bar and the Linux window.
 const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
 
+#[cfg(target_os = "linux")]
+fn window_icon() -> std::sync::Arc<image::RgbaImage> {
+    std::sync::Arc::new(
+        image::load_from_memory_with_format(APP_ICON, image::ImageFormat::Png)
+            .expect("embedded Better Code icon")
+            .into_rgba8(),
+    )
+}
+
 /// The new version could not be confirmed. Only the message remains.
 struct TrialFailed;
 impl Global for TrialFailed {}
@@ -127,11 +136,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 ))),
                 window_min_size: Some(size(px(780.), px(540.))),
                 #[cfg(target_os = "linux")]
-                icon: Some(std::sync::Arc::new(
-                    image::load_from_memory_with_format(APP_ICON, image::ImageFormat::Png)
-                        .expect("embedded Better Code icon")
-                        .into_rgba8(),
-                )),
+                icon: Some(window_icon()),
                 ..TitleBar::window_options()
             };
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {
