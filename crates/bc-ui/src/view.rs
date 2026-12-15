@@ -185,7 +185,7 @@ impl Workspace {
             .gap_px()
             .child(
                 action_row("new", Glyph::SquarePen, t::new_chat(), new_hint, &p)
-                    .on_click(cx.listener(|this, _, w, cx| this.new_chat(w, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.ask_new_chat(w, cx))),
             )
             .child(
                 action_row(
@@ -307,13 +307,13 @@ impl Workspace {
                                         .tooltip(t::archive_chat())
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             cx.stop_propagation();
-                                            this.close(i, w, cx);
+                                            this.ask_close(i, w, cx);
                                         })),
                                 ),
                         )
                     }),
             )
-            .on_click(cx.listener(move |this, _, w, cx| this.show(i, w, cx)))
+            .on_click(cx.listener(move |this, _, w, cx| this.ask_show(i, w, cx)))
     }
 
     /// The project's icon file or monogram; icon lookups are cached per folder.
@@ -862,8 +862,9 @@ impl Workspace {
                                 })
                                 .on_click(cx.listener(move |state, _, window, cx| {
                                     let id = id.clone();
-                                    let _ =
-                                        view.update(cx, |this, cx| this.choose(setting, id, cx));
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.ask_choose(setting, id, window, cx);
+                                    });
                                     state.dismiss(window, cx);
                                 }))
                                 .into_any_element(),
@@ -1237,10 +1238,11 @@ impl Render for Workspace {
             .size_full()
             .bg(p.canvas)
             .text_color(p.text)
-            .on_action(cx.listener(|this, _: &NewChat, w, cx| this.new_chat(w, cx)))
+            .on_action(cx.listener(|this, _: &NewChat, w, cx| this.ask_new_chat(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
+            .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<files::Edge>, window, cx| {
                     let (from, width) = this.files_edge.taken;
@@ -1250,15 +1252,17 @@ impl Render for Workspace {
                 }),
             )
             .child(
-                TitleBar::new().child(
-                    h_flex().gap_2().child(logo()).child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_muted)
-                            .child("Better Code"),
+                TitleBar::new()
+                    .on_close_window(|_, _, cx| unsaved::leave_window(cx, |w, _| w.remove_window()))
+                    .child(
+                        h_flex().gap_2().child(logo()).child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_muted)
+                                .child("Better Code"),
+                        ),
                     ),
-                ),
             )
             .child(
                 h_flex()

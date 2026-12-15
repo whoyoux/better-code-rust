@@ -1,6 +1,6 @@
-//! Read-only view of the folder an agent works in, for the file panel
-//! (PNL-05). `bc-platform` implements it; every path is relative to the
-//! folder and nothing outside it can be listed or read.
+//! The folder an agent works in, for the file panel (PNL-05) and its editor
+//! (GIT-11). `bc-platform` implements it; every path is relative to the
+//! folder and nothing outside it can be listed, read or written.
 use anyhow::Result;
 use futures::future::BoxFuture;
 use std::path::PathBuf;
@@ -13,10 +13,48 @@ pub struct FileEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileView {
-    Text(String),
+    Text(FileText),
     /// Not UTF-8 text.
     Binary,
     TooLarge,
+    /// There is no such file.
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileText {
+    /// Without the BOM. Lines end with `\n` unless the file mixes endings:
+    /// such a file is left as it is.
+    pub text: String,
+    pub format: FileFormat,
+    pub revision: FileRevision,
+}
+
+/// What [`FileText::text`] leaves out and saving puts back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileFormat {
+    pub bom: bool,
+    pub line_break: LineBreak,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    /// Also a file with mixed endings: the text holds them itself.
+    #[default]
+    Lf,
+    CrLf,
+    Cr,
+}
+
+/// The contents of a file at one moment, as a hash of its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRevision(pub [u8; 32]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileWrite {
+    Saved(FileRevision),
+    /// The file is not the expected one. Nothing was written.
+    Conflict,
 }
 
 /// How Git sees a path in the folder.
@@ -42,6 +80,16 @@ pub trait ProjectFiles: Send + Sync {
     /// first, then files, each by name. Git's own `.git` is left out.
     fn list(&self, root: PathBuf, dir: PathBuf) -> BoxFuture<'static, Result<Vec<FileEntry>>>;
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>>;
+    /// Replaces the file at once and as a whole, if it still is `expected`.
+    /// `None` expects no file and creates one.
+    fn write(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        text: String,
+        format: FileFormat,
+        expected: Option<FileRevision>,
+    ) -> BoxFuture<'static, Result<FileWrite>>;
     /// `None` outside a Git repository or without Git installed.
     fn git(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>>;
     /// The folder of a chat without a project; it may not exist yet.

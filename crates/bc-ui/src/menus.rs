@@ -1,6 +1,6 @@
 //! The macOS menu bar and its shortcuts (DSK-06). Other systems have no
 //! application menu; their window shortcuts come from the window manager.
-use super::{NewChat, OpenFolder, OpenSettings};
+use super::{NewChat, OpenFolder, OpenSettings, SaveFile, unsaved::leave_window};
 use bc_i18n::ui as t;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
@@ -20,14 +20,14 @@ fn on_window(cx: &mut App, act: fn(&mut Window)) {
 }
 
 pub(super) fn install(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| leave_window(cx, |_, cx| cx.quit()));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
     // The only window: closing it quits, like the red button.
-    cx.on_action(|_: &CloseWindow, cx| on_window(cx, Window::remove_window));
+    cx.on_action(|_: &CloseWindow, cx| leave_window(cx, |window, _| window.remove_window()));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -67,6 +67,7 @@ fn menus() -> [Menu; 4] {
                 MenuItem::action(t::menu_new_chat(), NewChat),
                 MenuItem::action(t::menu_open_folder(), OpenFolder),
                 MenuItem::separator(),
+                MenuItem::action(t::menu_save(), SaveFile),
                 MenuItem::action(t::menu_close_window(), CloseWindow),
             ],
         ),

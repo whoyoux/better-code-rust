@@ -35,7 +35,10 @@ use tokio::{
 use tracing::{info, warn};
 
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
-pub use files::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
+pub use files::{
+    FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark, GitView,
+    LineBreak, ProjectFiles,
+};
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
@@ -480,6 +483,20 @@ impl EngineHandle {
     pub fn read_file(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
         let files = self.file_ops();
         self.on_runtime(Box::pin(async move { files?.read(root, path).await }))
+    }
+
+    pub fn write_file(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        text: String,
+        format: FileFormat,
+        expected: Option<FileRevision>,
+    ) -> BoxFuture<'static, Result<FileWrite>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move {
+            files?.write(root, path, text, format, expected).await
+        }))
     }
 
     pub fn git_changes(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>> {

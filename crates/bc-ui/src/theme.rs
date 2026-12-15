@@ -227,6 +227,13 @@ fn configure(t: &mut Theme, source: &bc_theme::Palette, defaults: &Defaults) {
     t.scrollbar = color(Token::ScrollbarBackground);
     t.scrollbar_thumb = color(Token::ScrollbarThumb);
     t.scrollbar_thumb_hover = color(Token::ScrollbarThumbHover);
+    let editor = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
+    editor.editor_background = Some(color(Token::SidebarBackground));
+    editor.editor_gutter_background = None;
+    editor.editor_foreground = Some(color(Token::Foreground));
+    editor.editor_active_line = Some(color(Token::ListHoverBackground));
+    editor.editor_line_number = Some(color(Token::TextSecondary));
+    editor.editor_active_line_number = Some(color(Token::Foreground));
 }
 
 #[cfg(test)]

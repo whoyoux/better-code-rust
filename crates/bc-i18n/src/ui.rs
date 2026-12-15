@@ -63,9 +63,37 @@ messages! {
     back_to_files => { en: "Back to the file list", pl: "Wróć do listy plików" }
     close_file => { en: "Close the file", pl: "Zamknij plik" }
     pick_file => { en: "Choose a file from the list.", pl: "Wybierz plik z listy." }
-    empty_file => { en: "The file is empty.", pl: "Plik jest pusty." }
     chat_files => { en: "Chat files", pl: "Pliki rozmowy" }
     refresh => { en: "Refresh", pl: "Odśwież" }
+
+    // editor.rs
+    file_missing => { en: "The file no longer exists.", pl: "Tego pliku już nie ma." }
+    discard => { en: "Discard", pl: "Odrzuć" }
+    unsaved_title(name) => {
+        en: "Save the changes in {name}?",
+        pl: "Zapisać zmiany w pliku {name}?",
+    }
+    unsaved_text => {
+        en: "Changes you do not save will be lost.",
+        pl: "Niezapisane zmiany przepadną.",
+    }
+    file_changed_on_disk => {
+        en: "The file changed on disk while you were editing it. Nothing was overwritten.",
+        pl: "Plik zmienił się na dysku w trakcie edycji. Nic nie zostało nadpisane.",
+    }
+    file_deleted_on_disk => {
+        en: "The file was deleted from disk while you were editing it.",
+        pl: "Plik został usunięty z dysku w trakcie edycji.",
+    }
+    file_replaced_on_disk => {
+        en: "The file on disk is now too large or is not text. Copy your text elsewhere to keep it.",
+        pl: "Plik na dysku jest teraz za duży albo nie jest tekstem. Aby zachować swój tekst, skopiuj go w inne miejsce.",
+    }
+    show_differences => { en: "Show differences", pl: "Pokaż różnice" }
+    hide_differences => { en: "Back to editing", pl: "Wróć do edycji" }
+    load_from_disk => { en: "Load from disk", pl: "Wczytaj z dysku" }
+    discard_mine => { en: "Discard my changes", pl: "Odrzuć moje zmiany" }
+    save_mine => { en: "Save my version", pl: "Zapisz moją wersję" }
 
     // identity.rs
     about_claude => {
@@ -153,6 +181,7 @@ messages! {
     menu_quit => { en: "Quit Better Code", pl: "Zakończ Better Code" }
     menu_file => { en: "File", pl: "Plik" }
     menu_open_folder => { en: "Open Folder…", pl: "Otwórz folder…" }
+    menu_save => { en: "Save", pl: "Zapisz" }
     menu_close_window => { en: "Close Window", pl: "Zamknij okno" }
     menu_edit => { en: "Edit", pl: "Edycja" }
     menu_undo => { en: "Undo", pl: "Cofnij" }

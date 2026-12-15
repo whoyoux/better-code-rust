@@ -196,6 +196,14 @@ impl Workspace {
 
     fn restart_now(&mut self, cx: &mut Context<Self>) {
         self.updates.notice = None;
+        if self.unsaved(cx) {
+            // Before the restart is queued: the user can still cancel it.
+            self.updates.restart = None;
+            let view = cx.weak_entity();
+            return crate::unsaved::leave_window(cx, move |_, cx| {
+                let _ = view.update(cx, |this, cx| this.restart_now(cx));
+            });
+        }
         match self
             .updates
             .updates

@@ -3,10 +3,12 @@ mod assets;
 mod attachments;
 mod code;
 mod diff;
+mod editor;
 mod failure;
 pub use failure::{StartupFailure, show_failure};
 mod files;
 mod fonts;
+mod highlight;
 mod identity;
 mod language;
 mod menus;
@@ -16,6 +18,7 @@ mod theme;
 mod timeline;
 pub use language::SaveLanguage;
 pub use theme::{Reloaded, ThemeFiles};
+mod unsaved;
 mod updates;
 pub use updates::{AppUpdates, SaveMode};
 mod usage;
@@ -47,7 +50,7 @@ use timeline::{TURN_HEIGHT, Timeline};
 
 actions!(
     better_code,
-    [NewChat, OpenFolder, OpenSettings, ToggleFiles]
+    [NewChat, OpenFolder, OpenSettings, SaveFile, ToggleFiles]
 );
 
 /// Production B3 icon shared by the title bar and the Linux window.
@@ -121,16 +124,18 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             theme::install(&startup.themes, cx);
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
             code::install(cx);
-            let (new, open, settings, files) = if cfg!(target_os = "macos") {
-                ("cmd-n", "cmd-o", "cmd-,", "cmd-shift-e")
+            editor::install(cx);
+            let (new, open, settings, files, save) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-o", "cmd-,", "cmd-shift-e", "cmd-s")
             } else {
-                ("ctrl-n", "ctrl-o", "ctrl-,", "ctrl-shift-e")
+                ("ctrl-n", "ctrl-o", "ctrl-,", "ctrl-shift-e", "ctrl-s")
             };
             cx.bind_keys([
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
                 KeyBinding::new(files, ToggleFiles, None),
+                KeyBinding::new(save, SaveFile, None),
             ]);
             if cfg!(target_os = "macos") {
                 menus::install(cx);
@@ -170,6 +175,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                     });
                 }
                 let view = cx.new(|cx| Workspace::new(engine, profiles, startup, window, cx));
+                unsaved::guard(&view, window, cx);
                 #[cfg(feature = "visual-test")]
                 visual::capture(&view, window, cx);
                 view
@@ -882,7 +888,7 @@ struct Workspace {
     files_edge: files::EdgeDrag,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Workspace {
@@ -1037,7 +1043,32 @@ impl Workspace {
                 .map_or(files::WIDTH, |width| width as f32),
             files_edge: files::EdgeDrag::default(),
             color_mode: startup.color_mode,
-            _subscriptions: [subscription, search_subscription, appearance_subscription],
+            _subscriptions: [
+                subscription,
+                search_subscription,
+                appearance_subscription,
+                cx.on_focus_lost(window, |this, window, cx| {
+                    // The editor went away with the keyboard: without a focus
+                    // no shortcut would work.
+                    let editing = this.files_open
+                        && this.files.as_ref().is_some_and(|panel| {
+                            let document = panel.read(cx).document.as_ref();
+                            document.is_some_and(|document| document.open().is_some())
+                        });
+                    if !this.settings_open && !editing {
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    // Another program may have changed the files meanwhile.
+                    if window.is_window_active()
+                        && this.files_open
+                        && let Some(panel) = &this.files
+                    {
+                        panel.update(cx, |panel, cx| panel.refresh(cx));
+                    }
+                }),
+            ],
         }
     }
 
@@ -1073,10 +1104,13 @@ impl Workspace {
             .unwrap_or(self.chats[self.active].profile)
     }
 
+    /// Nothing is written or attached yet.
+    fn blank(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim().is_empty() && self.chats[self.active].tray.empty()
+    }
+
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = &self.chats[self.active];
-        let blank = self.input.read(cx).value().trim().is_empty() && chat.tray.empty();
-        if !chat.started() && blank {
+        if !self.chats[self.active].started() && self.blank(cx) {
             self.input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
@@ -1362,7 +1396,10 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.start_in(path, window, cx);
+                let to = path.clone();
+                this.leave_files(Some(&to), window, cx, |this, window, cx| {
+                    this.start_in(path, window, cx);
+                });
             });
         })
         .detach();
@@ -1540,18 +1577,30 @@ impl Workspace {
             return;
         }
         let Some(root) = self.chat_folder(&self.chats[self.active]) else {
-            self.files = None;
+            if !self.unsaved(cx) {
+                self.files = None;
+            }
             return;
         };
         if self
             .files
             .as_ref()
             .is_some_and(|panel| panel.read(cx).root == root)
+            // Whatever led here did not ask: the text stays.
+            || self.unsaved(cx)
         {
             return;
         }
         let engine = self.engine.clone();
-        self.files = Some(cx.new(|cx| files::FilePanel::new(engine, root, cx)));
+        let window = self.window;
+        let panel = cx.new(|cx| files::FilePanel::new(engine, root, window, cx));
+        cx.subscribe(&panel, |this, _, _: &files::Attention, cx| {
+            this.files_open = true;
+            this.settings_open = false;
+            cx.notify();
+        })
+        .detach();
+        self.files = Some(panel);
     }
 
     fn refresh_files(&mut self, key: usize, cx: &mut Context<Self>) {

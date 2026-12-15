@@ -19,6 +19,10 @@ messages! {
         en: "Could not read the file {path}.",
         pl: "Nie można odczytać pliku {path}.",
     }
+    file_not_saved(path) => {
+        en: "Could not save the file {path}.",
+        pl: "Nie można zapisać pliku {path}.",
+    }
 
     // attachments.rs
     attachment_missing(name) => {
@@ -421,6 +425,10 @@ messages! {
     changed_while_read => {
         en: "the document changed while it was being read",
         pl: "dokument zmienił się w trakcie odczytu",
+    }
+    document_too_large => {
+        en: "a file can have up to 2 MB",
+        pl: "plik może mieć najwyżej 2 MB",
     }
     no_reparse_points => {
         en: "workspace paths cannot use reparse points",

@@ -1,7 +1,10 @@
 //! The file panel's port, on top of [`DocumentService`] and [`crate::git`].
-use super::{DocumentRead, DocumentService, EntryKind};
+use super::{DocumentRead, DocumentService, DocumentWrite, EntryKind, LineEndings};
 use anyhow::{Context, Result};
-use bc_engine::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
+use bc_engine::{
+    FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark, GitView,
+    LineBreak, ProjectFiles,
+};
 use bc_i18n::platform as t;
 use futures::future::BoxFuture;
 use std::path::{Path, PathBuf};
@@ -48,16 +51,54 @@ pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
 pub(crate) fn read(root: &Path, path: &Path) -> Result<FileView> {
     let service =
         DocumentService::open(root).with_context(|| t::folder_not_opened(root.display()))?;
-    Ok(
-        match service
-            .read_document(path)
-            .with_context(|| t::file_not_read(path.display()))?
-        {
-            DocumentRead::Text(document) => FileView::Text(document.text),
-            DocumentRead::BinaryOrUnsupportedEncoding => FileView::Binary,
-            DocumentRead::TooLarge => FileView::TooLarge,
+    let document = match service.read_document(path) {
+        Ok(DocumentRead::Text(document)) => document,
+        Ok(DocumentRead::BinaryOrUnsupportedEncoding) => return Ok(FileView::Binary),
+        Ok(DocumentRead::TooLarge) => return Ok(FileView::TooLarge),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FileView::Missing);
+        }
+        Err(error) => return Err(error).with_context(|| t::file_not_read(path.display())),
+    };
+    let (text, line_break) = match document.line_endings {
+        LineEndings::CrLf => (document.text.replace("\r\n", "\n"), LineBreak::CrLf),
+        LineEndings::Cr => (document.text.replace('\r', "\n"), LineBreak::Cr),
+        LineEndings::None | LineEndings::Lf | LineEndings::Mixed => (document.text, LineBreak::Lf),
+    };
+    Ok(FileView::Text(FileText {
+        text,
+        format: FileFormat {
+            bom: document.utf8_bom,
+            line_break,
         },
-    )
+        revision: FileRevision(document.revision.hash()),
+    }))
+}
+
+pub(crate) fn write(
+    root: &Path,
+    path: &Path,
+    mut text: String,
+    format: FileFormat,
+    expected: Option<FileRevision>,
+) -> Result<FileWrite> {
+    match format.line_break {
+        LineBreak::Lf => {}
+        LineBreak::CrLf => text = text.replace("\r\n", "\n").replace('\n', "\r\n"),
+        LineBreak::Cr => text = text.replace('\n', "\r"),
+    }
+    if format.bom {
+        text.insert(0, '\u{feff}');
+    }
+    let service =
+        DocumentService::open(root).with_context(|| t::folder_not_opened(root.display()))?;
+    let written = service
+        .write_document(path, text.as_bytes(), expected.as_ref().map(|r| &r.0))
+        .with_context(|| t::file_not_saved(path.display()))?;
+    Ok(match written {
+        DocumentWrite::Saved(hash) => FileWrite::Saved(FileRevision(hash)),
+        DocumentWrite::Conflict => FileWrite::Conflict,
+    })
 }
 
 fn slashed(path: &Path) -> String {
@@ -90,6 +131,19 @@ impl ProjectFiles for LocalFiles {
         Box::pin(blocking(move || read(&root, &path)))
     }
 
+    fn write(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        text: String,
+        format: FileFormat,
+        expected: Option<FileRevision>,
+    ) -> BoxFuture<'static, Result<FileWrite>> {
+        Box::pin(blocking(move || {
+            write(&root, &path, text, format, expected)
+        }))
+    }
+
     fn git(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>> {
         Box::pin(async move {
             // Without Git the panel simply has no marks.
@@ -119,6 +173,38 @@ impl ProjectFiles for LocalFiles {
 mod tests {
     use super::*;
 
+    fn open(root: &Path, path: &str) -> FileText {
+        match read(root, Path::new(path)).unwrap() {
+            FileView::Text(text) => text,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn saving_keeps_the_bom_and_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, path) = (dir.path(), Path::new("a.txt"));
+        for (before, shown, after) in [
+            ("a\nb\n", "a\nb\n", "a\nnew\nb\n"),
+            ("a\r\nb\r\n", "a\nb\n", "a\r\nnew\r\nb\r\n"),
+            ("\u{feff}a\r\nb", "a\nb", "\u{feff}a\r\nnew\r\nb"),
+            ("a\rb\r", "a\nb\n", "a\rnew\rb\r"),
+            // Lines of a mixed file stay as they are.
+            ("a\nb\r\nc", "a\nb\r\nc", "a\nnew\nb\r\nc"),
+        ] {
+            std::fs::write(root.join(path), before).unwrap();
+            let file = open(root, "a.txt");
+            assert_eq!(file.text, shown);
+            let text = file.text.replacen("a\n", "a\nnew\n", 1);
+            let saved = write(root, path, text.clone(), file.format, Some(file.revision)).unwrap();
+            assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), after);
+            // What was written is what is read next.
+            let again = open(root, "a.txt");
+            assert_eq!(saved, FileWrite::Saved(again.revision));
+            assert_eq!((again.text, again.format), (text, file.format));
+        }
+    }
+
     #[test]
     fn lists_folders_first_without_git_and_reads_text() {
         let dir = tempfile::tempdir().unwrap();
@@ -144,10 +230,8 @@ mod tests {
                 ("bin".into(), false),
             ]
         );
-        assert_eq!(
-            read(root, Path::new("b.txt")).unwrap(),
-            FileView::Text("żółw\n".into())
-        );
+        assert_eq!(open(root, "b.txt").text, "żółw\n");
+        assert_eq!(read(root, Path::new("none")).unwrap(), FileView::Missing);
         assert_eq!(read(root, Path::new("bin")).unwrap(), FileView::Binary);
     }
 

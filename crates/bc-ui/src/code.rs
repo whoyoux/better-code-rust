@@ -7,9 +7,9 @@ use bc_theme::Token;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::base::TextViewDefaults;
 use gpui_kit::component::Theme;
-use gpui_kit::{App, HighlightStyle, SharedString, StyledText, Task};
+use gpui_kit::{App, HighlightStyle, Hsla, SharedString, StyledText, Task};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
@@ -114,30 +114,41 @@ fn alias(name: &str) -> &str {
     }
 }
 
+/// Everything the colors of a line depend on, besides its text.
+#[derive(Clone, PartialEq)]
+pub(crate) struct State {
+    syntax: ParseState,
+    scopes: ScopeStack,
+}
+
+impl State {
+    pub(crate) fn new(language: Language) -> Self {
+        Self {
+            syntax: ParseState::new(language.0),
+            scopes: ScopeStack::new(),
+        }
+    }
+}
+
 /// Reads code line by line and can go on from where it stopped.
 #[derive(Clone)]
-struct Parser {
-    state: ParseState,
-    scopes: ScopeStack,
+pub(crate) struct Parser {
+    pub(crate) state: State,
     known: HashMap<Scope, Option<Kind>>,
 }
 
 impl Parser {
     fn new(language: Language) -> Self {
-        Self {
-            state: ParseState::new(language.0),
-            scopes: ScopeStack::new(),
-            known: HashMap::new(),
-        }
+        Self::from(State::new(language))
     }
 
     /// `line` with its line break.
-    fn line(&mut self, line: &str) -> Vec<Span> {
+    pub(crate) fn line(&mut self, line: &str) -> Vec<Span> {
         let mut spans: Vec<Span> = Vec::new();
         if line.len() > LONGEST_LINE {
             return spans;
         }
-        let Ok(changes) = self.state.parse_line(line, &SYNTAXES) else {
+        let Ok(changes) = self.state.syntax.parse_line(line, &SYNTAXES) else {
             return spans;
         };
         let end = line.trim_end_matches(['\r', '\n']).len();
@@ -160,7 +171,7 @@ impl Parser {
             }
             at = next;
             if let Some(change) = change {
-                let _ = self.scopes.apply(&change);
+                let _ = self.state.scopes.apply(&change);
             }
         }
         spans
@@ -169,7 +180,7 @@ impl Parser {
     /// The innermost scope that says something decides.
     fn kind(&mut self, text: &str) -> Option<Kind> {
         let known = &mut self.known;
-        let mut scopes = self.scopes.scopes.iter().rev();
+        let mut scopes = self.state.scopes.scopes.iter().rev();
         let kind = scopes.find_map(|scope| {
             *known
                 .entry(*scope)
@@ -184,6 +195,15 @@ impl Parser {
             }
             kind => kind,
         })
+    }
+}
+
+impl From<State> for Parser {
+    fn from(state: State) -> Self {
+        Self {
+            state,
+            known: HashMap::new(),
+        }
     }
 }
 
@@ -329,6 +349,7 @@ pub(crate) fn give(cx: &mut App) {
         return;
     }
     let colors = palette(cx).syntax;
+    THEME.set(colors);
     TextViewDefaults::global(cx)
         .with_code_block_highlighter(move |block| {
             let code = block.code();
@@ -414,6 +435,12 @@ struct Blocks {
 
 thread_local! {
     static BLOCKS: RefCell<Blocks> = RefCell::default();
+    static THEME: Cell<[Hsla; 9]> = Cell::default();
+}
+
+/// The style of `kind` in the current theme, where there is no context to ask.
+pub(crate) fn style(kind: Kind) -> HighlightStyle {
+    HighlightStyle::color(THEME.get()[kind as usize])
 }
 
 impl Blocks {
@@ -459,28 +486,16 @@ impl Blocks {
 #[derive(Default)]
 pub(crate) struct Colors {
     lines: Rc<RefCell<Vec<Vec<Span>>>>,
-    #[cfg_attr(not(feature = "visual-test"), expect(dead_code))]
-    reading: Option<Task<()>>,
+    _reading: Option<Task<()>>,
 }
 
 impl Colors {
-    /// `before` are the colors of an earlier text of the same file. They stay
-    /// until the new ones are read, so a file that changes does not blink.
-    /// `fit` moves the spans of a line to where its text is shown.
-    pub(crate) fn read(
-        path: String,
-        text: Arc<str>,
-        fit: fn(&str, Vec<Span>) -> Vec<Span>,
-        before: Option<&Self>,
-        cx: &App,
-    ) -> Self {
-        let lines = Rc::new(RefCell::new(
-            before.map_or_else(Vec::new, |b| b.lines.borrow().clone()),
-        ));
+    pub(crate) fn read(path: String, text: Arc<str>, cx: &App) -> Self {
+        let lines = Rc::new(RefCell::new(Vec::new()));
         let shown = lines.clone();
         let reading = cx.spawn(async move |cx| {
             let mut parser = None;
-            let (mut at, mut count) = (0, 0);
+            let mut at = 0;
             while at < text.len() {
                 let (source, path, from) = (text.clone(), path.clone(), at);
                 let part = cx.background_executor().spawn(async move {
@@ -491,7 +506,7 @@ impl Colors {
                     let mut at = from;
                     let mut lines = Vec::new();
                     for line in source[from..].split_inclusive('\n') {
-                        lines.push(fit(line, parser.line(line)));
+                        lines.push(parser.line(line));
                         at += line.len();
                         if at - from >= PART {
                             break;
@@ -503,30 +518,19 @@ impl Colors {
                     break;
                 };
                 (parser, at) = (Some(read), end);
-                let from = count;
-                count += lines.len();
-                let mut shown = shown.borrow_mut();
-                let after = shown.len().min(count);
-                shown.splice(from.min(after)..after, lines);
-                drop(shown);
+                shown.borrow_mut().extend(lines);
                 cx.update(|cx| cx.refresh_windows());
             }
-            shown.borrow_mut().truncate(count);
         });
         Self {
             lines,
-            reading: Some(reading),
+            _reading: Some(reading),
         }
     }
 
     /// The spans of a line, `None` until it is read.
     pub(crate) fn line(&self, number: usize) -> Option<Vec<Span>> {
         self.lines.borrow().get(number).cloned()
-    }
-
-    #[cfg(feature = "visual-test")]
-    pub(crate) fn settled(&self) -> bool {
-        self.reading.as_ref().is_none_or(Task::is_ready)
     }
 }
 

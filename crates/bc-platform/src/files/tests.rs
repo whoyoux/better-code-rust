@@ -189,6 +189,155 @@ fn rejects_traversal_and_revisions_from_another_document() {
     }
 }
 
+fn hash(service: &DocumentService, path: &str) -> ContentHash {
+    read_text(service, path).revision.hash()
+}
+
+fn names(service: &DocumentService) -> Vec<OsString> {
+    let children = service.list_children(Path::new("")).unwrap();
+    children.into_iter().map(|child| child.name).collect()
+}
+
+#[test]
+fn replaces_only_the_expected_contents() {
+    let root = tempdir().unwrap();
+    let service = DocumentService::open(root.path()).unwrap();
+    let path = Path::new("folder/file.txt");
+    let absolute = root.path().join(path);
+    fs::create_dir(root.path().join("folder")).unwrap();
+    fs::write(&absolute, "one").unwrap();
+    let one = hash(&service, "folder/file.txt");
+
+    let saved = service.write_document(path, b"two", Some(&one)).unwrap();
+    let two = hash(&service, "folder/file.txt");
+    assert_eq!(saved, DocumentWrite::Saved(two));
+    assert_eq!(fs::read_to_string(&absolute).unwrap(), "two");
+
+    // Somebody else wrote: an old revision touches nothing.
+    fs::write(&absolute, "theirs").unwrap();
+    for old in [&one, &two] {
+        assert_eq!(
+            service.write_document(path, b"mine", Some(old)).unwrap(),
+            DocumentWrite::Conflict
+        );
+    }
+    assert_eq!(fs::read_to_string(&absolute).unwrap(), "theirs");
+    // The same contents again are no conflict, whoever wrote them.
+    fs::remove_file(&absolute).unwrap();
+    fs::write(&absolute, "two").unwrap();
+    assert!(matches!(
+        service.write_document(path, b"mine", Some(&two)).unwrap(),
+        DocumentWrite::Saved(_)
+    ));
+
+    // A deleted file does not come back by itself, only when asked for.
+    fs::remove_file(&absolute).unwrap();
+    let mine = Sha256::digest(b"mine").into();
+    assert_eq!(
+        service.write_document(path, b"x", Some(&mine)).unwrap(),
+        DocumentWrite::Conflict
+    );
+    assert!(!absolute.exists());
+    service.write_document(path, b"new", None).unwrap();
+    assert_eq!(fs::read_to_string(&absolute).unwrap(), "new");
+    assert_eq!(
+        service.write_document(path, b"newer", None).unwrap(),
+        DocumentWrite::Conflict
+    );
+    assert_eq!(fs::read_to_string(&absolute).unwrap(), "new");
+    let left = service.list_children(Path::new("folder")).unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+#[test]
+fn a_failed_write_leaves_the_file_and_nothing_else() {
+    let root = tempdir().unwrap();
+    let service = DocumentService::open(root.path()).unwrap();
+    let absolute = root.path().join("file.txt");
+    fs::write(&absolute, "before").unwrap();
+    let before = hash(&service, "file.txt");
+    let path = Path::new("file.txt");
+
+    let large = vec![b'a'; MAX_DOCUMENT_BYTES as usize + 1];
+    let error = service.write_document(path, &large, Some(&before));
+    assert_eq!(error.unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+
+    // The folder would allow replacing a read-only file.
+    let mut permissions = fs::metadata(&absolute).unwrap().permissions();
+    let writable = permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&absolute, permissions).unwrap();
+    let error = service.write_document(path, b"after", Some(&before));
+    assert_eq!(error.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    fs::set_permissions(&absolute, writable).unwrap();
+
+    for outside in ["../file.txt", ""] {
+        assert!(
+            service
+                .write_document(Path::new(outside), b"after", Some(&before))
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read_to_string(&absolute).unwrap(), "before");
+    assert_eq!(names(&service), ["file.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_permissions_and_refuses_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let service = DocumentService::open(root.path()).unwrap();
+    let absolute = root.path().join("run.sh");
+    for mode in [0o755, 0o600, 0o640] {
+        fs::write(&absolute, "before").unwrap();
+        fs::set_permissions(&absolute, fs::Permissions::from_mode(mode)).unwrap();
+        let before = hash(&service, "run.sh");
+        service
+            .write_document(Path::new("run.sh"), b"after", Some(&before))
+            .unwrap();
+        let after = fs::metadata(&absolute).unwrap().permissions().mode();
+        assert_eq!(after & 0o777, mode);
+    }
+
+    let secret = outside.path().join("file.txt");
+    fs::write(&secret, "outside").unwrap();
+    symlink(&secret, root.path().join("linked-file")).unwrap();
+    symlink(outside.path(), root.path().join("linked-dir")).unwrap();
+    let known = Sha256::digest(b"outside").into();
+    for path in ["linked-file", "linked-dir/file.txt"] {
+        for expected in [Some(&known), None] {
+            let written = service.write_document(Path::new(path), b"changed", expected);
+            assert!(!matches!(written, Ok(DocumentWrite::Saved(_))), "{path}");
+        }
+    }
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "outside");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saving_keeps_extended_attributes() {
+    use std::process::Command;
+
+    let root = tempdir().unwrap();
+    let service = DocumentService::open(root.path()).unwrap();
+    let absolute = root.path().join("file.txt");
+    fs::write(&absolute, "before").unwrap();
+    let xattr = |args: &[&str]| {
+        let mut command = Command::new("/usr/bin/xattr");
+        command.args(args).arg(&absolute).output().unwrap()
+    };
+    assert!(xattr(&["-w", "com.example.note", "kept"]).status.success());
+    let before = hash(&service, "file.txt");
+    service
+        .write_document(Path::new("file.txt"), b"after", Some(&before))
+        .unwrap();
+    let note = xattr(&["-p", "com.example.note"]).stdout;
+    assert_eq!(String::from_utf8_lossy(&note).trim(), "kept");
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_symlink_targets_and_special_files() {

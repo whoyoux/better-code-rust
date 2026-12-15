@@ -35,6 +35,8 @@
 //! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` and
 //! `BC_UI_LIGHT=1`. `BC_UI_EDGE` drags its edge, see `visual/edge.rs`.
 //!
+//! `BC_UI_EDIT` edits files, see `visual/edit.rs`.
+//!
 //! `BC_UI_CODE` shows and measures the colors of code, see `visual/code.rs`.
 //!
 //! The saved model catalog is checked in two runs on one disposable
@@ -56,6 +58,7 @@ use std::time::Duration;
 
 mod code;
 mod edge;
+mod edit;
 mod long;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
@@ -357,6 +360,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_EDGE").is_some() {
             edge::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_EDIT").is_some() {
+            edit::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_CODE").is_some() {

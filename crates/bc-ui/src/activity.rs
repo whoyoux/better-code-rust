@@ -49,7 +49,7 @@ impl Block {
         };
         let colors = self.colors.get_or_init(|| {
             self.sources.clone().map(|source| match source {
-                Some(text) => Colors::read(path.clone(), text, |_, spans| spans, None, cx),
+                Some(text) => Colors::read(path.clone(), text, cx),
                 None => Colors::default(),
             })
         });

@@ -1,16 +1,16 @@
 //! The file panel (PNL-05): the folder the agent works in, as a tree that
-//! loads one folder at a time, with Git marks and a read-only preview. Its
+//! loads one folder at a time, with Git marks and an editor (`editor.rs`). Its
 //! edge is dragged with the mouse; a wide panel shows the tree and the file
 //! side by side, a narrow one either of them.
 use crate::{
     Workspace,
-    code::{Colors, Span, paint},
+    editor::{Document, Shown, dot},
     theme::{Palette, palette},
 };
-use bc_engine::{EngineHandle, FileEntry, FileView, GitMark, GitView};
+use bc_engine::{EngineHandle, FileEntry, GitMark, GitView};
 use bc_i18n::ui as t;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     resizable::resize_handle,
@@ -26,7 +26,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
 };
 
 /// The width before the user changes it.
@@ -42,8 +41,6 @@ pub(crate) const CHAT_MIN: f32 = 300.;
 /// where its scrollbar is, and the rest over the panel.
 const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
-/// Longest line shown in the preview, in characters.
-const LINE: usize = 400;
 
 enum Folder {
     Loading,
@@ -61,25 +58,14 @@ struct Row {
     depth: usize,
 }
 
-enum Shown {
-    Loading,
-    Lines {
-        text: Arc<str>,
-        lines: Vec<SharedString>,
-        colors: Colors,
-    },
-    Note(&'static str),
-    Failed(String),
-}
+/// The panel has something the user must see, even if it is hidden.
+pub(crate) struct Attention;
 
-struct Preview {
-    path: String,
-    shown: Shown,
-    scroll: UniformListScrollHandle,
-}
+impl EventEmitter<Attention> for FilePanel {}
 
 pub(crate) struct FilePanel {
-    engine: EngineHandle,
+    pub(crate) engine: EngineHandle,
+    window: AnyWindowHandle,
     pub(crate) root: PathBuf,
     /// Set by the window each time it draws the panel.
     pub(crate) width: f32,
@@ -88,11 +74,16 @@ pub(crate) struct FilePanel {
     folders: HashMap<String, Folder>,
     open: HashSet<String>,
     rows: Vec<Row>,
-    marks: HashMap<String, GitMark>,
+    pub(crate) marks: HashMap<String, GitMark>,
     /// Folders that contain a change, with the strongest mark inside.
     changed: HashMap<String, GitMark>,
     branch: Option<String>,
-    preview: Option<Preview>,
+    pub(crate) document: Option<Document>,
+    /// The number of the last read of the open file. Earlier ones are late.
+    pub(crate) reads: usize,
+    reading: bool,
+    /// The file just opened gets the keyboard.
+    pub(crate) focus: bool,
     scroll: UniformListScrollHandle,
     _tasks: Vec<Task<()>>,
 }
@@ -175,7 +166,7 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-fn relative(path: &str) -> PathBuf {
+pub(crate) fn relative(path: &str) -> PathBuf {
     path.split('/').filter(|p| !p.is_empty()).collect()
 }
 
@@ -206,7 +197,7 @@ fn letter(mark: GitMark) -> &'static str {
     }
 }
 
-fn color(mark: GitMark, p: &Palette) -> Hsla {
+pub(crate) fn color(mark: GitMark, p: &Palette) -> Hsla {
     match mark {
         GitMark::Added | GitMark::Untracked => p.success_foreground,
         GitMark::Deleted | GitMark::Conflicted => p.error_foreground,
@@ -214,48 +205,17 @@ fn color(mark: GitMark, p: &Palette) -> Hsla {
     }
 }
 
-/// The spans of a line as `lines` shows it.
-fn fit_tabs(line: &str, mut spans: Vec<Span>) -> Vec<Span> {
-    if line.contains('\t') {
-        let mut tabs = line.match_indices('\t').map(|(at, _)| at).peekable();
-        let mut before = 0;
-        let mut moved = |at: usize| {
-            while tabs.next_if(|tab| *tab < at).is_some() {
-                before += 1;
-            }
-            at + before * 3
-        };
-        for (range, _) in &mut spans {
-            *range = moved(range.start)..moved(range.end);
-        }
-    }
-    spans
-}
-
-fn lines(text: &str) -> Vec<SharedString> {
-    let mut lines: Vec<SharedString> = text
-        .split('\n')
-        .map(|line| {
-            let line = line.trim_end_matches('\r').replace('\t', "    ");
-            if line.chars().count() > LINE {
-                let cut: String = line.chars().take(LINE).collect();
-                format!("{cut}…").into()
-            } else {
-                line.into()
-            }
-        })
-        .collect();
-    if text.ends_with('\n') {
-        lines.pop();
-    }
-    lines
-}
-
 impl FilePanel {
-    pub(crate) fn new(engine: EngineHandle, root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        engine: EngineHandle,
+        root: PathBuf,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let scratch = root.parent().and_then(Path::file_name) == Some("scratch".as_ref());
         let mut panel = Self {
             engine,
+            window,
             root,
             width: WIDTH,
             scratch,
@@ -265,7 +225,10 @@ impl FilePanel {
             marks: HashMap::new(),
             changed: HashMap::new(),
             branch: None,
-            preview: None,
+            document: None,
+            reads: 0,
+            reading: false,
+            focus: false,
             scroll: UniformListScrollHandle::new(),
             _tasks: Vec::new(),
         };
@@ -280,9 +243,7 @@ impl FilePanel {
         for dir in shown {
             self.load(dir, cx);
         }
-        if let Some(path) = self.preview.as_ref().map(|p| p.path.clone()) {
-            self.read(path, false, cx);
-        }
+        self.read(cx);
         let request = self.engine.git_changes(self.root.clone());
         self.spawn(cx, async move |this, cx| {
             let view = request
@@ -362,48 +323,61 @@ impl FilePanel {
         cx.notify();
     }
 
-    fn read(&mut self, path: String, fresh: bool, cx: &mut Context<Self>) {
-        if fresh || self.preview.is_none() {
-            self.preview = Some(Preview {
-                path: path.clone(),
-                shown: Shown::Loading,
-                scroll: UniformListScrollHandle::new(),
-            });
+    /// Opens a file from the tree. An unsaved one is asked about first.
+    fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.as_ref().is_some_and(|d| d.path == path) {
+            return self.read(cx);
         }
+        self.leave(window, cx, |this, _, cx| this.show(path, cx));
+    }
+
+    fn show(&mut self, path: String, cx: &mut Context<Self>) {
+        self.document = Some(Document {
+            path,
+            shown: Shown::Loading,
+        });
+        self.focus = true;
+        self.read(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.document = None;
+        cx.notify();
+    }
+
+    /// Reads the open file again. Its editor decides what to do with it.
+    pub(crate) fn read(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let path = document.path.clone();
+        self.reads += 1;
+        self.reading = true;
+        let read = self.reads;
         let request = self.engine.read_file(self.root.clone(), relative(&path));
+        let window = self.window;
         self.spawn(cx, async move |this, cx| {
             let result = request.await;
-            let shown = match result {
-                Ok(FileView::Text(text)) => Shown::Lines {
-                    lines: lines(&text),
-                    text: text.into(),
-                    colors: Colors::default(),
-                },
-                Ok(FileView::Binary) => Shown::Note(t::binary_file()),
-                Ok(FileView::TooLarge) => Shown::Note(t::file_too_large()),
-                Err(error) => Shown::Failed(format!("{error:#}")),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(preview) = this.preview.as_mut().filter(|p| p.path == path) {
-                    let before = std::mem::replace(&mut preview.shown, shown);
-                    if let Shown::Lines { text, colors, .. } = &mut preview.shown {
-                        *colors = match before {
-                            Shown::Lines {
-                                text: known,
-                                colors,
-                                ..
-                            } if known == *text => colors,
-                            Shown::Lines { colors, .. } => {
-                                Colors::read(path, text.clone(), fit_tabs, Some(&colors), cx)
-                            }
-                            _ => Colors::read(path, text.clone(), fit_tabs, None, cx),
-                        };
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.reads != read {
+                        return;
+                    }
+                    this.reading = false;
+                    let Some(document) = this.document.as_mut().filter(|d| d.path == path) else {
+                        return;
+                    };
+                    match result {
+                        Ok(view) => this.arrived(view, window, cx),
+                        // The text in the editor is worth more than the news.
+                        Err(_) if document.open().is_some() => {}
+                        Err(error) => document.shown = Shown::Failed(format!("{error:#}")),
                     }
                     cx.notify();
-                }
+                })
             });
         });
-        cx.notify();
     }
 
     /// Nothing is being read (visual test).
@@ -411,10 +385,10 @@ impl FilePanel {
     pub(crate) fn settled(&self) -> bool {
         self.folders.contains_key("")
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
-            && !self.preview.as_ref().is_some_and(|p| match &p.shown {
-                Shown::Loading => true,
-                Shown::Lines { colors, .. } => !colors.settled(),
-                _ => false,
+            && !self.reading
+            && !self.document.as_ref().is_some_and(|document| {
+                let colors = document.open().and_then(|open| open.colors.as_ref());
+                colors.is_some_and(|colors| !colors.borrow().settled())
             })
     }
 
@@ -428,7 +402,7 @@ impl FilePanel {
             }
             dir = parent(dir);
         }
-        self.read(path.to_owned(), true, cx);
+        self.show(path.to_owned(), cx);
     }
 
     fn tree(&self, cx: &Context<Self>) -> AnyElement {
@@ -476,7 +450,8 @@ impl FilePanel {
         }
         .copied();
         let open = self.open.contains(&row.path);
-        let selected = self.preview.as_ref().is_some_and(|v| v.path == row.path);
+        let selected = self.document.as_ref().is_some_and(|d| d.path == row.path);
+        let unsaved = selected && self.unsaved();
         let loading = matches!(self.folders.get(&row.path), Some(Folder::Loading));
         let icon = match (row.directory, open) {
             (true, true) => Glyph::FolderOpen,
@@ -498,13 +473,13 @@ impl FilePanel {
             .text_color(mark.map_or(p.text, |m| color(m, p)))
             .when(selected, |s| s.bg(p.row_selected))
             .hover(|s| s.bg(p.row_hover))
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 let path = path.clone();
                 let _ = view.update(cx, |this, cx| {
                     if directory {
                         this.toggle(path, cx);
                     } else {
-                        this.read(path, true, cx);
+                        this.open(path, window, cx);
                     }
                 });
             })
@@ -525,6 +500,7 @@ impl FilePanel {
                     .text_color(p.text_muted),
             )
             .child(div().flex_1().min_w_0().truncate().child(row.name))
+            .when(unsaved, |s| s.child(dot(p)))
             .when_some(mark, |s, mark| {
                 s.child(
                     div()
@@ -537,120 +513,12 @@ impl FilePanel {
             .into_any_element()
     }
 
-    fn split(&self) -> bool {
+    pub(crate) fn split(&self) -> bool {
         self.width >= SPLIT
-    }
-
-    fn preview(&self, preview: &Preview, cx: &Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let mono = cx.theme().mono_font_family.clone();
-        let mark = self.marks.get(&preview.path).copied();
-        let header = h_flex()
-            .w_full()
-            .flex_shrink_0()
-            .gap_1()
-            .px_1()
-            .pb_1()
-            .child(
-                Button::new("file-back")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(if self.split() {
-                        Glyph::X
-                    } else {
-                        Glyph::ArrowLeft
-                    }))
-                    .tooltip(if self.split() {
-                        t::close_file()
-                    } else {
-                        t::back_to_files()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.preview = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(mark.map_or(p.text_muted, |m| color(m, p)))
-                    .child(preview.path.clone()),
-            );
-        let body = match &preview.shown {
-            Shown::Loading => note(t::loading(), p).into_any_element(),
-            Shown::Note(text) => note(*text, p).into_any_element(),
-            Shown::Failed(error) => note(error.clone(), p).into_any_element(),
-            Shown::Lines { lines, .. } if lines.is_empty() => {
-                note(t::empty_file(), p).into_any_element()
-            }
-            Shown::Lines { lines, .. } => {
-                let digits = lines.len().to_string().len();
-                let gutter = px(8. + digits as f32 * 7.5);
-                let view = cx.entity().downgrade();
-                uniform_list("file-lines", lines.len(), move |range, _, cx| {
-                    let Some(view) = view.upgrade() else {
-                        return Vec::new();
-                    };
-                    let panel = view.read(cx);
-                    let Some(Preview {
-                        shown: Shown::Lines { lines, colors, .. },
-                        ..
-                    }) = &panel.preview
-                    else {
-                        return Vec::new();
-                    };
-                    let p = palette(cx);
-                    range
-                        .filter_map(|ix| lines.get(ix).map(|line| (ix, line.clone())))
-                        .map(|(ix, line)| {
-                            let spans = colors.line(ix).unwrap_or_default();
-                            h_flex()
-                                .h(px(18.))
-                                .w_full()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(gutter)
-                                        .flex_shrink_0()
-                                        .text_right()
-                                        .text_color(p.secondary_label)
-                                        .child((ix + 1).to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_color(p.text)
-                                        .child(paint(line, spans, p)),
-                                )
-                        })
-                        .collect()
-                })
-                .track_scroll(&preview.scroll)
-                .flex_1()
-                .min_h_0()
-                .text_xs()
-                .font_family(mono)
-                .into_any_element()
-            }
-        };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(header)
-            .child(body)
-            .into_any_element()
     }
 }
 
-fn note(text: impl Into<SharedString>, p: &Palette) -> impl IntoElement {
+pub(crate) fn note(text: impl Into<SharedString>, p: &Palette) -> impl IntoElement {
     div()
         .px_3()
         .py_2()
@@ -724,7 +592,7 @@ impl Render for FilePanel {
                     .min_h_0()
                     .w_full()
                     .items_stretch()
-                    .when(self.split() || self.preview.is_none(), |s| {
+                    .when(self.split() || self.document.is_none(), |s| {
                         s.child(
                             v_flex()
                                 .min_h_0()
@@ -743,10 +611,10 @@ impl Render for FilePanel {
                                 .child(self.tree(cx)),
                         )
                     })
-                    .when(self.split() || self.preview.is_some(), |s| {
+                    .when(self.split() || self.document.is_some(), |s| {
                         s.child(v_flex().flex_1().min_h_0().min_w_0().p_1p5().map(|s| {
-                            match &self.preview {
-                                Some(preview) => s.child(self.preview(preview, cx)),
+                            match &self.document {
+                                Some(document) => s.child(self.document(document, cx)),
                                 None => s.child(note(t::pick_file(), &p)),
                             }
                         }))
@@ -757,8 +625,7 @@ impl Render for FilePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHAT_MIN, GitMark, MIN_WIDTH, fit, fit_tabs, lines, spread};
-    use crate::code::Kind;
+    use super::{CHAT_MIN, GitMark, MIN_WIDTH, fit, spread};
     use crate::view::SIDEBAR;
 
     #[test]
@@ -781,24 +648,5 @@ mod tests {
         assert_eq!(marks.get("src"), Some(&GitMark::Conflicted));
         assert_eq!(marks.get("src/ui"), Some(&GitMark::Modified));
         assert_eq!(marks.len(), 2);
-    }
-
-    #[test]
-    fn colors_follow_the_tabs_that_became_spaces() {
-        let line = "\tif\tx";
-        let spans = fit_tabs(line, vec![(1..3, Kind::Keyword), (4..5, Kind::Variable)]);
-        let shown = &lines(line)[0];
-        let words: Vec<_> = spans
-            .iter()
-            .map(|(range, _)| &shown[range.clone()])
-            .collect();
-        assert_eq!(words, ["if", "x"]);
-    }
-
-    #[test]
-    fn preview_lines_keep_empty_ones_and_drop_the_final_break() {
-        assert_eq!(lines("a\r\n\n\tb\n"), ["a", "", "    b"]);
-        assert_eq!(lines("x"), ["x"]);
-        assert!(lines(&"é".repeat(500))[0].ends_with('…'));
     }
 }

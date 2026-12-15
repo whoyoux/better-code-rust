@@ -40,8 +40,9 @@ projektu (Ctrl+O / ⌘O); bez projektu agent dostaje stały katalog rozmowy w da
 aplikacji. Po ponownym połączeniu aplikacja wznawia sesję agenta przez `session/load`,
 więc agent pamięta wcześniejsze tury; gdy agent tego nie potrafi, UI mówi, że zaczyna
 od zera. Panel plików (przycisk w nagłówku, Ctrl+Shift+E / ⌘⇧E) pokazuje folder rozmowy
-jako drzewo z gałęzią i oznaczeniami Git oraz podgląd plików tekstowych tylko do odczytu.
-Odświeża się po każdej turze i po narzędziu, które mogło coś zapisać.
+jako drzewo z gałęzią i oznaczeniami Git oraz edytor plików tekstowych (zapis: Ctrl+S / ⌘S).
+Odświeża się po każdej turze i po narzędziu, które mogło coś zapisać. Jeśli plik z
+niezapisanym tekstem zmieni się na dysku, panel pokazuje konflikt i niczego nie nadpisuje.
 
 ### Wybór modelu przed pierwszą wiadomością
 

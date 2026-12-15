@@ -1,4 +1,4 @@
-//! Read-only access to the selected workspace. Run filesystem operations off the UI thread.
+//! Access to the files of the selected workspace. Run filesystem operations off the UI thread.
 
 use bc_i18n::platform as t;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
@@ -6,7 +6,7 @@ use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use cap_std::{ambient_authority, time::SystemTime};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -70,7 +70,23 @@ pub struct DocumentRevision {
     workspace_id: u64,
     path: PathBuf,
     stamp: FileStamp,
-    hash: [u8; 32],
+    hash: ContentHash,
+}
+
+/// The hash of all bytes of a file, with its BOM.
+pub type ContentHash = [u8; 32];
+
+impl DocumentRevision {
+    pub fn hash(&self) -> ContentHash {
+        self.hash
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentWrite {
+    Saved(ContentHash),
+    /// The file on disk is not the expected one. It was left alone.
+    Conflict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,10 +174,99 @@ impl DocumentService {
         }
     }
 
-    fn read_relative(&self, path: PathBuf) -> io::Result<DocumentRead> {
-        let (mut file, before) = self.open_file(&path)?;
+    /// Replaces the contents of a file that still has the `expected` ones, or
+    /// creates it when `None` says there should be no file.
+    ///
+    /// The new contents go to a copy beside the file, which then takes its
+    /// place: a reader sees either the old or the new file, and a failure
+    /// leaves the old one. The copy brings the permissions along, on macOS also
+    /// extended attributes. Another hard link to the file keeps the old
+    /// contents.
+    pub fn write_document(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        expected: Option<&ContentHash>,
+    ) -> io::Result<DocumentWrite> {
+        let path = workspace_relative(path)?;
+        if contents.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                t::document_too_large(),
+            ));
+        }
+        let name = path.file_name().ok_or_else(|| not_regular_file(true))?;
+        let folder = path.parent().unwrap_or_else(|| Path::new(""));
+        let saved = DocumentWrite::Saved(Sha256::digest(contents).into());
+        let mut options = OpenOptions::new();
+        options.write(true).follow(FollowSymlinks::No);
+
+        let Some(expected) = expected else {
+            let parent = self.open_directory(folder)?;
+            let mut file = match parent.open_with(name, options.create_new(true)) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Ok(DocumentWrite::Conflict);
+                }
+                Err(error) => return Err(error),
+            };
+            if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = parent.remove_file(name);
+                return Err(error);
+            }
+            return Ok(saved);
+        };
+
+        if !self.holds(&path, expected)? {
+            return Ok(DocumentWrite::Conflict);
+        }
+        let parent = self.open_directory(folder)?;
+        // Replacing needs no right to the file itself, so ask for it here.
+        drop(parent.open_with(name, &options)?);
+        let beside = Beside {
+            name: format!(".{}.better-code.tmp", uuid::Uuid::now_v7().simple()),
+            parent: &parent,
+        };
+        parent.copy(name, &parent, &beside.name)?;
+        let mut file = parent.open_with(&beside.name, options.truncate(true))?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        // Writing took a while. From here to the rename only moments pass.
+        if !self.holds(&path, expected)? {
+            return Ok(DocumentWrite::Conflict);
+        }
+        parent.rename(&beside.name, &parent, name)?;
+        Ok(saved)
+    }
+
+    /// Whether the file now has exactly these contents.
+    fn holds(&self, path: &Path, expected: &ContentHash) -> io::Result<bool> {
+        match self.read_bytes(path) {
+            Ok(Some((bytes, _))) => Ok(ContentHash::from(Sha256::digest(&bytes)) == *expected),
+            Ok(None) => Ok(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::IsADirectory
+                        | io::ErrorKind::NotADirectory
+                        // It changes right now.
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `None` when the file is larger than a document can be.
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<(Vec<u8>, FileStamp)>> {
+        let (mut file, before) = self.open_file(path)?;
         if before.len > MAX_DOCUMENT_BYTES {
-            return Ok(DocumentRead::TooLarge);
+            return Ok(None);
         }
 
         let mut bytes = Vec::new();
@@ -170,18 +275,24 @@ impl DocumentService {
             .take(MAX_DOCUMENT_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
-            return Ok(DocumentRead::TooLarge);
+            return Ok(None);
         }
 
         let after = FileStamp::from_metadata(&file.metadata()?);
-        let (_, current) = self.open_file(&path)?;
+        let (_, current) = self.open_file(path)?;
         if before != after || after != current || after.len != bytes.len() as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 t::changed_while_read(),
             ));
         }
+        Ok(Some((bytes, after)))
+    }
 
+    fn read_relative(&self, path: PathBuf) -> io::Result<DocumentRead> {
+        let Some((bytes, stamp)) = self.read_bytes(&path)? else {
+            return Ok(DocumentRead::TooLarge);
+        };
         let hash = Sha256::digest(&bytes).into();
         let Ok(mut text) = String::from_utf8(bytes) else {
             return Ok(DocumentRead::BinaryOrUnsupportedEncoding);
@@ -203,7 +314,7 @@ impl DocumentService {
             revision: DocumentRevision {
                 workspace_id: self.workspace_id,
                 path,
-                stamp: after,
+                stamp,
                 hash,
             },
         }))
@@ -240,6 +351,18 @@ impl DocumentService {
             return Err(not_regular_file(metadata.is_dir()));
         }
         Ok((file, FileStamp::from_metadata(&metadata)))
+    }
+}
+
+/// The new contents on their way to a file; removed unless they took its place.
+struct Beside<'a> {
+    name: String,
+    parent: &'a Dir,
+}
+
+impl Drop for Beside<'_> {
+    fn drop(&mut self) {
+        let _ = self.parent.remove_file(&self.name);
     }
 }
 
