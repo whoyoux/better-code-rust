@@ -72,8 +72,8 @@ pub(super) fn reply(turn: &Turn, ix: usize, spend: bool) -> Option<AnyElement> {
         detail.push(t::answer_cost(&amount));
     }
     if let Some(t) = turn.usage.tokens {
-        parts.push(t::tokens_short(&compact(t.total)));
-        detail.push(t::tokens(&t.input, &t.output));
+        parts.push(t::tokens_short(compact(t.total)));
+        detail.push(t::tokens(t.input, t.output));
         for (label, amount) in [
             (t::cache_read(), t.cache_read),
             (t::cache_write(), t.cache_write),
@@ -145,7 +145,7 @@ fn reset(at: &str) -> String {
     } else {
         rest.get(rest.len().saturating_sub(6)..).unwrap_or_default()
     };
-    t::resets(&date.replace('T', " "), &zone)
+    t::resets(date.replace('T', " "), zone)
 }
 
 fn percent(window: &QuotaWindow) -> String {
@@ -156,7 +156,7 @@ fn percent(window: &QuotaWindow) -> String {
 }
 
 fn quota_details(provider: &str, windows: &[QuotaWindow]) -> Vec<String> {
-    let mut rows = vec![t::limits_used(&agent_label(provider))];
+    let mut rows = vec![t::limits_used(agent_label(provider))];
     for window in windows {
         rows.push(format!(
             "{}  ·  {}{}",
@@ -212,7 +212,7 @@ impl Workspace {
                     .child(hint(
                         "context",
                         format!("{} / {}", compact(c.used), compact(c.size)),
-                        vec![t::context(&c.used, &c.size)],
+                        vec![t::context(c.used, c.size)],
                     ))
                     .child(
                         div()

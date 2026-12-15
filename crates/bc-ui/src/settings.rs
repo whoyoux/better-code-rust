@@ -231,13 +231,13 @@ fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Opti
         ProviderState::NodeMissing {
             found: Some(version),
         } => (
-            t::node_too_old(&NODE_MAJOR, &version),
-            Some(t::node_too_old_detail(&NODE_MAJOR)),
+            t::node_too_old(NODE_MAJOR, version),
+            Some(t::node_too_old_detail(NODE_MAJOR)),
             Tone::Error,
         ),
         ProviderState::NodeMissing { found: None } => (
-            t::node_missing(&NODE_MAJOR),
-            Some(t::node_missing_detail(&NODE_MAJOR)),
+            t::node_missing(NODE_MAJOR),
+            Some(t::node_missing_detail(NODE_MAJOR)),
             Tone::Error,
         ),
         ProviderState::NotInstalled => (
@@ -279,7 +279,7 @@ fn checked_ago(at: bc_engine::Millis) -> String {
     let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
     match minutes {
         0 => t::checked_now().into(),
-        1..60 => t::checked_minutes(&minutes),
+        1..60 => t::checked_minutes(minutes),
         60..1440 => t::checked_hours(&minutes / 60),
         1440..2880 => t::checked_yesterday().into(),
         _ => t::checked_days((minutes / 1440) as u64),
@@ -1196,7 +1196,7 @@ impl Workspace {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(t::install_question(&label)),
+                            .child(t::install_question(label)),
                     )
                     .child(
                         div()
@@ -1447,7 +1447,7 @@ impl Workspace {
             return body
                 .child(
                     confirm_card(p)
-                        .child(div().text_sm().child(t::delete_key_question(&agent_label(
+                        .child(div().text_sm().child(t::delete_key_question(agent_label(
                             self.profiles[index].name,
                         ))))
                         .child(
@@ -1619,7 +1619,7 @@ impl Workspace {
             }
             Step::SigningIn(method, _) => {
                 let text = match method.kind {
-                    AuthKind::Agent => t::finish_in_browser(&label),
+                    AuthKind::Agent => t::finish_in_browser(label),
                     _ => t::opening_terminal().to_owned(),
                 };
                 body = body.child(
@@ -1656,7 +1656,7 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(t::sign_out_question(&label)),
+                                .child(t::sign_out_question(label)),
                         )
                         .child(
                             div()
@@ -1950,13 +1950,10 @@ mod tests {
         let polish = bc_i18n::with_lang(bc_i18n::Lang::Polish, || summary(Some(&attention), true));
         assert_eq!(polish.0, "Wymaga uwagi");
         let mut ready = status(ProviderState::Ready);
-        assert_eq!(summary(Some(&ready), true).0, "Gotowy");
+        assert_eq!(summary(Some(&ready), true).0, "Ready");
         ready.api_key = Ok(true);
-        assert_eq!(summary(Some(&ready), true).1.as_deref(), Some("Klucz API"));
-        assert_eq!(
-            summary(Some(&ready), false).1.as_deref(),
-            Some("Zalogowano")
-        );
+        assert_eq!(summary(Some(&ready), true).1.as_deref(), Some("API key"));
+        assert_eq!(summary(Some(&ready), false).1.as_deref(), Some("Signed in"));
         assert!(!installed(&status(ProviderState::NotInstalled)));
         assert!(installed(&status(ProviderState::NotSignedIn)));
     }

@@ -335,7 +335,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child(t::queue_count(&messages.len())),
+                    .child(t::queue_count(messages.len())),
             )
             .child(
                 div()
@@ -349,7 +349,7 @@ impl Workspace {
                     })
                     .child(match paused {
                         Some(_) if queue.resuming => t::resuming().to_owned(),
-                        Some(reason) => t::queue_paused(&reason),
+                        Some(reason) => t::queue_paused(reason),
                         None => t::queue_next().into(),
                     }),
             )

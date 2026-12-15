@@ -16,6 +16,9 @@ const root = fs.mkdtempSync(join(tmpdir(), "bc-queue-"));
 const data = join(root, "data");
 const adapter = join(root, "agents/v2/claude/node_modules/@agentclientprotocol/claude-agent-acp/dist");
 for (const dir of [out, data, adapter, join(root, "home")]) fs.mkdirSync(dir, { recursive: true });
+// The clicks below were measured on the Polish labels.
+fs.mkdirSync(join(data, "config"));
+fs.writeFileSync(join(data, "config", "settings.json"), '{"language":"pl"}');
 fs.copyFileSync(join(__dirname, "mock-acp.cjs"), join(adapter, "index.js"));
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));

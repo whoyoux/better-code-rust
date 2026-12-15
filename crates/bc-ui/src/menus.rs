@@ -64,7 +64,7 @@ fn menus() -> [Menu; 4] {
         menu(
             t::menu_file(),
             vec![
-                MenuItem::action(t::new_chat(), NewChat),
+                MenuItem::action(t::menu_new_chat(), NewChat),
                 MenuItem::action(t::menu_open_folder(), OpenFolder),
                 MenuItem::separator(),
                 MenuItem::action(t::menu_close_window(), CloseWindow),

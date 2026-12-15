@@ -189,7 +189,7 @@ impl Workspace {
                 action_row(
                     "open-folder",
                     Glyph::FolderOpen,
-                    t::menu_open_folder(),
+                    t::open_folder(),
                     open_hint,
                     &p,
                 )
@@ -266,7 +266,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
             .when_some(chat.held(), |s, (count, reason)| {
-                let hint = t::queue_paused_reason(&reason);
+                let hint = t::queue_paused_reason(reason);
                 s.child(held_mark(("held", chat.key), count, hint, p))
             })
             .child(
@@ -673,13 +673,13 @@ impl Workspace {
         let search = (model && list.as_ref().is_some_and(|l| l.choices.len() > 8))
             .then(|| self.model_search.clone());
         let unavailable = if catalog.connecting() {
-            t::loading_models(&agent_name)
+            t::loading_models(agent_name)
         } else if let Some(error) = &catalog.error {
-            t::provider_unreachable(&agent_name, &error)
+            t::provider_unreachable(agent_name, error)
         } else if model {
-            t::no_model_list(&agent_name)
+            t::no_model_list(agent_name)
         } else {
-            t::loading_settings(&agent_name)
+            t::loading_settings(agent_name)
         };
         // The saved list stays usable when the agent cannot be reached.
         let offline = catalog
@@ -1076,7 +1076,7 @@ impl Workspace {
                         .min_w_0()
                         .text_sm()
                         .text_color(p.text)
-                        .child(t::provider_disabled(&agent_label(profile.name))),
+                        .child(t::provider_disabled(agent_label(profile.name))),
                 )
                 .child(
                     Button::new("disabled-settings")
@@ -1130,7 +1130,7 @@ impl Render for Workspace {
                 } else {
                     t::next_message()
                 };
-                t::starts_session(&error, &next)
+                t::starts_session(&error, next)
             })
             .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {

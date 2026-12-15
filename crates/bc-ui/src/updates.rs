@@ -122,7 +122,7 @@ fn ago(at: SystemTime) -> String {
         / 60;
     match minutes {
         0 => t::just_now().into(),
-        1..60 => t::minutes_ago(&minutes),
+        1..60 => t::minutes_ago(minutes),
         60..1440 => t::hours_ago(&minutes / 60),
         _ => t::days_ago(minutes / 1440),
     }
@@ -131,7 +131,7 @@ fn ago(at: SystemTime) -> String {
 fn retry_label(retry_in: Option<Duration>) -> String {
     match retry_in {
         Some(wait) if wait.as_secs() < 120 => t::retry_soon().into(),
-        Some(wait) => t::retry_in(&wait.as_secs().div_ceil(60)),
+        Some(wait) => t::retry_in(wait.as_secs().div_ceil(60)),
         None => String::new(),
     }
 }
@@ -145,16 +145,16 @@ fn describe(state: &UpdateState, can_install: bool) -> String {
         UpdatePhase::Checking => t::checking().into(),
         UpdatePhase::Available(update) => t::version_available(&update.version),
         UpdatePhase::Downloading { update, received } => {
-            t::version_downloading(&update.version, &percent(*received, update.size))
+            t::version_downloading(&update.version, percent(*received, update.size))
         }
         UpdatePhase::Verifying(update) => t::version_verifying(&update.version),
         UpdatePhase::Ready(ready) if can_install => t::version_ready(&ready.summary.version),
         UpdatePhase::Ready(ready) => {
-            t::version_downloaded(&ready.summary.version, &ready.package.display())
+            t::version_downloaded(&ready.summary.version, ready.package.display())
         }
         UpdatePhase::Applying { update, restart } => t::version_applying(
             &update.summary.version,
-            &if *restart { t::and_restarts() } else { "" },
+            if *restart { t::and_restarts() } else { "" },
         ),
         UpdatePhase::Failed { error, retry_in } => {
             let mut text = error.to_string();

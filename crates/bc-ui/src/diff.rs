@@ -71,7 +71,7 @@ pub(crate) fn diff(old: Option<&str>, new: &str) -> Diff {
 }
 
 fn gap(lines: usize) -> (Mark, String) {
-    (Mark::Gap, t::unchanged_lines(&lines))
+    (Mark::Gap, t::unchanged_lines(lines))
 }
 
 /// Longest common subsequence of the part that differs at both ends.
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(
             shown(&diff),
             [
-                "⋯ bez zmian: 2",
+                "⋯ unchanged: 2",
                 " 3",
                 " 4",
                 " 5",

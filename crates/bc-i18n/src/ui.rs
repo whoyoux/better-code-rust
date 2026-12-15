@@ -629,4 +629,6 @@ messages! {
     model_name => { en: "model", pl: "model" }
     theme_dark => { en: "Dark", pl: "Ciemny" }
     theme_light => { en: "Light", pl: "Jasny" }
+    menu_new_chat => { en: "New Chat", pl: "Nowa rozmowa" }
+    open_folder => { en: "Open folder…", pl: "Otwórz folder…" }
 }

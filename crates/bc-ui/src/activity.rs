@@ -338,7 +338,7 @@ fn show_all(
         Button::new(("show-all", id))
             .ghost()
             .xsmall()
-            .label(t::show_whole(&total))
+            .label(t::show_whole(total))
             .on_click(move |_, _, cx| {
                 change(&view, spot, cx, |turn| {
                     turn.shown_whole.insert(id);

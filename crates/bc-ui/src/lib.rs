@@ -719,7 +719,7 @@ impl Chat {
                     })
                     .collect();
                 if !lost.is_empty() {
-                    self.setting_error = Some(t::choice_gone(&lost.join(", ")));
+                    self.setting_error = Some(t::choice_gone(lost.join(", ")));
                 }
                 take_options(&mut self.picks, &mut self.options, info.options.clone());
                 self.context = self.context.filter(|_| info.resumed);
@@ -1667,7 +1667,7 @@ fn ago(at: bc_engine::Millis) -> String {
     let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
     match minutes {
         0 => t::age_now().into(),
-        1..60 => t::age_minutes(&minutes),
+        1..60 => t::age_minutes(minutes),
         60..1440 => format!("{} h", minutes / 60),
         1440..10080 => format!("{} d", minutes / 1440),
         10080..43200 => t::age_weeks(&minutes / 10080),
