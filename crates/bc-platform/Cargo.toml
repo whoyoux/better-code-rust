@@ -32,9 +32,9 @@ semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
-# DSK-03d: Velopack installs a verified package after exit (§6.14). Only the
-# local FileSource is used; its ureq client (aws-lc-rs) never runs. Windows
-# only until M0d is tried on macOS and Linux.
+
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+# Only FileSource is used. Network access goes through the signed download path.
 velopack = "=1.2.161"
 
 [target.'cfg(target_os = "macos")'.dependencies]

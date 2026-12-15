@@ -10,11 +10,9 @@ use bc_engine::{
     DisabledReason, DownloadEvent, Schedule, UpdateError, UpdateMode, UpdateSource, UpdateSummary,
     Updates, updates::UpdateInstaller,
 };
-#[cfg(any(windows, test))]
-use bc_update::VELOPACK_INSTALLATION;
 use bc_update::{
-    ARCHIVE_INSTALLATION, MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VerifiedManifest,
-    VerifyError, verify_manifest,
+    ARCHIVE_INSTALLATION, MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VELOPACK_INSTALLATION,
+    VerifiedManifest, VerifyError, verify_manifest,
 };
 use futures::future::BoxFuture;
 use http::{HeaderValue, header};
@@ -27,15 +25,19 @@ use std::{
 
 mod client;
 mod download;
-// Only Windows installs with Velopack so far (DSK-03g); the checks are
-// compiled and tested everywhere.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 mod installer;
 #[cfg(any(windows, test))]
 mod launch;
 #[cfg(windows)]
 pub use launch::start_windows_ui;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 mod recovery;
 pub use recovery::{Confirmation, StartupAction, begin_startup};
 #[cfg(test)]
@@ -74,15 +76,14 @@ pub fn is_packaged_build() -> bool {
 /// `main`, before GPUI: a hook may exit the process. Elsewhere and outside
 /// a Velopack installation it returns at once.
 pub fn run_installer_hooks() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     installer::run_hooks();
 }
 
 /// How this copy was installed: `velopack` from the Velopack setup, else
 /// `archive` (ZIP or tar.gz, also Cargo builds).
 pub fn installation() -> &'static str {
-    // TODO M0d: Velopack on macOS and Linux after a trial on each system.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if installer::is_installed() {
         return VELOPACK_INSTALLATION;
     }
@@ -91,6 +92,13 @@ pub fn installation() -> &'static str {
 
 /// This build's Rust target triple, as used in archive names.
 pub fn current_target() -> Option<Target> {
+    Some(Target {
+        triple: current_triple()?.into(),
+        installation: installation().into(),
+    })
+}
+
+fn current_triple() -> Option<&'static str> {
     let triple = if cfg!(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -122,10 +130,7 @@ pub fn current_target() -> Option<Target> {
     } else {
         return None;
     };
-    Some(Target {
-        triple: triple.into(),
-        installation: installation().into(),
-    })
+    Some(triple)
 }
 
 /// What a source needs. Production values come from [`source_for_this_build`].
@@ -140,7 +145,10 @@ pub struct UpdateConfig {
 }
 
 impl UpdateConfig {
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
     fn expected(&self) -> installer::Expected {
         installer::Expected {
             trusted_keys: self.trusted_keys.clone(),
@@ -180,7 +188,7 @@ fn production_config(installed: &str) -> Result<UpdateConfig, DisabledReason> {
 
 /// The installer for this installation. An archive is updated by hand.
 fn installer_for(config: &UpdateConfig) -> Option<Arc<dyn UpdateInstaller>> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if config.target.installation == VELOPACK_INSTALLATION {
         return Some(Arc::new(installer::VelopackInstaller {
             expected: config.expected(),
@@ -449,7 +457,6 @@ impl UpdateSource for GitHubSource {
         events: &'a (dyn Fn(DownloadEvent) + Send + Sync),
     ) -> BoxFuture<'a, Result<PathBuf, UpdateError>> {
         Box::pin(async move {
-            #[cfg(windows)]
             if self.config.target.installation == VELOPACK_INSTALLATION
                 && !self.config.allow_loopback_http
             {

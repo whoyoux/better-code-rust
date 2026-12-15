@@ -62,6 +62,9 @@ pub struct Startup {
     pub updates: AppUpdates,
     /// Commit a trial migration after GPUI draws the first frame.
     pub confirm_startup: Option<Box<dyn FnOnce() -> Result<(), String>>>,
+    /// Cocoa terminates the process without returning from Application::run.
+    #[cfg(target_os = "macos")]
+    pub on_terminate: Option<Box<dyn FnOnce()>>,
 }
 
 pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Startup) {
@@ -71,6 +74,21 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            #[cfg(target_os = "macos")]
+            {
+                // GPUI polls these futures after releasing all windows. Do the
+                // handover in one poll so the quit timeout cannot cut it short.
+                let mut shutdown = startup.on_terminate.take();
+                cx.on_app_quit(move |_| {
+                    let shutdown = shutdown.take();
+                    async move {
+                        if let Some(shutdown) = shutdown {
+                            shutdown();
+                        }
+                    }
+                })
+                .detach();
+            }
             theme::install(&startup.themes, cx);
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
             let (new, open, settings, files) = if cfg!(target_os = "macos") {

@@ -990,3 +990,80 @@ async fn a_crash_after_atomic_promotion_never_rolls_back_migrated_data() {
 
 #[path = "launch_tests.rs"]
 mod launch_tests;
+
+/// Only the updater is a stub. Exercise the real SDK's FileSource, choice of
+/// update/downgrade, private copy and command line, including paths with spaces.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn unix_installer_hands_off_verified_updates_and_offline_rollbacks() {
+    use std::os::unix::fs::PermissionsExt;
+    use velopack::locator::VelopackLocatorConfig;
+    for rollback in [false, true] {
+        let fixture = Fixture::new().await;
+        let ready = velopack_ready(&fixture).await;
+        let mut expected = fixture.config(VELOPACK_INSTALLATION).expected();
+        let checked = installer::check(&ready, &expected).unwrap();
+        if rollback {
+            expected.installed = Version::new(0, 4, 0);
+        }
+        let bin = fixture.dir.path().join("Better Code");
+        let updater = bin.join("Update");
+        let manifest = bin.join("sq.version");
+        let cache = fixture.dir.path().join("private cache");
+        fs::create_dir(&bin).unwrap();
+        fs::write(&manifest, format!(
+            "<package><metadata><id>better-code</id><version>{}</version><channel>{TRIPLE}</channel></metadata></package>",
+            expected.installed
+        )).unwrap();
+        fs::write(
+            &updater,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.tmp && mv args.tmp args\n",
+        )
+        .unwrap();
+        fs::set_permissions(&updater, fs::Permissions::from_mode(0o755)).unwrap();
+        let config = VelopackLocatorConfig {
+            RootAppDir: bin.clone(),
+            CurrentBinaryDir: bin.clone(),
+            ManifestPath: manifest,
+            UpdateExePath: updater,
+            PackagesDir: cache.clone(),
+            IsPortable: true,
+        };
+        let installer = installer::VelopackInstaller { expected };
+        assert!(
+            installer
+                .apply_package(&checked, rollback, !rollback, Some(config.clone()))
+                .is_err()
+        );
+        installer
+            .apply_package(&checked, rollback, rollback, Some(config))
+            .unwrap();
+        let args = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(args) = fs::read_to_string(bin.join("args")) {
+                    break args;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let copy = cache.join(NUPKG);
+        assert_eq!(fs::read(&copy).unwrap(), package_bytes());
+        assert_eq!(
+            args,
+            format!(
+                "apply\n--package\n{}\n--waitPid\n{}\n{}--root\n{}\n--packageDir\n{}\n",
+                copy.display(),
+                std::process::id(),
+                if rollback {
+                    ""
+                } else {
+                    "--silent\n--norestart\n"
+                },
+                bin.display(),
+                cache.display()
+            )
+        );
+    }
+}

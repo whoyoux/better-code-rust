@@ -134,8 +134,29 @@ fn main() -> anyhow::Result<()> {
             }) as bc_ui::SaveMode
         }),
     };
+    let engine = bc_app::engine(&runtime, store);
+    let shutdown = move || -> anyhow::Result<()> {
+        // GPUI has released the sessions. Join the runtime (including ACP
+        // drivers and their child guards) before closing the writer queue.
+        drop(runtime);
+        if let Some(sqlite) = sqlite {
+            coordinator
+                .install_on_exit(|| {
+                    sqlite
+                        .close_for_update()
+                        .map_err(|error| UpdateError::Storage(format!("{error:#}")))
+                })
+                .inspect_err(|_| {
+                    // The window is gone and release builds have no console.
+                    if let Some(path) = failed {
+                        let _ = std::fs::File::create_new(path);
+                    }
+                })?;
+        }
+        Ok(())
+    };
     bc_ui::run(
-        bc_app::engine(&runtime, store),
+        engine,
         &bc_agent::PROFILES,
         bc_ui::Startup {
             themes,
@@ -148,25 +169,16 @@ fn main() -> anyhow::Result<()> {
             color_mode,
             updates,
             confirm_startup,
+            #[cfg(target_os = "macos")]
+            on_terminate: Some(Box::new(move || {
+                if let Err(error) = shutdown() {
+                    eprintln!("Nie udało się przekazać aktualizacji: {error:#}");
+                }
+            })),
         },
     );
-    // GPUI has released the sessions. Join the runtime (including ACP
-    // drivers and their child guards) before closing the writer queue.
-    drop(runtime);
-    if let Some(sqlite) = sqlite {
-        coordinator
-            .install_on_exit(|| {
-                sqlite
-                    .close_for_update()
-                    .map_err(|error| UpdateError::Storage(format!("{error:#}")))
-            })
-            .inspect_err(|_| {
-                // The window is gone and release builds have no console.
-                if let Some(path) = failed {
-                    let _ = std::fs::File::create_new(path);
-                }
-            })?;
-    }
+    #[cfg(not(target_os = "macos"))]
+    shutdown()?;
     Ok(())
 }
 

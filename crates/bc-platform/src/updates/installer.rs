@@ -124,6 +124,9 @@ pub(crate) fn check(ready: &ReadyUpdate, expected: &Expected) -> Result<Checked,
     let channel = verify_velopack_index(index, &index_bytes, package, verified.version())
         .map_err(|error| UpdateError::Verification(error.to_string()))?
         .to_owned();
+    if channel != expected.target.triple {
+        return Err(rejected("kanał instalatora nie pasuje do platformy"));
+    }
     verify_package(&ready.package, &verified)?;
     Ok(Checked {
         folder,
@@ -150,6 +153,7 @@ pub(crate) fn verify_package(path: &Path, verified: &VerifiedManifest) -> Result
 /// --waitPid. Its SYNCHRONIZE-only handle cannot call GetExitCodeProcess.
 /// --wait opens the direct parent with QUERY_LIMITED_INFORMATION as well
 /// and checks creation times against PID reuse. Recheck when upgrading vpk.
+#[cfg(any(windows, test))]
 fn apply_command(
     updater: &Path,
     root: &Path,
@@ -172,17 +176,22 @@ fn apply_command(
     command
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) use velopack_installer::{VelopackInstaller, is_installed, run_hooks};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod velopack_installer {
     use super::*;
     use bc_engine::updates::UpdateInstaller;
+    #[cfg(windows)]
     use std::{os::windows::process::CommandExt, process::Stdio};
+    #[cfg(windows)]
+    use velopack::locator::{LocationContext, auto_locate_app_manifest};
     use velopack::{
-        UpdateCheck, UpdateManager, UpdateOptions,
-        locator::{LocationContext, auto_locate_app_manifest},
+        UpdateCheck, UpdateManager, UpdateOptions, locator::VelopackLocatorConfig,
         sources::FileSource,
     };
 
@@ -199,15 +208,31 @@ mod velopack_installer {
     /// the process, so this runs before GPUI. Updates are never applied here:
     /// only [`VelopackInstaller`] decides when, after checking the files.
     pub(crate) fn run_hooks() {
-        velopack::VelopackApp::build()
-            .set_auto_apply_on_startup(false)
-            .run();
+        #[cfg(windows)]
+        let app = velopack::VelopackApp::build();
+        #[cfg(unix)]
+        let app = {
+            let Ok(config) = unix::installation() else {
+                return;
+            };
+            if unix::prepare_cache(&config).is_err() {
+                return;
+            }
+            velopack::VelopackApp::build().set_locator(config)
+        };
+        app.set_auto_apply_on_startup(false).run();
     }
 
-    /// This program runs from a Velopack installation (`Update.exe` next to
-    /// `current\`), not from an archive or a Cargo build.
+    /// Only a Velopack installation has the matching updater and metadata.
     pub(crate) fn is_installed() -> bool {
-        auto_locate_app_manifest(LocationContext::FromCurrentExe).is_ok()
+        #[cfg(windows)]
+        {
+            auto_locate_app_manifest(LocationContext::FromCurrentExe).is_ok()
+        }
+        #[cfg(unix)]
+        {
+            unix::installation().is_ok()
+        }
     }
 
     pub(crate) struct VelopackInstaller {
@@ -221,8 +246,31 @@ mod velopack_installer {
             restart: bool,
             rollback: bool,
         ) -> Result<(), UpdateError> {
+            #[cfg(windows)]
+            let config = None;
+            #[cfg(unix)]
+            let config = Some(unix::installation()?);
+            self.apply_package(checked, restart, rollback, config)
+        }
+
+        pub(in crate::updates) fn apply_package(
+            &self,
+            checked: &Checked,
+            restart: bool,
+            rollback: bool,
+            config: Option<VelopackLocatorConfig>,
+        ) -> Result<(), UpdateError> {
+            #[cfg(windows)]
             let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)
                 .map_err(installer_error)?;
+            #[cfg(windows)]
+            let packages = locator.get_packages_dir();
+            #[cfg(unix)]
+            let packages = unix::prepare_cache(
+                config
+                    .as_ref()
+                    .ok_or_else(|| rejected("brak konfiguracji instalatora"))?,
+            )?;
             let options = UpdateOptions {
                 AllowVersionDowngrade: rollback,
                 ExplicitChannel: Some(checked.channel.clone()),
@@ -230,24 +278,31 @@ mod velopack_installer {
             };
             // The verified folder is the only source. Velopack copies the
             // package into its own `packages` directory from there.
-            let manager = UpdateManager::new(FileSource::new(&checked.folder), Some(options), None)
-                .map_err(installer_error)?;
+            let manager =
+                UpdateManager::new(FileSource::new(&checked.folder), Some(options), config)
+                    .map_err(installer_error)?;
+            if manager.get_current_version() != self.expected.installed
+                || manager.get_app_id() != bc_update::VELOPACK_PACK_ID
+            {
+                return Err(rejected("zmieniła się instalacja programu"));
+            }
             let info = match manager.check_for_updates().map_err(installer_error)? {
                 UpdateCheck::UpdateAvailable(info) => info,
                 _ => return Err(rejected("instalator nie widzi zweryfikowanej wersji")),
             };
             let package = checked.verified.package();
             let target = &info.TargetFullRelease;
-            if target.FileName != package.name()
+            if target.PackageId != bc_update::VELOPACK_PACK_ID
+                || target.FileName != package.name()
                 || target.Version != checked.verified.version().to_string()
                 || !info.DeltasToTarget.is_empty()
                 || info.IsDowngrade != rollback
             {
                 return Err(rejected("instalator wybrał inną paczkę"));
             }
-            // Update.exe applies the copy in `packages`. Check that copy too;
+            // The updater applies the copy in `packages`. Check that copy too;
             // replace a stale or changed one once.
-            let copy = locator.get_packages_dir().join(package.name());
+            let copy = packages.join(package.name());
             let mut attempts = 0;
             loop {
                 manager
@@ -262,21 +317,30 @@ mod velopack_installer {
                     }
                 }
             }
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            apply_command(
-                &locator.get_update_path(),
-                &locator.get_root_dir(),
-                &locator.get_packages_dir(),
-                &copy,
-                restart,
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| installer_error(error.into()))
+            #[cfg(unix)]
+            {
+                manager
+                    .wait_exit_then_apply_updates(target, !restart, restart, Vec::<String>::new())
+                    .map_err(installer_error)
+            }
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                apply_command(
+                    &locator.get_update_path(),
+                    &locator.get_root_dir(),
+                    &locator.get_packages_dir(),
+                    &copy,
+                    restart,
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| installer_error(error.into()))
+            }
         }
     }
 

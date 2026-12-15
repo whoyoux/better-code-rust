@@ -556,11 +556,12 @@ mod tests {
     #[test]
     fn velopack_packages_get_signed_entries_with_their_index() -> Result<()> {
         let dist = dist("1.4.0", &TRIPLES)?;
-        let triple = "x86_64-pc-windows-msvc";
-        let out = tempfile::tempdir()?;
-        crate::velopack::fake_output(out.path(), "1.4.0", triple, |_| {});
-        for file in crate::velopack::collect(out.path(), "1.4.0", triple)? {
-            crate::publish(&file, dist.path())?;
+        for (triple, _) in TRIPLES {
+            let out = tempfile::tempdir()?;
+            crate::velopack::fake_output(out.path(), "1.4.0", triple, |_| {});
+            for file in crate::velopack::collect(out.path(), "1.4.0", triple)? {
+                crate::publish(&file, dist.path())?;
+            }
         }
         let key = test_key();
         manifest("v1.4.0", dist.path(), Some(&key), &mut Vec::new())?;
@@ -571,44 +572,46 @@ mod tests {
             draft: false,
             prerelease: false,
         };
-        let target = Target {
-            triple: triple.into(),
-            installation: VELOPACK_INSTALLATION.into(),
-        };
-        let installed = Version::new(1, 3, 9);
-        let update = verify_manifest(
-            &bytes,
-            &sig,
-            &[public_of(&key)],
-            release,
-            &installed,
-            &target,
-        )?;
-        let index = update.index().context("index")?;
-        assert_eq!(index.name(), "releases.x86_64-pc-windows-msvc.json");
-        let index_bytes = fs::read(dist.path().join(index.name()))?;
-        assert_eq!(
-            verify_velopack_index(index, &index_bytes, update.package(), update.version())?,
-            triple
-        );
-        let package = crate::velopack::package_name("1.4.0", triple);
-        update
-            .package()
-            .verify_reader(&package, File::open(dist.path().join(&package))?)?;
-        // The archive for the same triple stays a separate entry.
-        let archive = Target {
-            triple: triple.into(),
-            installation: ARCHIVE_INSTALLATION.into(),
-        };
-        let update = verify_manifest(
-            &bytes,
-            &sig,
-            &[public_of(&key)],
-            release,
-            &installed,
-            &archive,
-        )?;
-        assert!(update.index().is_none());
+        for (triple, _) in TRIPLES {
+            let target = Target {
+                triple: triple.into(),
+                installation: VELOPACK_INSTALLATION.into(),
+            };
+            let installed = Version::new(1, 3, 9);
+            let update = verify_manifest(
+                &bytes,
+                &sig,
+                &[public_of(&key)],
+                release,
+                &installed,
+                &target,
+            )?;
+            let index = update.index().context("index")?;
+            assert_eq!(index.name(), format!("releases.{triple}.json"));
+            let index_bytes = fs::read(dist.path().join(index.name()))?;
+            assert_eq!(
+                verify_velopack_index(index, &index_bytes, update.package(), update.version())?,
+                triple
+            );
+            let package = crate::velopack::package_name("1.4.0", triple);
+            update
+                .package()
+                .verify_reader(&package, File::open(dist.path().join(&package))?)?;
+            // The archive for the same triple stays a separate entry.
+            let archive = Target {
+                triple: triple.into(),
+                installation: ARCHIVE_INSTALLATION.into(),
+            };
+            let update = verify_manifest(
+                &bytes,
+                &sig,
+                &[public_of(&key)],
+                release,
+                &installed,
+                &archive,
+            )?;
+            assert!(update.index().is_none());
+        }
         Ok(())
     }
 

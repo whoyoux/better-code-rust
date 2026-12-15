@@ -51,31 +51,30 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release packaging
         run: cargo xtask test-release
-      # DSK-03d: the Velopack package (Setup.exe, *-full.nupkg and its index)
-      # next to the ZIP. vpk is a .NET tool installed only for this job; it
-      # must match the velopack crate in bc-platform.
-      # TODO M0d: macOS (after notarization) and Linux (AppImage) once the
-      # update has been tried on each system.
+      # Keep the CLI in sync with the velopack dependency in bc-platform.
       - name: Install vpk for the Velopack package
-        if: runner.os == 'Windows'
         shell: bash
         run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install -y --no-install-recommends squashfs-tools
+          fi
           dotnet tool install vpk --version 1.2.161 --tool-path "$RUNNER_TEMP/vpk"
-          echo "VPK=$RUNNER_TEMP/vpk/vpk.exe" >> "$GITHUB_ENV"
-          echo "VELOPACK=--velopack" >> "$GITHUB_ENV"
+          tool="$RUNNER_TEMP/vpk/vpk"
+          if [[ "$RUNNER_OS" == Windows ]]; then tool+=".exe"; fi
+          echo "VPK=$tool" >> "$GITHUB_ENV"
       - name: Build native archive
         if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
         shell: bash
-        run: cargo xtask release ${VELOPACK:-}
+        run: cargo xtask release --velopack
       - name: Build versioned application archive
         if: github.ref_type == 'tag' && runner.os != 'macOS'
         shell: bash
-        run: cargo xtask release --tag "$GITHUB_REF_NAME" ${VELOPACK:-}
+        run: cargo xtask release --tag "$GITHUB_REF_NAME" --velopack
       - name: Stage macOS app without signing credentials
         if: runner.os == 'macOS' && env.MAC_MODE != 'adhoc'
         shell: bash
         run: |
-          args=(--stage-macos "$RUNNER_TEMP/unsigned")
+          args=(--velopack --stage-macos "$RUNNER_TEMP/unsigned")
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
           cargo xtask release "${args[@]}"
       - name: Sign macOS app and verify the final ZIP
@@ -88,6 +87,12 @@ jobs:
           APPLE_API_ISSUER: ${{ env.MAC_MODE == 'notarized' && secrets.APPLE_API_ISSUER || '' }}
         # Use the binary built above. Cargo and build scripts must not inherit credentials.
         run: ./target/debug/xtask sign-macos "$RUNNER_TEMP/unsigned" --mode "$MAC_MODE"
+      - name: Verify the macOS update after exit
+        if: runner.os == 'macOS'
+        run: bash scripts/tests/velopack-macos.sh
+      - name: Verify the AppImage update after exit
+        if: runner.os == 'Linux'
+        run: bash scripts/tests/velopack-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: better-code-${{ matrix.os }}-${{ github.sha }}
@@ -142,6 +147,24 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo build --locked -p xtask
+      - name: Require all three update channels before signing
+        if: steps.update-key.outputs.sign == 'true'
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            stem="better-code-${TAG#v}-$target"
+            case "$target" in
+              *linux*) files=("$stem.tar.gz" "better-code-$target.AppImage") ;;
+              *windows*) files=("$stem.zip" "better-code-$target-Setup.exe") ;;
+              *darwin) files=("$stem.zip") ;;
+            esac
+            for file in "${files[@]}" "$stem-full.nupkg" "releases.$target.json"; do
+              test -s "$file"
+              sha256sum "$file" | cmp - "$file.sha256"
+            done
+          done
       - name: Sign update-v1.json for the downloaded archives
         if: steps.update-key.outputs.sign == 'true'
         env:
@@ -175,7 +198,11 @@ jobs:
 
           Zainstaluj Node.js 22+ z npm. W aplikacji otwórz Ustawienia → Dostawcy,
           zainstaluj wybrane adaptery ACP i zaloguj się narzędziami dostawców.
-          Każda paczka zawiera `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
+          Archiwa zawierają `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
+          Na macOS przenieś rozpakowaną aplikację do zapisywalnego folderu Aplikacje.
+          Na Linuksie nadaj plikowi `.AppImage` prawo wykonania. Te dwie wersje
+          instalują aktualizacje po zamknięciu. Archiwa tar.gz i ZIP dla Windows
+          wymagają ręcznej podmiany.
           NOTES
           if compgen -G "dist/*-Setup.exe" > /dev/null; then
             echo "Plik \`*-Setup.exe\` instaluje Better Code dla Windows bez uprawnień administratora, z aktualizacjami po zamknięciu aplikacji. Pliki \`*-full.nupkg\` i \`releases.*.json\` służą aktualizacjom." >> notes.md

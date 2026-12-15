@@ -125,9 +125,11 @@ Wystarczy stabilny Rust z Cargo obsługującym edycję 2024, komponentami
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
+cargo test --locked -p bc-app --example install_agents
+cargo xtask test-release
+cargo build --locked -p bc-app --features bc-ui/visual-test --bin better-code --example acp_probe
 ```
 
 [Konfiguracja GitHub Actions](.github/workflows/ci.yml) przewiduje te kontrole
@@ -150,18 +152,31 @@ oraz plik `.sha256`. Nazwa zawiera wersję pakietu i docelową platformę Rust.
 
 Archiwum zawiera program z `bc-app` i instrukcję. Adaptery instaluje się z Ustawień.
 
-| Platforma | Paczka aplikacji |
-|---|---|
-| Windows x64 | ZIP z `better-code.exe` |
-| macOS arm64 | ZIP z `Better Code.app` i opisem podpisu w `MACOS.txt` |
-| Linux x64 | tar.gz z `better-code` |
+Aby zbudować także paczki do automatycznych aktualizacji, zainstaluj narzędzie
+.NET `dotnet tool install --global vpk --version 1.2.161` i uruchom
+`cargo xtask release --velopack`. Program `vpk` musi być w `PATH` lub pod
+ścieżką wskazaną przez `VPK`. Na Linuksie potrzebny jest też `mksquashfs`
+z pakietu `squashfs-tools`.
+
+| Platforma | Zwykłe archiwum | Instalacja z aktualizacjami w kompilacji `--velopack` |
+|---|---|---|
+| Windows x64 | ZIP z `better-code.exe` | Uruchom `*-Setup.exe`. |
+| macOS arm64 | ZIP z `Better Code.app` i `MACOS.txt` | Rozpakuj ZIP i przenieś aplikację z `UpdateMac` do zapisywalnego folderu Aplikacje. |
+| Linux x64 | tar.gz z `better-code` | Zapisz `.AppImage` w swoim katalogu, nadaj mu prawo wykonania (`chmod +x`) i uruchom. |
+
+Każdy kanał Velopack ma osobny indeks `releases.<platforma>.json` i pełną
+paczkę `*-full.nupkg`. Po zbudowaniu można sprawdzić podmianę bez kont
+dostawców poleceniem `bash scripts/tests/velopack-macos.sh` na Macu lub
+`bash scripts/tests/velopack-linux.sh` na Linuksie. W `dist/` pozostaw zestaw
+dla jednej wersji. [Zakres prób](docs/testy/dsk-03g.md).
 
 Windows i Linux nie mają jeszcze podpisu wydawcy.
 
 **Podpis macOS.** W CI [moduł podpisywania](xtask/src/macos.rs) importuje
 certyfikat Developer ID Application do tymczasowego pęku kluczy na runnerze, podpisuje
-aplikację z hardened runtime, wysyła ją do notaryzacji, zszywa bilet i sprawdza podpis,
-`stapler validate` oraz Gatekeepera (`spctl`) na kopii rozpakowanej z końcowego ZIP-a.
+najpierw `UpdateMac`, potem aplikację z hardened runtime. Po notaryzacji dołącza
+bilet Apple, uaktualnia paczkę i indeks, a następnie sprawdza podpis,
+`stapler validate` oraz Gatekeepera (`spctl`) na kopiach z końcowego ZIP-a i z paczki aktualizacji.
 Tag wymaga notaryzacji. Ręczne uruchomienie na `main` pozwala wybrać `adhoc`,
 `developer-id` albo `notarized`. Sekrety repozytorium: `CSC_LINK` (P12 w base64),
 `CSC_KEY_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
@@ -188,10 +203,17 @@ wydanie stabilne z podpisanym `update-v1.json` (klucz w sekrecie
 wydania aplikacja proponuje jako aktualizacje. Tag z przyrostkiem, na przykład
 `v0.3.0-rc.1`, daje wersję testową (pre-release) bez manifestu.
 
-**Plan na pierwsze wydanie aplikacji.** Po zainstalowaniu Better Code program
-ma pobierać podpisane aktualizacje w tle i instalować je po bezpiecznym
-zakończeniu pracy. Użytkownik będzie mógł też wybrać „Uruchom ponownie teraz”.
-Obecne paczki testowe z Actions nie są źródłem aktualizacji.
+**Aktualizacje.** W stabilnym wydaniu `v0.3.0` automatyczną podmianę obsługuje
+tylko instalacja przez Setup.exe. Na macOS i Linuksie pierwszą stabilną wersję
+z obsługą Velopack trzeba będzie zainstalować ręcznie. Paczki testowe z Actions
+nie są źródłem aktualizacji.
+
+W Ustawieniach → Aktualizacje można zmienić domyślny tryb automatyczny.
+Przed instalacją Better Code sprawdza podpis Ed25519 manifestu, indeks, wersję
+i SHA-256 paczki oraz zachowuje podpisaną paczkę bieżącej wersji do odzyskiwania.
+Po zamknięciu sesji i SQLite instalator czeka na zakończenie procesu. Restart
+wymaga wybrania go w aplikacji. Po dwóch nieudanych startach nowej wersji
+kolejny start może przywrócić poprzednią wersję z lokalnej kopii.
 
 Testy `cargo xtask test-release` korzystają z tymczasowych projektów Cargo.
 Sprawdzają m.in. uruchomienie programu po rozpakowaniu, sumę kontrolną,

@@ -81,7 +81,7 @@ fn the_index_written_by_vpk_names_the_channel() {
 
 #[test]
 fn another_version_file_kind_or_hash_in_the_index_blocks_installation() {
-    let edits: [(&str, Value); 8] = [
+    let edits: [(&str, Value); 9] = [
         ("Version", "0.3.1".into()),
         ("Version", "0.3.0+other".into()),
         ("Type", "Delta".into()),
@@ -92,6 +92,7 @@ fn another_version_file_kind_or_hash_in_the_index_blocks_installation() {
         ("SHA256", sha256(b"other").into()),
         ("Size", (PACKAGE_BYTES.len() + 1).into()),
         ("PackageId", "../other".into()),
+        ("PackageId", "other".into()),
         ("sha256", sha256(b"other").into()),
     ];
     for (field, value) in edits {

@@ -251,7 +251,7 @@ pub fn begin_startup(data: &Path, version: &str) -> Result<StartupAction> {
     if !data.join("recovery/attempt.json").try_exists()? {
         return Ok(normal(None));
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if let Ok(config) = production_config(version)
         && config.target.installation == VELOPACK_INSTALLATION
     {
@@ -264,6 +264,7 @@ pub fn begin_startup(data: &Path, version: &str) -> Result<StartupAction> {
             Ok(())
         });
     }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = version;
     anyhow::bail!("Dokończ aktualizację w zainstalowanej wersji Better Code.")
 }

@@ -1,5 +1,7 @@
 //! Sign the completed bundle, then validate the exact ZIP delivered to users.
 mod credentials;
+mod velopack;
+pub use velopack::prepare_velopack;
 
 use anyhow::{Context, Result, ensure};
 use std::env;
@@ -39,7 +41,7 @@ impl Mode {
 
 type Runner<'a> = dyn FnMut(&mut Command) -> Result<Vec<u8>> + 'a;
 
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     for key in credentials::SECRET_NAMES {
         cmd.env_remove(key);
@@ -122,16 +124,23 @@ fn sign_and_package(
         "Missing Apple notarization credentials"
     );
     let app = folder.join(APP);
-    let mut sign = command("codesign");
-    sign.arg("--force");
-    if mode == Mode::Adhoc {
-        sign.args(["--sign", "-"]);
-    } else {
-        sign.args(["--options", "runtime", "--timestamp", "--sign"])
-            .arg(identity);
+    let with_updates = velopack::enabled(folder)?;
+    let mut sign = |path: &Path| -> Result<()> {
+        let mut cmd = command("codesign");
+        cmd.arg("--force");
+        if mode == Mode::Adhoc {
+            cmd.args(["--sign", "-"]);
+        } else {
+            cmd.args(["--options", "runtime", "--timestamp", "--sign"])
+                .arg(identity);
+        }
+        run(cmd.arg(path))?;
+        verify(path, mode, run)
+    };
+    if with_updates {
+        sign(&app.join(velopack::UPDATER))?;
     }
-    run(sign.arg(&app))?;
-    verify(&app, mode, run)?;
+    sign(&app)?;
 
     fs::create_dir_all(dist)?;
     let scratch = tempfile::tempdir_in(dist)?;
@@ -151,16 +160,28 @@ fn sign_and_package(
         .arg(&archive)
         .arg(&extracted))?;
     let unpacked = extracted.join(name).join(APP);
-    verify(&unpacked, mode, run)?;
-    if mode == Mode::Notarized {
-        run(command("xcrun")
-            .args(["stapler", "validate"])
-            .arg(&unpacked))?;
-        run(command("spctl")
-            .args(["--assess", "--type", "execute", "--verbose=4"])
-            .arg(&unpacked))?;
+    if with_updates {
+        velopack::check_layout(&unpacked)?;
+    }
+    verify_distribution(&unpacked, mode, run)?;
+    if with_updates {
+        velopack::publish(folder, scratch.path(), dist, mode, run)?;
     }
     crate::publish(&archive, dist)
+}
+
+fn verify_distribution(unpacked: &Path, mode: Mode, run: &mut Runner<'_>) -> Result<()> {
+    verify(unpacked, mode, run)?;
+    if unpacked.join(velopack::UPDATER).is_file() {
+        verify(&unpacked.join(velopack::UPDATER), mode, run)?;
+    }
+    if mode == Mode::Notarized {
+        run(command("xcrun").args(["stapler", "validate"]).arg(unpacked))?;
+        run(command("spctl")
+            .args(["--assess", "--type", "execute", "--verbose=4"])
+            .arg(unpacked))?;
+    }
+    Ok(())
 }
 
 /// Local builds use the user's existing identity and optional keychain profile.

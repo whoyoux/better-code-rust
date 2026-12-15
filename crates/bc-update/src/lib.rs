@@ -373,7 +373,7 @@ pub fn verify_velopack_index<'a>(
     let listed = Version::parse(&asset.version).map_err(|_| VerifyError::IndexMismatch)?;
     let sha256 = hex::decode(&asset.sha256).map_err(|_| VerifyError::IndexMismatch)?;
     if asset.kind != "Full"
-        || !valid_identifier(&asset.package_id)
+        || asset.package_id != VELOPACK_PACK_ID
         || listed != *version
         || asset.version != version.to_string()
         || asset.file_name != package.name

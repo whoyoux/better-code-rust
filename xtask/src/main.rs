@@ -16,7 +16,7 @@ use std::{
 
 const HELP: &str = "\
 cargo xtask release [--tag vVERSION] [--macos-sign | --notary-profile NAME | --stage-macos DIR]
-                    [--velopack]   (Windows: also the Velopack package; vpk from VPK or PATH)
+                    [--velopack]   (also the Velopack package; vpk from VPK or PATH)
 cargo xtask test-release
 cargo xtask install-agents [claude] [codex] [kilo]
 cargo xtask sign-macos DIR --mode developer-id|notarized   (GitHub Actions only)
@@ -165,11 +165,6 @@ impl Options {
             opts.stage.is_none() || (!opts.sign && opts.profile.is_none()),
             "Staging and signing are separate steps"
         );
-        // TODO M0d: macOS (.app, after notarization) and Linux (AppImage).
-        ensure!(
-            !opts.velopack || cfg!(windows),
-            "--velopack is tried only on Windows so far"
-        );
         Ok(opts)
     }
 }
@@ -307,18 +302,23 @@ fn release(opts: Options) -> Result<()> {
     let artifact = build(&package, host)?;
     let name = if is_app { "better-code" } else { "bc-core" };
     let stem = format!("{name}-{}-{host}", package.version);
+    let stage_app = |folder: &Path| -> Result<()> {
+        fs::create_dir(folder)?;
+        package::stage(root, folder, &artifact, &package.version, is_app)?;
+        if mac_app && opts.velopack {
+            macos::prepare_velopack(root, folder, &package.version, host)?;
+        }
+        Ok(())
+    };
     if let Some(stage) = opts.stage {
         fs::create_dir_all(&stage)?;
-        let folder = stage.join(stem);
-        fs::create_dir(&folder)?;
-        return package::stage(root, &folder, &artifact, &package.version, is_app);
+        return stage_app(&stage.join(stem));
     }
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     let temp = tempfile::tempdir_in(&dist)?;
     let folder = temp.path().join(stem);
-    fs::create_dir(&folder)?;
-    package::stage(root, &folder, &artifact, &package.version, is_app)?;
+    stage_app(&folder)?;
     if mac_app {
         let mode = if opts.profile.is_some() {
             Mode::Notarized
