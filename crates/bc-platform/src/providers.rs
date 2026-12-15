@@ -154,13 +154,22 @@ pub fn node_error(check: NodeCheck) -> anyhow::Error {
     }
 }
 
+/// Where the providers' tools keep the account, when not in the usual place.
+const ACCOUNT_FOLDERS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"];
+
 /// Node.js with the adapter's script: the command that serves ACP without
-/// the profile's own arguments.
+/// the profile's own arguments. A terminal does not inherit our environment, so
+/// the command names the folders itself; otherwise it would sign in or out of
+/// another account than the one the app uses.
 pub fn adapter_command(node: &Node, adapter: &Adapter, profile: Profile) -> CommandLine {
     CommandLine {
         program: node.program.clone(),
         args: vec![adapter.script(profile.entry).to_string_lossy().into_owned()],
-        env: Vec::new(),
+        env: ACCOUNT_FOLDERS
+            .iter()
+            .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+            .filter(|(_, folder)| !folder.is_empty())
+            .collect(),
         cwd: None,
     }
 }
