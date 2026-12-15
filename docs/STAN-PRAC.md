@@ -1,6 +1,6 @@
 # Better Code Rust · stan prac
 
-Stan kodu po `291357e`, 15 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.2.1` (13 grudnia 2026 r.) obejmuje wszystko do poprawek po próbie na Macu; `v0.2.0` kończy się na czcionkach jak w T3 Code, a `v0.1.0` odpowiada `a7f2e2c`.
+Stan kodu po `9d9e01c`, 15 grudnia 2026 r. Identyfikatory funkcji, granice pakietów i kryteria odbioru opisuje [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#plan). Wersja testowa `v0.2.1` (13 grudnia 2026 r.) obejmuje wszystko do poprawek po próbie na Macu; `v0.2.0` kończy się na czcionkach jak w T3 Code, a `v0.1.0` odpowiada `a7f2e2c`.
 
 **15 grudnia 2026 r.** Właściciel sam uruchamia podzadania w osobnych wątkach. Agent wykonuje bieżące zlecenie samodzielnie, przygotowuje krótkie prompty i nie uruchamia subagentów ani nowych wątków. Te zasady mają pierwszeństwo przed opisem delegowania w procesie pracy. Każdy nowy tag i wydanie wymagają osobnej zgody. Za zgodą właściciela opublikowano [stabilne wydanie v0.3.1](https://github.com/whoyoux/better-code-rust/releases/tag/v0.3.1) z `c497a0c`, bo od `v0.2.0` do `v0.3.0` nie działała instalacja adaptera z aplikacji (poprawka `3417fbe`). [Release builds](https://github.com/whoyoux/better-code-rust/actions/runs/49552278647) zielone na trzech systemach. Sprawdzone na MacBooku: sumy paczek, podpis manifestu, notaryzacja i instalacja adaptera Claude w wydanej aplikacji. Wydanej wersji nie uruchomiono na Windows ani Linuksie i nie sprawdzono aktualizacji z `v0.3.0`. Nadal brak potwierdzenia kopii klucza aktualizacji poza MacBookiem w dyspozycji właściciela.
 
@@ -104,11 +104,35 @@ Każdy wiersz stanowi niezależny zakres pierwszej zmiany. Przy przejęciu wpisz
 | TML-04 · kolorowanie kodu (P0) | Jedno kolorowanie składni dla panelu plików, bloków kodu w rozmowie i różnic. Kolory z tokenów `app.syntax.*`, które motywy już mają, ale których nic nie używa. Sprawdzić `syntect` z GPUI Kit (ok. 200 języków, mały rozmiar) i porównać z `tree-sitter` czas budowania oraz rozmiar paczki. | Rust, TypeScript, JSON, Python i Markdown mają kolory we wszystkich trzech miejscach. Zmiana motywu od razu zmienia kolory. Duży plik nie zatrzymuje okna, pomiar w raporcie. | Gotowe `56ca432`: [kolorowanie](../crates/bc-ui/src/code.rs) na `syntect` i `two-face`, wspólne dla panelu, bloków rozmowy i różnic. Program rośnie o 1,6 MB, a budowanie o 9 s; wszystkie języki `tree-sitter` dodałyby 51 MB ([pomiary i porównanie](testy/tml-04.md)). Pliki, różnice i początek bloku czyta wątek w tle. MacBook M1, release: plik 2 MB i blok dopisywany do 47 KB bez klatki powyżej 16,7 ms, cztery bloki po 44 KB naraz do 22,7 ms (bez kolorów 20,4 ms). Zrzuty w obu językach i obu motywach, także po zmianie motywu w otwartym oknie, pełne sprawdzenie, `BC_UI_EDGE=drag` i `BC_UI_LONG=live` na atrapie ACP. Licencje składni są w paczce (`LICENSE-Syntaxes.txt`). [Rust](https://github.com/whoyoux/better-code-rust/actions/runs/49613237799) i [Release builds](https://github.com/whoyoux/better-code-rust/actions/runs/49613237780) zielone na trzech systemach. Nieudana próba okna (`visual-test`) nie wywołuje już systemowego komunikatu o awarii (`9d9e01c`). Nie sprawdzono Windows na urządzeniu ani prawdziwych agentów. Brakuje kolorów dla PowerShell (TML-04b). | Opus / kolorowanie kodu · `main` |
 | TML-04b · kolory PowerShell (P1) | Zestaw `two-face` bez biblioteki w C nie zawiera składni PowerShell. Znaleźć definicję na wolnej licencji, która działa z `fancy-regex`, i dołączyć ją do zestawu. Zmierzyć czas startu. | Pliki `.ps1` i bloki `powershell` mają kolory, licencja jest w paczce. | Wolne. | – |
 | TML-04c · kopiowanie bloku kodu (P0) | Przycisk „Kopiuj” na bloku kodu w rozmowie, przewidziany w planie §C przy TML-04. GPUI Kit ma do tego `code_block_actions`. | Przycisk kopiuje sam kod, bez znaczników. Zrzut w obu językach. | Wolne. | – |
-| GIT-11 · edycja plików (P0) | Edytor z GPUI Kit zamiast podglądu: numery wierszy, zaznaczanie, cofanie, wyszukiwanie, zapis skrótem i znak niezapisanych zmian. Kontrola rewizji przez usługę dokumentów. Plan §6.8. Najpierw PNL-05c i TML-04. | Zmiana pliku na dysku lub przez agenta przed zapisem daje konflikt, nie nadpisanie. Pytanie przy zamknięciu z niezapisanym tekstem. | Wolne. | – |
+| TML-04d · pamięć przy długim bloku kodu (P2) | Blok dopisywany do 47 KB w 240 krokach zajmuje 603 MiB, a bez kolorów 282 MiB ([pomiar](testy/tml-04.md)). Ustalić, co trzyma pamięć: nasz kod czy układ tekstu w GPUI Kit. | Przyczyna opisana w raporcie, a jeśli jest po naszej stronie, poprawka z pomiarem przed i po. | Wolne. | – |
+| GIT-11 · edycja plików (P0) | Edytor z GPUI Kit zamiast podglądu: numery wierszy, zaznaczanie, cofanie, wyszukiwanie, zapis skrótem i znak niezapisanych zmian. Kontrola rewizji przez usługę dokumentów. Plan §6.8. PNL-05c i TML-04 gotowe. [Wskazówki](#wskazówki-do-git-11-i-set-09). | Zmiana pliku na dysku lub przez agenta przed zapisem daje konflikt, nie nadpisanie. Pytanie przy zamknięciu z niezapisanym tekstem. | Wolne. | – |
 | SET-09 · motywy z VS Code (P1) | Wczytanie pliku JSON motywu VS Code w Ustawienia → Wygląd i zapis jako motyw aplikacji. `colors` trafiają do tokenów okna, paska bocznego, rozmowy, edytora, różnic i terminala, a `tokenColors` do `app.syntax.*`. W razie potrzeby dodać tokeny edytora (aktywny wiersz, numery wierszy). Brakujące kolory z motywu bazowego, komentarze w JSON i `include` obsłużone. Pobieranie z Open VSX osobno, później. Po TML-04. | Popularny motyw ciemny i jasny po wczytaniu przypominają VS Code na zrzutach obok siebie. Zły plik pokazuje błąd i zostawia obecny wygląd. Motyw zostaje po restarcie. | Wolne. | – |
 | M1 · przegląd P0 | Porównać z kodem pozostałe pozycje P0, m.in. AGT-30 (pliki i terminal klienta ACP) oraz SET-02 i SET-03 (schemat i przeładowanie ustawień). | Każda pozycja P0 ma stan i odnośnik do kodu albo wolne zadanie. | Wolne. | – |
 
 Jedna osoba scala wspólne punkty integracji w `bc-engine`, `bc-app` i `bc-ui/src/{lib,view}.rs` oraz uzgadnia zmiany w `Cargo.lock`. Panel plików może połączyć statusy Git i dokumenty po ustaleniu wspólnego sposobu identyfikowania ścieżek względem projektu. Prace nad DSK-03 można zacząć od lokalnych próbek manifestu i testowych kluczy zgodnie z §6.14.
+
+### Wskazówki do GIT-11 i SET-09
+
+Ustalone 15 grudnia 2026 r. przy PNL-05c i TML-04. Kolejność: GIT-11, potem SET-09. Przed SET-09 zapytaj właściciela o zgodę.
+
+**GIT-11 · edycja plików**
+
+- [`DocumentService`](../crates/bc-platform/src/files/mod.rs) ma `read_document` (tekst, BOM, końce wierszy, rewizja, limit 2 MiB) i `check_revision`. **Zapisu jeszcze nie ma.** Trzeba dodać go według planu §6.8: w tle, do pliku obok celu i z podmianą, z zachowaniem BOM, końców wierszy i uprawnień, z konfliktem przy nieaktualnej rewizji. Błąd zostawia bufor zmieniony, a wynik zapisu rewizji N nie czyści zmian N+1.
+- Podgląd do zastąpienia to `Shown::Lines` i `preview()` w [files.rs](../crates/bc-ui/src/files.rs). Panel odświeża się po turze i po narzędziu agenta, więc odświeżenie nie może skasować niezapisanego tekstu.
+- GPUI Kit ma `Editor` i `EditorState`. Własne kolory podłącza się przez `InputHighlighter` i `set_highlighter_factory` (`gpui-base`, moduł `input`). Czytanie składni i nazwy kolorów są w [code.rs](../crates/bc-ui/src/code.rs): `Language::of_file`, `Parser`, `Kind`. Tego połączenia jeszcze nie próbowano. TypeScript czyta się ok. 100 KB/s, więc po każdej zmianie trzeba czytać w tle i tylko od zmienionego miejsca.
+- Cechy `syntect` i `tree-sitter` w GPUI Kit zostają wyłączone.
+
+**SET-09 · motywy z VS Code**
+
+- `kind_of` w [code.rs](../crates/bc-ui/src/code.rs) zamienia zakresy TextMate na tokeny `app.syntax.*`. `tokenColors` używa tych samych nazw zakresów, więc import może iść w tę samą stronę.
+- Po zmianie motywu `theme::apply` od razu przekazuje kolory do bloków kodu (`code::give`).
+
+**Próby w oknie**
+
+- Tryby opisują [visual.rs](../crates/bc-ui/src/visual.rs) i pliki w `crates/bc-ui/src/visual/`: `BC_UI_CODE=show|diffs|large`, `BC_UI_EDGE=drag|restored`, `BC_UI_LONG=live`.
+- Atrapa ACP: skopiuj `scripts/tests/mock-acp.cjs` do `$BETTER_CODE_AGENTS_DIR/v2/claude/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`, a obok `dist` połóż `package.json` z polami `name` i `version`.
+- `BC_UI_LONG=live` wymaga za każdym razem świeżego katalogu danych (`long_history 5000`), bo próba dopisuje tury bez kosztu i druga kończy się błędem.
+- Próby otwierają okna na Macu właściciela.
 
 ## Poprawki po próbie v0.2.0 na Macu · 13 grudnia 2026
 
