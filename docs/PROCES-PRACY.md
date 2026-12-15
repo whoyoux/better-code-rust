@@ -53,7 +53,7 @@ Nie commituj i nie wypychaj (chyba że zlecenie mówi inaczej)
 Raport: zmienione pliki, publiczne API, wyniki testów, czego nie sprawdzono, potrzebne zmiany we wspólnych plikach
 ```
 
-Testy na innym urządzeniu (MacBook, Linux) zleca się subagentowi uruchomionemu na tym urządzeniu. Wynik trafia do raportu w `docs/testy/`.
+Pierwszym celem jest macOS, drugim Windows. Prób na Linuksie na razie nie zlecamy. Testy na innym urządzeniu zleca się subagentowi uruchomionemu na tym urządzeniu. Wynik trafia do raportu w `docs/testy/`.
 
 **Gdzie kompilować.** Właściciel pracuje na swoim PC z Windows, więc kompilacja i testy nie mogą go spowalniać. Subagentów i pełne sprawdzenie uruchamiaj na MacBooku: środowisko T3 „MacBook Air (Kamil)”, repozytorium `/Users/whx/.t3/projects/better-code-rust`. Pomiar z 13 grudnia 2026 r. na M1: przebudowa pakietów projektu po zmianie trwa 3 s, Clippy 18 s, a wszystkie testy 9 s. Integrację z PC sprawdzaj po wypchnięciu na tymczasową gałąź `integracja/<zadania>`. Gałąź usuń po scaleniu z `main`. Na Windows kompiluj tylko, gdy zadanie wymaga tego systemu (np. próba instalatora), z mniejszą liczbą wątków (`CARGO_BUILD_JOBS`). Wynik na Windows sprawdza też CI.
 
@@ -90,7 +90,7 @@ Jeśli kończysz sesję w trakcie pracy, zostaw wiersz „W toku” z notatką: 
 
 1. Opisowe commity po angielsku, w trybie rozkazującym, jeden zakres na commit. Stopkę współautorstwa dodaj zgodnie z ustawieniami swojego narzędzia.
 2. Wypychaj na `main` (taka jest zgoda właściciela dla tego repozytorium), chyba że właściciel poprosi o gałąź lub PR.
-3. Poczekaj na CI (`Rust` i `Release builds`) na Windows, macOS i Linuksie. Czerwone CI naprawiasz od razu.
+3. Poczekaj na CI (`Rust` i `Release builds`). Czerwony macOS lub Windows naprawiasz od razu. Linux jest odłożony decyzją z 15 grudnia 2026 r.: jego błąd zapisz w stanie prac i idź dalej.
 
 ### 7. Raport dla właściciela
 

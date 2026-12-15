@@ -68,16 +68,16 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | G. Panele (terminal, pliki, przeglądarka) | PNL | 14 | 2 | 2 | 4 | 6 | 0 |
 | H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
 | I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
-| J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 5 | 4 | 3 | 1 |
+| J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 6 | 3 | 3 | 1 |
 | K. Zużycie i koszty | USG | 5 | 0 | 1 | 3 | 1 | 0 |
 | L. Głos | VOI | 3 | 0 | 0 | 0 | 3 | 0 |
 | M. Automatyzacje | AUT | 4 | 0 | 0 | 1 | 3 | 0 |
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
 | O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **216** | **50** | **58** | **60** | **47** | **1** |
+| **Razem w katalogu** | | **216** | **50** | **59** | **59** | **47** | **1** |
 
-**215 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 108 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**215 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 109 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
 **Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
@@ -303,7 +303,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | SET-06 | Edytor skrótów w UI | tabela akcji + nagrywanie skrótu | `bc-ui/settings` | P3 |
 | SET-07 | Fokus obszarów F6 / Shift+F6 | lista `FocusHandle` obszarów w Workspace | `bc-ui/workspace` | P1 |
 | SET-08 | Motyw jasny/ciemny/systemowy (osobny wybór motywu dla trybu jasnego i ciemnego), cykl motywów | GPUI Kit i ustawienia `theme.light`, `theme.dark` i `theme.mode`. Aktualizacja po zmianie wyglądu systemu. | `bc-ui/theme` | P0 |
-| SET-09 | Import motywu VS Code (Open VSX) | mapowanie `colors` + `tokenColors` z VS Code → nasze tokeny + `highlight` | `bc-theme` | P2 |
+| SET-09 | Import motywu VS Code (Open VSX) | mapowanie `colors` + `tokenColors` z VS Code → nasze tokeny + `highlight`. Najpierw plik z dysku, Open VSX później. | `bc-theme` | P1 |
 | SET-10 | Obraz tła, przezroczystość / Mica okna, animacje paneli | `WindowBackgroundAppearance`, `appearance.*` | `bc-theme` | P3 |
 | SET-11 | Custom CSS | nie dotyczy GPUI → zastępuje to plik motywu + nadpisania tokenów | — | N/D |
 | SET-12 | Funkcje beta / Labs (flagi) | `labs.*` w ustawieniach | `bc-engine/settings` | P2 |
@@ -682,11 +682,13 @@ Przy zmianie formatu danych najpierw dodajemy zgodny odczyt i migrację przykła
 3. Obserwator katalogu rozpoznaje zapis przez podmianę pliku. Po poprawnej walidacji publikujemy całą paletę z numerem rewizji. Błędne pole daje komunikat z lokalizacją. Poprzednia paleta nadal działa. Po usunięciu aktywnego motywu proponujemy odpowiednią bazę.
 4. `bc-ui/theme` tworzy konfigurację GPUI Kit. W 0.13.0 klucze JSON to między innymi `font.family`, `mono_font.family`, `font.size`, `radius.lg`, `primary.background` i `accent.background`. Test sprawdza końcowy kolor kontrolki, nie tylko poprawność JSON. Wybrane tokeny udostępniamy również zatwierdzonym podglądom HTML.
 5. Paleta kontrolek GPUI Kit jest globalna. Późniejsze akcenty projektu przekazujemy przez stan okna. Przełączanie projektu w jednym oknie nie może zmieniać drugiego. Test obejmuje również brak wybranej czcionki, skalowanie, kontrast i rozróżnianie statusów przez ikonę lub tekst.
-6. W M2 dochodzą czcionki, gęstość, generator palety, edytor z próbnikiem koloru, eksport oraz reset pola. Import VS Code i pełne warianty projektowe pozostają dalszym rozszerzeniem.
+6. W M2 dochodzą czcionki, gęstość, generator palety, edytor z próbnikiem koloru, eksport oraz reset pola. Import pliku motywu VS Code (SET-09) ma priorytet P1 od 15 grudnia 2026 r. Pełne warianty projektowe pozostają dalszym rozszerzeniem.
 
 <a id="platformy"></a>
 
 ### 6.13 Windows, macOS i Linux od pierwszego wydania
+
+Kolejność od 15 grudnia 2026 r.: macOS, potem Windows. Linux jest odłożony bezterminowo, a jego opisy i kryteria poniżej nie blokują etapów.
 
 **Proponowana minimalna macierz odbioru** obejmuje Windows 11 x86_64 MSVC, macOS na Apple Silicon i Linux x86_64 z glibc (Ubuntu 24.04 jako punkt odniesienia). Na Linuksie sprawdzamy osobno X11 oraz natywny Wayland. To pierwszy zestaw testowy. Dokładne minimalne wersje systemów, macOS Intel, Windows ARM64 i Linux ARM64 wymagają własnego wyniku budowy, uruchomienia oraz dostępności agentów przed deklaracją wsparcia.
 
