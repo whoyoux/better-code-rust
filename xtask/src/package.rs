@@ -71,6 +71,7 @@ directly to the provider you choose, under its terms.
 {signing_en}
 
 Inter font: SIL Open Font License 1.1, text in LICENSE-Inter.txt.
+Syntax definitions: MIT, Apache 2.0 and BSD, texts in LICENSE-Syntaxes.txt.
 
 ---
 
@@ -86,6 +87,7 @@ bezpośrednio do wybranego dostawcy na jego warunkach.
 {signing_pl}
 
 Czcionka Inter: SIL Open Font License 1.1, tekst w LICENSE-Inter.txt.
+Definicje składni: MIT, Apache 2.0 i BSD, teksty w LICENSE-Syntaxes.txt.
 "
     );
     fs::write(folder.join("README.txt"), readme)?;
@@ -93,6 +95,11 @@ Czcionka Inter: SIL Open Font License 1.1, tekst w LICENSE-Inter.txt.
     fs::copy(
         root.join("crates/bc-ui/fonts/OFL.txt"),
         folder.join("LICENSE-Inter.txt"),
+    )?;
+    // So do the syntax definitions the colors of code come from.
+    fs::copy(
+        root.join("crates/bc-ui/syntaxes/LICENSES.txt"),
+        folder.join("LICENSE-Syntaxes.txt"),
     )?;
     Ok(())
 }

@@ -16,7 +16,9 @@ pub(crate) enum Mark {
 }
 
 pub(crate) struct Diff {
-    pub lines: Vec<(Mark, String)>,
+    /// With the number of the line in the new text, or in the old one when it
+    /// was removed.
+    pub lines: Vec<(Mark, String, usize)>,
     pub added: usize,
     pub removed: usize,
 }
@@ -49,13 +51,17 @@ pub(crate) fn diff(old: Option<&str>, new: &str) -> Diff {
     }
     let mut lines = Vec::new();
     let mut skipped = 0;
+    let (mut before, mut after) = (0, 0);
     for ((mark, text), near) in all.into_iter().zip(near) {
+        let number = if mark == Mark::Removed { before } else { after };
+        before += usize::from(mark != Mark::Added);
+        after += usize::from(mark != Mark::Removed);
         if near {
             if skipped > 0 {
                 lines.push(gap(skipped));
                 skipped = 0;
             }
-            lines.push((mark, text.to_owned()));
+            lines.push((mark, text.to_owned(), number));
         } else {
             skipped += 1;
         }
@@ -70,8 +76,8 @@ pub(crate) fn diff(old: Option<&str>, new: &str) -> Diff {
     }
 }
 
-fn gap(lines: usize) -> (Mark, String) {
-    (Mark::Gap, t::unchanged_lines(lines))
+fn gap(lines: usize) -> (Mark, String, usize) {
+    (Mark::Gap, t::unchanged_lines(lines), 0)
 }
 
 /// Longest common subsequence of the part that differs at both ends.
@@ -116,7 +122,7 @@ mod tests {
     fn shown(diff: &Diff) -> Vec<String> {
         diff.lines
             .iter()
-            .map(|(mark, line)| {
+            .map(|(mark, line, _)| {
                 let sign = match mark {
                     Mark::Added => "+",
                     Mark::Removed => "-",
@@ -159,5 +165,14 @@ mod tests {
             ]
         );
         assert_eq!((diff.added, diff.removed), (2, 1));
+        // Every line can be found again in the text it came from.
+        for (mark, line, number) in &diff.lines {
+            let source = match mark {
+                Mark::Gap => continue,
+                Mark::Removed => &old,
+                Mark::Added | Mark::Same => &new,
+            };
+            assert_eq!(source.lines().nth(*number), Some(line.as_str()));
+        }
     }
 }

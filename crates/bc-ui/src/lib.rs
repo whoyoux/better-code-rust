@@ -1,6 +1,7 @@
 mod activity;
 mod assets;
 mod attachments;
+mod code;
 mod diff;
 mod failure;
 pub use failure::{StartupFailure, show_failure};
@@ -119,6 +120,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             }
             theme::install(&startup.themes, cx);
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
+            code::install(cx);
             let (new, open, settings, files) = if cfg!(target_os = "macos") {
                 ("cmd-n", "cmd-o", "cmd-,", "cmd-shift-e")
             } else {

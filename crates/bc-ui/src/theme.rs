@@ -37,6 +37,8 @@ pub struct Palette {
     pub warning_surface: Hsla,
     pub success: Hsla,
     pub success_foreground: Hsla,
+    /// Colors of code, by `code::Kind`.
+    pub syntax: [Hsla; 9],
 }
 
 impl Global for Palette {}
@@ -121,6 +123,7 @@ fn resolve(source: &bc_theme::Palette) -> Palette {
         warning_surface: color(Token::StatusWarningBackground),
         success: color(Token::SuccessBackground),
         success_foreground: color(Token::StatusSuccessForeground),
+        syntax: crate::code::Kind::TOKENS.map(color),
     }
 }
 
@@ -159,6 +162,7 @@ pub fn apply(dark: bool, cx: &mut App) {
     let defaults = fonts::defaults(cx).clone();
     Theme::update(cx, |theme| configure(theme, &source, &defaults));
     cx.set_global(resolve(&source));
+    crate::code::give(cx);
     cx.refresh_windows();
 }
 

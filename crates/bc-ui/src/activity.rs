@@ -2,6 +2,7 @@
 //! per tool that opens to its output or diff, one per block of reasoning, and
 //! the card that asks for approval.
 use super::*;
+use crate::code::{Colors, Span, paint};
 use crate::diff::{Mark, diff};
 use crate::theme::{Palette, palette};
 use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
@@ -14,6 +15,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
+use std::{cell::OnceCell, sync::Arc};
 
 /// Lines of output or diff shown before "Pokaż całość".
 const PREVIEW: usize = 30;
@@ -27,10 +29,38 @@ pub(crate) struct Block {
     new_file: bool,
     added: usize,
     removed: usize,
-    lines: Vec<(Mark, SharedString)>,
+    lines: Vec<Line>,
+    /// The old and the new text of a diff, colored once it is shown.
+    sources: [Option<Arc<str>>; 2],
+    colors: OnceCell<[Colors; 2]>,
+}
+
+struct Line {
+    mark: Mark,
+    text: SharedString,
+    /// Where it is in its source.
+    number: usize,
 }
 
 impl Block {
+    fn spans(&self, line: &Line, cx: &App) -> Vec<Span> {
+        let Some(path) = &self.path else {
+            return Vec::new();
+        };
+        let colors = self.colors.get_or_init(|| {
+            self.sources.clone().map(|source| match source {
+                Some(text) => Colors::read(path.clone(), text, |_, spans| spans, None, cx),
+                None => Colors::default(),
+            })
+        });
+        match line.mark {
+            Mark::Gap => None,
+            Mark::Removed => colors[0].line(line.number),
+            Mark::Added | Mark::Same => colors[1].line(line.number),
+        }
+        .unwrap_or_default()
+    }
+
     pub(crate) fn all(content: &[ToolContent]) -> Vec<Block> {
         content
             .iter()
@@ -42,8 +72,14 @@ impl Block {
                     removed: 0,
                     lines: text
                         .lines()
-                        .map(|line| (Mark::Same, line.to_owned().into()))
+                        .map(|line| Line {
+                            mark: Mark::Same,
+                            text: line.to_owned().into(),
+                            number: 0,
+                        })
                         .collect(),
+                    sources: [None, None],
+                    colors: OnceCell::new(),
                 },
                 ToolContent::Diff { path, old, new } => {
                     let changes = diff(old.as_deref(), new);
@@ -55,8 +91,14 @@ impl Block {
                         lines: changes
                             .lines
                             .into_iter()
-                            .map(|(mark, line)| (mark, line.into()))
+                            .map(|(mark, text, number)| Line {
+                                mark,
+                                text: text.into(),
+                                number,
+                            })
                             .collect(),
+                        sources: [old.as_deref().map(Into::into), Some(new.as_str().into())],
+                        colors: OnceCell::new(),
                     }
                 }
             })
@@ -186,7 +228,7 @@ fn contents(blocks: &[Block], id: usize, limit: usize, p: &Palette, cx: &App) ->
         let lines = &block.lines[..block.lines.len().min(left)];
         left -= lines.len();
         let body = if block.path.is_none() {
-            let text: Vec<&str> = lines.iter().map(|(_, line)| line.as_ref()).collect();
+            let text: Vec<&str> = lines.iter().map(|line| line.text.as_ref()).collect();
             div()
                 .px_2p5()
                 .text_color(p.text_muted)
@@ -198,8 +240,8 @@ fn contents(blocks: &[Block], id: usize, limit: usize, p: &Palette, cx: &App) ->
         } else {
             v_flex()
                 .w_full()
-                .children(lines.iter().map(|(mark, line)| {
-                    let (sign, color, background) = match mark {
+                .children(lines.iter().map(|line| {
+                    let (sign, color, background) = match line.mark {
                         Mark::Added => ("+", p.text, Some(p.success_foreground.opacity(0.14))),
                         Mark::Removed => ("−", p.text, Some(p.error.opacity(0.14))),
                         Mark::Same => (" ", p.text_muted, None),
@@ -214,10 +256,10 @@ fn contents(blocks: &[Block], id: usize, limit: usize, p: &Palette, cx: &App) ->
                         .when_some(background, |s, background| s.bg(background))
                         .child(div().flex_shrink_0().w(px(8.)).child(sign))
                         // Keeps the height of an empty line.
-                        .child(div().flex_1().min_w_0().child(if line.is_empty() {
-                            " ".into()
+                        .child(div().flex_1().min_w_0().child(if line.text.is_empty() {
+                            " ".into_any_element()
                         } else {
-                            line.clone()
+                            paint(line.text.clone(), block.spans(line, cx), p).into_any_element()
                         }))
                 }))
                 .into_any_element()

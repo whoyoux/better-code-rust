@@ -35,6 +35,8 @@
 //! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` and
 //! `BC_UI_LIGHT=1`. `BC_UI_EDGE` drags its edge, see `visual/edge.rs`.
 //!
+//! `BC_UI_CODE` shows and measures the colors of code, see `visual/code.rs`.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -52,6 +54,7 @@
 use super::*;
 use std::time::Duration;
 
+mod code;
 mod edge;
 mod long;
 
@@ -347,6 +350,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_EDGE").is_some() {
             edge::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_CODE").is_some() {
+            code::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_LONG").is_some() {

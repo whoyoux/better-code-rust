@@ -4,6 +4,7 @@
 //! side by side, a narrow one either of them.
 use crate::{
     Workspace,
+    code::{Colors, Span, paint},
     theme::{Palette, palette},
 };
 use bc_engine::{EngineHandle, FileEntry, FileView, GitMark, GitView};
@@ -25,6 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 /// The width before the user changes it.
@@ -61,7 +63,11 @@ struct Row {
 
 enum Shown {
     Loading,
-    Lines(Vec<SharedString>),
+    Lines {
+        text: Arc<str>,
+        lines: Vec<SharedString>,
+        colors: Colors,
+    },
     Note(&'static str),
     Failed(String),
 }
@@ -208,6 +214,24 @@ fn color(mark: GitMark, p: &Palette) -> Hsla {
     }
 }
 
+/// The spans of a line as `lines` shows it.
+fn fit_tabs(line: &str, mut spans: Vec<Span>) -> Vec<Span> {
+    if line.contains('\t') {
+        let mut tabs = line.match_indices('\t').map(|(at, _)| at).peekable();
+        let mut before = 0;
+        let mut moved = |at: usize| {
+            while tabs.next_if(|tab| *tab < at).is_some() {
+                before += 1;
+            }
+            at + before * 3
+        };
+        for (range, _) in &mut spans {
+            *range = moved(range.start)..moved(range.end);
+        }
+    }
+    spans
+}
+
 fn lines(text: &str) -> Vec<SharedString> {
     let mut lines: Vec<SharedString> = text
         .split('\n')
@@ -350,14 +374,31 @@ impl FilePanel {
         self.spawn(cx, async move |this, cx| {
             let result = request.await;
             let shown = match result {
-                Ok(FileView::Text(text)) => Shown::Lines(lines(&text)),
+                Ok(FileView::Text(text)) => Shown::Lines {
+                    lines: lines(&text),
+                    text: text.into(),
+                    colors: Colors::default(),
+                },
                 Ok(FileView::Binary) => Shown::Note(t::binary_file()),
                 Ok(FileView::TooLarge) => Shown::Note(t::file_too_large()),
                 Err(error) => Shown::Failed(format!("{error:#}")),
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(preview) = this.preview.as_mut().filter(|p| p.path == path) {
-                    preview.shown = shown;
+                    let before = std::mem::replace(&mut preview.shown, shown);
+                    if let Shown::Lines { text, colors, .. } = &mut preview.shown {
+                        *colors = match before {
+                            Shown::Lines {
+                                text: known,
+                                colors,
+                                ..
+                            } if known == *text => colors,
+                            Shown::Lines { colors, .. } => {
+                                Colors::read(path, text.clone(), fit_tabs, Some(&colors), cx)
+                            }
+                            _ => Colors::read(path, text.clone(), fit_tabs, None, cx),
+                        };
+                    }
                     cx.notify();
                 }
             });
@@ -370,10 +411,11 @@ impl FilePanel {
     pub(crate) fn settled(&self) -> bool {
         self.folders.contains_key("")
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
-            && !self
-                .preview
-                .as_ref()
-                .is_some_and(|p| matches!(p.shown, Shown::Loading))
+            && !self.preview.as_ref().is_some_and(|p| match &p.shown {
+                Shown::Loading => true,
+                Shown::Lines { colors, .. } => !colors.settled(),
+                _ => false,
+            })
     }
 
     /// Opens the folders above `path` and shows the file (visual test).
@@ -542,8 +584,10 @@ impl FilePanel {
             Shown::Loading => note(t::loading(), p).into_any_element(),
             Shown::Note(text) => note(*text, p).into_any_element(),
             Shown::Failed(error) => note(error.clone(), p).into_any_element(),
-            Shown::Lines(lines) if lines.is_empty() => note(t::empty_file(), p).into_any_element(),
-            Shown::Lines(lines) => {
+            Shown::Lines { lines, .. } if lines.is_empty() => {
+                note(t::empty_file(), p).into_any_element()
+            }
+            Shown::Lines { lines, .. } => {
                 let digits = lines.len().to_string().len();
                 let gutter = px(8. + digits as f32 * 7.5);
                 let view = cx.entity().downgrade();
@@ -553,7 +597,7 @@ impl FilePanel {
                     };
                     let panel = view.read(cx);
                     let Some(Preview {
-                        shown: Shown::Lines(lines),
+                        shown: Shown::Lines { lines, colors, .. },
                         ..
                     }) = &panel.preview
                     else {
@@ -563,6 +607,7 @@ impl FilePanel {
                     range
                         .filter_map(|ix| lines.get(ix).map(|line| (ix, line.clone())))
                         .map(|(ix, line)| {
+                            let spans = colors.line(ix).unwrap_or_default();
                             h_flex()
                                 .h(px(18.))
                                 .w_full()
@@ -582,7 +627,7 @@ impl FilePanel {
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_color(p.text)
-                                        .child(line),
+                                        .child(paint(line, spans, p)),
                                 )
                         })
                         .collect()
@@ -712,7 +757,8 @@ impl Render for FilePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHAT_MIN, GitMark, MIN_WIDTH, fit, lines, spread};
+    use super::{CHAT_MIN, GitMark, MIN_WIDTH, fit, fit_tabs, lines, spread};
+    use crate::code::Kind;
     use crate::view::SIDEBAR;
 
     #[test]
@@ -735,6 +781,18 @@ mod tests {
         assert_eq!(marks.get("src"), Some(&GitMark::Conflicted));
         assert_eq!(marks.get("src/ui"), Some(&GitMark::Modified));
         assert_eq!(marks.len(), 2);
+    }
+
+    #[test]
+    fn colors_follow_the_tabs_that_became_spaces() {
+        let line = "\tif\tx";
+        let spans = fit_tabs(line, vec![(1..3, Kind::Keyword), (4..5, Kind::Variable)]);
+        let shown = &lines(line)[0];
+        let words: Vec<_> = spans
+            .iter()
+            .map(|(range, _)| &shown[range.clone()])
+            .collect();
+        assert_eq!(words, ["if", "x"]);
     }
 
     #[test]
