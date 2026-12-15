@@ -42,6 +42,39 @@ impl Tools {
     }
 }
 
+/// Streamed answer and reasoning waiting for a flush.
+#[derive(Default)]
+struct Said {
+    text: String,
+    /// The block of reasoning last stored, and what to append to it.
+    block: Option<u32>,
+    thought: String,
+}
+
+impl Said {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.thought.is_empty()
+    }
+
+    fn flush(&mut self, run: RunId) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if !self.text.is_empty() {
+            changes.push(Change::AppendText {
+                run,
+                text: std::mem::take(&mut self.text),
+            });
+        }
+        if let Some(id) = self.block.filter(|_| !self.thought.is_empty()) {
+            changes.push(Change::Thought {
+                run,
+                id,
+                text: std::mem::take(&mut self.thought),
+            });
+        }
+        changes
+    }
+}
+
 pub(crate) struct Pump {
     pub store: Arc<dyn StateStore>,
     pub thread: ThreadId,
@@ -121,19 +154,15 @@ impl Pump {
     fn finish(
         &self,
         run: RunId,
-        text: &mut String,
+        said: &mut Said,
         tools: &mut Tools,
         status: RunStatus,
         meter: &mut Meter,
     ) -> Vec<Change> {
         let mut changes = tools.flush(run);
         tools.known.clear();
-        if !text.is_empty() {
-            changes.push(Change::AppendText {
-                run,
-                text: std::mem::take(text),
-            });
-        }
+        changes.extend(said.flush(run));
+        said.block = None;
         // A prompt cancelled while connecting never reached the agent.
         if meter.started {
             changes.push(Change::Usage {
@@ -166,7 +195,7 @@ impl Pump {
         // A stored prompt waiting for the agent to finish connecting.
         let mut held: Option<Prompt> = None;
         let mut active: Option<RunId> = None;
-        let mut text = String::new();
+        let mut said = Said::default();
         let mut tools = Tools::default();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
         // Thread settings to remember (agent session, mode, model, effort);
@@ -320,7 +349,7 @@ impl Pump {
                     let outcome = AgentOutcome::Cancelled;
                     let status = RunStatus::Finished(outcome);
                     let mut changes =
-                        self.finish(prompt.id, &mut text, &mut tools, status, &mut meter);
+                        self.finish(prompt.id, &mut said, &mut tools, status, &mut meter);
                     changes.push(Change::PauseQueue(self.thread, PauseReason::Stopped));
                     self.commit(changes).await?;
                     active = None;
@@ -329,13 +358,10 @@ impl Pump {
                     }
                     self.show_queue().await?;
                 }
-                _ = flush.tick(), if !text.is_empty() || !tools.changed.is_empty() => {
+                _ = flush.tick(), if !said.is_empty() || !tools.changed.is_empty() => {
                     if let Some(run) = active {
                         let mut changes = tools.flush(run);
-                        if !text.is_empty() {
-                            let text = std::mem::take(&mut text);
-                            changes.push(Change::AppendText { run, text });
-                        }
+                        changes.extend(said.flush(run));
                         self.commit(changes).await?;
                     }
                 }
@@ -417,17 +443,26 @@ impl Pump {
                             }
                             update.run = meter.run.clone();
                         }
-                        Event::Text(run, chunk) if current(run) => text.push_str(chunk),
+                        Event::Text(run, chunk) if current(run) => said.text.push_str(chunk),
+                        Event::Thought(run, id, chunk) if current(run) => {
+                            if said.block == Some(*id) {
+                                said.thought.push_str(chunk);
+                            } else {
+                                // Its place is after the text streamed so far.
+                                let mut changes = said.flush(*run);
+                                said.block = Some(*id);
+                                changes.push(Change::Thought {
+                                    run: *run,
+                                    id: *id,
+                                    text: chunk.clone(),
+                                });
+                                self.commit(changes).await?;
+                            }
+                        }
                         Event::Tool(run, call) if current(run) => {
                             if tools.known.insert(call.id.clone()) {
                                 // Its place is after the text streamed so far.
-                                let mut changes = Vec::new();
-                                if !text.is_empty() {
-                                    changes.push(Change::AppendText {
-                                        run: *run,
-                                        text: std::mem::take(&mut text),
-                                    });
-                                }
+                                let mut changes = said.flush(*run);
                                 changes.push(Change::Tool {
                                     run: *run,
                                     call: call.clone(),
@@ -443,13 +478,7 @@ impl Pump {
                             }
                         }
                         Event::PermissionRequested(run, request) if current(run) => {
-                            let mut changes = Vec::new();
-                            if !text.is_empty() {
-                                changes.push(Change::AppendText {
-                                    run: *run,
-                                    text: std::mem::take(&mut text),
-                                });
-                            }
+                            let mut changes = said.flush(*run);
                             changes.push(Change::PermissionAsked {
                                 run: *run,
                                 id: request.id,
@@ -474,7 +503,7 @@ impl Pump {
                         Event::Finished(run, outcome) if current(run) => {
                             let status = RunStatus::Finished(*outcome);
                             let mut changes =
-                                self.finish(*run, &mut text, &mut tools, status, &mut meter);
+                                self.finish(*run, &mut said, &mut tools, status, &mut meter);
                             let reason = match outcome {
                                 _ if stopping => Some(PauseReason::Stopped),
                                 AgentOutcome::Completed => None,
@@ -494,7 +523,7 @@ impl Pump {
                                 // Best effort: on restart an open run is marked the same way.
                                 let status = RunStatus::Interrupted;
                                 let _ = self
-                                    .commit(self.finish(run, &mut text, &mut tools, status, &mut meter))
+                                    .commit(self.finish(run, &mut said, &mut tools, status, &mut meter))
                                     .await;
                             }
                             self.disconnect_queue().await;

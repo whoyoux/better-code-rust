@@ -40,7 +40,7 @@ pub use providers::{
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
-    StoredPermission, StoredRun, StoredTool, ThreadInfo,
+    StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo,
 };
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 pub use updates::{
@@ -344,6 +344,9 @@ pub enum Event {
     Ready(Ready),
     Started(RunId),
     Text(RunId, String),
+    /// Reasoning the agent shows, to append to this block of the turn. Blocks
+    /// are numbered from 0; a new one takes its place in the answer.
+    Thought(RunId, u32, String),
     /// Between turns only the session's context and spend can change.
     Usage(Option<RunId>, usage::UsageUpdate),
     Quota(usage::QuotaSource, Vec<usage::QuotaWindow>),
@@ -928,6 +931,7 @@ impl Session {
             Event::Started(id)
             | Event::Usage(Some(id), _)
             | Event::Text(id, _)
+            | Event::Thought(id, ..)
             | Event::Tool(id, _)
             | Event::PermissionRequested(id, _)
             | Event::PermissionResolved(id, ..) => {

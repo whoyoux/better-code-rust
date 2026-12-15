@@ -4,8 +4,8 @@ use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
     Attachment, Change, Choice, ChoiceName, ColorMode, ImageKind, ModelCatalog, ModelPreference,
     PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, Source,
-    StateStore, StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent,
-    ToolKind, ToolStatus,
+    StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall,
+    ToolContent, ToolKind, ToolStatus,
     store::{now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -20,7 +20,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 15;
+const SCHEMA: i32 = 16;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -190,6 +190,17 @@ CREATE TABLE attachments (
     kind TEXT CHECK (kind IN ('png', 'jpeg', 'gif', 'webp')),
     PRIMARY KEY (message_id, seq),
     CHECK ((path IS NULL) = (sha256 IS NOT NULL) AND (sha256 IS NULL) = (kind IS NULL))
+) STRICT;
+"#,
+    // Reasoning the agent showed; the place is like that of `tool_calls`.
+    r#"
+CREATE TABLE thoughts (
+    run_id TEXT NOT NULL REFERENCES runs (id),
+    id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (run_id, id)
 ) STRICT;
 "#,
 ];
@@ -533,6 +544,16 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             )?;
             ensure!(changed == 1, t::unknown_turn());
         }
+        Change::Thought { run, id, text } => {
+            tx.execute(
+                &format!(
+                    "INSERT INTO thoughts (run_id, id, text, position, ord)
+                     VALUES (?1, ?2, ?3, {HERE})
+                     ON CONFLICT (run_id, id) DO UPDATE SET text = text || ?3"
+                ),
+                params![id_text(run.0), id, text],
+            )?;
+        }
         Change::PermissionAsked { run, id, title } => {
             tx.execute(
                 &format!(
@@ -857,7 +878,8 @@ fn store_catalog(tx: &Transaction, catalog: ModelCatalog) -> Result<()> {
 /// Position and order of an item that happens now in run `?1`.
 const HERE: &str = "(SELECT length(CAST(answer AS BLOB)) FROM runs WHERE id = ?1),
     (SELECT COUNT(*) FROM tool_calls WHERE run_id = ?1)
-        + (SELECT COUNT(*) FROM permissions WHERE run_id = ?1)";
+        + (SELECT COUNT(*) FROM permissions WHERE run_id = ?1)
+        + (SELECT COUNT(*) FROM thoughts WHERE run_id = ?1)";
 
 /// An update keeps the place the call got when it first appeared.
 fn store_tool(tx: &Transaction, run: &str, call: ToolCall) -> Result<()> {
@@ -899,6 +921,21 @@ fn place(position: Option<i64>, order: Option<i64>, row: i64) -> Place {
         at: position.map_or(usize::MAX, |at| at as usize),
         order: order.unwrap_or(row) as u32,
     }
+}
+
+fn thoughts(connection: &Connection, run: &str) -> Result<Vec<StoredThought>> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT id, text, position, ord FROM thoughts WHERE run_id = ?1 ORDER BY id",
+        )?
+        .query_map([run], |row| {
+            Ok(StoredThought {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                place: place(row.get(2)?, row.get(3)?, 0),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn tools(connection: &Connection, run: &str) -> Result<Vec<StoredTool>> {
@@ -1214,6 +1251,7 @@ impl StateStore for SqliteStore {
                     permissions: asked,
                     usage,
                     tools: tools(connection, &id)?,
+                    thoughts: thoughts(connection, &id)?,
                 });
             }
             Ok(history)

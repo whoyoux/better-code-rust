@@ -25,6 +25,7 @@ messages! {
     show_whole(total) => { en: "Show all (lines: {total})", pl: "Pokaż całość (linie: {total})" }
     cancelled => { en: "Cancelled", pl: "Anulowano" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
+    thinking => { en: "Thinking…", pl: "Myśli…" }
     arguments => { en: "Arguments", pl: "Argumenty" }
 
     // diff.rs

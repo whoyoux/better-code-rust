@@ -21,7 +21,7 @@ mod view;
 #[cfg(feature = "visual-test")]
 mod visual;
 
-use activity::{Block, Used};
+use activity::{Block, Thought, Used};
 use bc_core::{AgentOutcome, RunStatus, ThreadId};
 use bc_engine::{
     Choice, ChoiceName, Choices, ColorMode, EngineHandle, Event, ModelPreference, PermissionOption,
@@ -182,6 +182,7 @@ struct Turn {
     parts: Vec<Part>,
     plain: String,
     tools: Vec<Used>,
+    thoughts: Vec<Thought>,
     permissions: Vec<Asked>,
     /// A function, so that it follows the language.
     notice: Option<fn() -> &'static str>,
@@ -206,22 +207,18 @@ impl Part {
     }
 }
 
-/// What a turn shows, top to bottom: indexes into its parts, tools and cards.
+/// What a turn shows, top to bottom: indexes into its parts, tools, thoughts
+/// and cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
     Text(usize),
     Tool(usize),
+    Thought(usize),
     Asked(usize),
 }
 
 /// Interleaves the text parts, given by their start offsets, with the items.
-fn sequence(starts: &[usize], end: usize, tools: &[Place], asked: &[Place]) -> Vec<Piece> {
-    let mut items: Vec<(Place, Piece)> = tools
-        .iter()
-        .enumerate()
-        .map(|(i, place)| (*place, Piece::Tool(i)))
-        .chain(asked.iter().enumerate().map(|(i, p)| (*p, Piece::Asked(i))))
-        .collect();
+fn sequence(starts: &[usize], end: usize, mut items: Vec<(Place, Piece)>) -> Vec<Piece> {
     items.sort_by_key(|(place, _)| *place);
     let mut items = items.into_iter().peekable();
     let mut pieces = Vec::new();
@@ -285,6 +282,7 @@ impl Turn {
             parts: vec![Part::new(0, "", cx)],
             plain: String::new(),
             tools: Vec::new(),
+            thoughts: Vec::new(),
             permissions: Vec::new(),
             notice: None,
             fresh_session: false,
@@ -304,6 +302,11 @@ impl Turn {
             .into_iter()
             .map(|t| Used::new(t.call, within(t.place)))
             .collect();
+        let thoughts: Vec<Thought> = run
+            .thoughts
+            .into_iter()
+            .map(|t| Thought::new(t.id, t.text, within(t.place)))
+            .collect();
         let permissions: Vec<Asked> = run
             .permissions
             .into_iter()
@@ -320,6 +323,7 @@ impl Turn {
             .collect();
         let cuts: std::collections::BTreeSet<usize> = std::iter::once(0)
             .chain(tools.iter().map(|t| t.place.at))
+            .chain(thoughts.iter().map(|t| t.place.at))
             .chain(permissions.iter().map(|p| p.place.at))
             .filter(|at| *at == 0 || *at < answer.len())
             .collect();
@@ -337,6 +341,7 @@ impl Turn {
             notice: outcome_notice(run.status, answer.is_empty()),
             plain: answer,
             tools,
+            thoughts,
             permissions,
             fresh_session: false,
             shown_whole: HashSet::new(),
@@ -347,16 +352,14 @@ impl Turn {
     fn here(&self) -> Place {
         Place {
             at: self.plain.len(),
-            order: (self.tools.len() + self.permissions.len()) as u32,
+            order: (self.tools.len() + self.thoughts.len() + self.permissions.len()) as u32,
         }
     }
 
     fn push_text(&mut self, text: &str, cx: &mut App) {
         let start = self.plain.len();
         let interrupted = self.parts.last().is_none_or(|part| {
-            part.start < start
-                && (self.tools.iter().any(|t| t.place.at == start)
-                    || self.permissions.iter().any(|p| p.place.at == start))
+            part.start < start && self.items().any(|(place, _)| place.at == start)
         });
         self.plain.push_str(text);
         if interrupted {
@@ -376,6 +379,16 @@ impl Turn {
         }
     }
 
+    fn think(&mut self, id: u32, text: &str, cx: &mut App) {
+        match self.thoughts.iter_mut().find(|t| t.id == id) {
+            Some(known) => known.push(text, cx),
+            None => {
+                let place = self.here();
+                self.thoughts.push(Thought::new(id, text.to_owned(), place));
+            }
+        }
+    }
+
     fn ask(&mut self, request: PermissionRequest) {
         self.permissions.push(Asked {
             id: request.id,
@@ -389,11 +402,20 @@ impl Turn {
         });
     }
 
+    /// Everything but the text, with its place in it.
+    fn items(&self) -> impl Iterator<Item = (Place, Piece)> + '_ {
+        let tools = self.tools.iter().enumerate();
+        let thoughts = self.thoughts.iter().enumerate();
+        let asked = self.permissions.iter().enumerate();
+        tools
+            .map(|(i, tool)| (tool.place, Piece::Tool(i)))
+            .chain(thoughts.map(|(i, thought)| (thought.place, Piece::Thought(i))))
+            .chain(asked.map(|(i, asked)| (asked.place, Piece::Asked(i))))
+    }
+
     fn pieces(&self) -> Vec<Piece> {
         let starts: Vec<usize> = self.parts.iter().map(|p| p.start).collect();
-        let tools: Vec<Place> = self.tools.iter().map(|t| t.place).collect();
-        let asked: Vec<Place> = self.permissions.iter().map(|p| p.place).collect();
-        sequence(&starts, self.plain.len(), &tools, &asked)
+        sequence(&starts, self.plain.len(), self.items().collect())
     }
 
     fn close_permissions(&mut self) {
@@ -753,6 +775,7 @@ impl Chat {
             Event::Usage(_, update) => usage::apply(turn, &mut self.context, update),
             Event::Quota(..) => return,
             Event::Text(_, text) => turn.push_text(&text, cx),
+            Event::Thought(_, id, text) => turn.think(id, &text, cx),
             Event::Tool(_, call) => turn.use_tool(call),
             Event::PermissionRequested(_, request) => turn.ask(request),
             Event::PermissionResolved(_, id, _) => {
@@ -1957,9 +1980,15 @@ mod tests {
 
     #[test]
     fn tools_and_cards_stay_where_they_happened() {
-        let place = |at, order| Place { at, order };
-        // Text, a tool with its question, text, another tool.
-        let pieces = sequence(&[0, 4], 8, &[place(4, 0), place(8, 2)], &[place(4, 1)]);
+        let item = |at, order, piece| (Place { at, order }, piece);
+        // Text, a tool with its question, text, a thought, another tool.
+        let items = vec![
+            item(4, 0, Piece::Tool(0)),
+            item(8, 3, Piece::Tool(1)),
+            item(8, 2, Piece::Thought(0)),
+            item(4, 1, Piece::Asked(0)),
+        ];
+        let pieces = sequence(&[0, 4], 8, items);
         assert_eq!(
             pieces,
             [
@@ -1967,14 +1996,18 @@ mod tests {
                 Piece::Tool(0),
                 Piece::Asked(0),
                 Piece::Text(1),
+                Piece::Thought(0),
                 Piece::Tool(1)
             ]
         );
         // A tool before any text; no empty paragraph for an empty answer.
         assert_eq!(
-            sequence(&[0], 3, &[place(0, 0)], &[]),
-            [Piece::Tool(0), Piece::Text(0)]
+            sequence(&[0], 3, vec![item(0, 0, Piece::Thought(0))]),
+            [Piece::Thought(0), Piece::Text(0)]
         );
-        assert_eq!(sequence(&[0], 0, &[place(0, 0)], &[]), [Piece::Tool(0)]);
+        assert_eq!(
+            sequence(&[0], 0, vec![item(0, 0, Piece::Tool(0))]),
+            [Piece::Tool(0)]
+        );
     }
 }

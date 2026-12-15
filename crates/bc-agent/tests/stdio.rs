@@ -1069,6 +1069,85 @@ async fn tool(chat: &mut TestChat) -> ToolCall {
     }
 }
 
+fn thought(text: &str) -> Value {
+    update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}))
+}
+
+async fn thinking(chat: &mut TestChat) -> (u32, String) {
+    match chat.event().await {
+        Event::Thought(_, block, text) => (block, text),
+        other => panic!("expected reasoning, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn reasoning_keeps_its_place_between_text_and_tools() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    // A provider that hides its reasoning sends an empty one: no block.
+    chat.send(thought("")).await;
+    chat.send(thought("\n")).await;
+    chat.send(thought("\nFind ")).await;
+    chat.send(thought("the cause.")).await;
+    assert_eq!(thinking(&mut chat).await, (0, "Find ".into()));
+    assert_eq!(thinking(&mut chat).await, (0, "the cause.".into()));
+    chat.send(chunk("Found.")).await;
+    assert_eq!(text(&mut chat).await, "Found.");
+    chat.send(thought("Now fix it.")).await;
+    assert_eq!(thinking(&mut chat).await, (1, "Now fix it.".into()));
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"w","title":"Write a.rs",
+        "kind":"edit","status":"pending"}),
+    ))
+    .await;
+    tool(&mut chat).await;
+    // A finished tool is no new item: the reasoning after it is one block.
+    chat.send(thought("Check ")).await;
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"w","status":"completed"}),
+    ))
+    .await;
+    chat.send(thought("it.")).await;
+    assert_eq!(thinking(&mut chat).await, (2, "Check ".into()));
+    tool(&mut chat).await;
+    assert_eq!(thinking(&mut chat).await, (2, "it.".into()));
+    chat.send(chunk("Done.")).await;
+    assert_eq!(text(&mut chat).await, "\n\nDone.");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let run = chat.stored().await.remove(0);
+    assert_eq!(run.answer, "Found.\n\nDone.");
+    let at = "Found.".len();
+    let stored: Vec<_> = run
+        .thoughts
+        .iter()
+        .map(|t| (t.id, t.text.as_str(), t.place))
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            (0, "Find the cause.", Place { at: 0, order: 0 }),
+            (1, "Now fix it.", Place { at, order: 1 }),
+            (2, "Check it.", Place { at, order: 3 }),
+        ]
+    );
+    assert_eq!(run.tools[0].place, Place { at, order: 2 });
+
+    // The next turn counts its blocks from the start again.
+    chat.session.send("again".into()).unwrap();
+    let next = chat.read().await;
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    chat.send(thought(&"ą".repeat(40_000))).await;
+    let (block, long) = thinking(&mut chat).await;
+    assert_eq!(block, 0);
+    assert!(long.len() < 65 * 1024, "bounded: {}", long.len());
+    chat.send(thought("too much")).await;
+    finish_turn(&mut chat, &next["id"], "end_turn", AgentOutcome::Completed).await;
+    let run = chat.stored().await.remove(1);
+    assert_eq!((run.thoughts.len(), run.answer.as_str()), (1, ""));
+    assert_eq!(run.thoughts[0].text, long);
+}
+
 #[tokio::test]
 async fn tool_calls_split_the_answer_and_keep_their_place() {
     let mut chat = TestChat::new();

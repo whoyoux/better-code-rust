@@ -108,6 +108,15 @@ pub struct StoredTool {
     pub place: crate::Place,
 }
 
+/// A block of reasoning the agent showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredThought {
+    /// Its number in the turn, from 0.
+    pub id: u32,
+    pub text: String,
+    pub place: crate::Place,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredRun {
     pub id: RunId,
@@ -119,6 +128,7 @@ pub struct StoredRun {
     pub permissions: Vec<StoredPermission>,
     /// In the order they first appeared.
     pub tools: Vec<StoredTool>,
+    pub thoughts: Vec<StoredThought>,
 }
 
 /// One state change. A batch commits atomically.
@@ -151,6 +161,13 @@ pub enum Change {
     },
     AppendText {
         run: RunId,
+        text: String,
+    },
+    /// Adds a block of reasoning at the end of the answer so far, or appends
+    /// to a known one in place.
+    Thought {
+        run: RunId,
+        id: u32,
         text: String,
     },
     PermissionAsked {
@@ -270,7 +287,7 @@ impl MemoryStore {
     fn here(run: &StoredRun) -> crate::Place {
         crate::Place {
             at: run.answer.len(),
-            order: (run.permissions.len() + run.tools.len()) as u32,
+            order: (run.permissions.len() + run.tools.len() + run.thoughts.len()) as u32,
         }
     }
 
@@ -284,6 +301,7 @@ impl MemoryStore {
             status: RunStatus::Running,
             permissions: Vec::new(),
             tools: Vec::new(),
+            thoughts: Vec::new(),
         }
     }
 
@@ -385,6 +403,14 @@ impl StateStore for MemoryStore {
                     }
                     Change::AppendText { run, text } => {
                         Self::run_mut(&mut memory, run)?.answer.push_str(&text)
+                    }
+                    Change::Thought { run, id, text } => {
+                        let run = Self::run_mut(&mut memory, run)?;
+                        let place = Self::here(run);
+                        match run.thoughts.iter_mut().find(|t| t.id == id) {
+                            Some(known) => known.text.push_str(&text),
+                            None => run.thoughts.push(StoredThought { id, text, place }),
+                        }
                     }
                     Change::PermissionAsked { run, id, title } => {
                         let run = Self::run_mut(&mut memory, run)?;

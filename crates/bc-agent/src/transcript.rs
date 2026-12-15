@@ -20,6 +20,8 @@ const TEXT: usize = 16 * 1024;
 const DIFF: usize = 64 * 1024;
 pub(crate) const BLOCKS: usize = 20;
 const CALLS: usize = 500;
+const THOUGHT: usize = 64 * 1024;
+const THOUGHTS: u32 = 500;
 const ARGUMENTS: usize = 4 * 1024;
 const ARGUMENT_LINES: usize = 60;
 const ARGUMENT_LINE: usize = 1_000;
@@ -50,6 +52,12 @@ pub(crate) struct Transcript {
     interrupted: bool,
     message: Option<MessageId>,
     calls: HashMap<String, Entry>,
+    /// Bytes of the block of reasoning being told; `None` when the next
+    /// thought starts a new block.
+    thinking: Option<usize>,
+    /// Blocks of reasoning so far.
+    thoughts: u32,
+    thought_message: Option<MessageId>,
 }
 
 impl Transcript {
@@ -92,6 +100,7 @@ impl Transcript {
         if text.is_empty() {
             return None;
         }
+        self.thinking = None;
         let new_message = matches!(
             (&self.message, &chunk.message_id),
             (Some(before), Some(now)) if before != now
@@ -107,6 +116,48 @@ impl Transcript {
         }
         self.said.push_str(&text);
         Some(text)
+    }
+
+    /// Reasoning the agent chose to show: the number of its block and the text
+    /// to append there. Text, a new tool or a question ends a block. `None`
+    /// for an empty thought, such as one the provider hides.
+    pub(crate) fn thought(&mut self, chunk: ContentChunk) -> Option<(u32, String)> {
+        let ContentBlock::Text(content) = chunk.content else {
+            return None;
+        };
+        let mut text = content.text;
+        let new_message = matches!(
+            (&self.thought_message, &chunk.message_id),
+            (Some(before), Some(now)) if before != now
+        );
+        let told = match self.thinking {
+            Some(told) => told,
+            None => {
+                text = text.trim_start().to_owned();
+                if text.is_empty() || self.thoughts == THOUGHTS {
+                    return None;
+                }
+                self.thoughts += 1;
+                self.interrupted = true;
+                0
+            }
+        };
+        if text.is_empty() || told > THOUGHT {
+            return None;
+        }
+        if chunk.message_id.is_some() {
+            self.thought_message = chunk.message_id;
+        }
+        if told > 0 && new_message {
+            text.insert_str(0, "\n\n");
+        }
+        if told + text.len() > THOUGHT {
+            text = keep_start(&text, THOUGHT - told);
+            self.thinking = Some(THOUGHT + 1);
+        } else {
+            self.thinking = Some(told + text.len());
+        }
+        Some((self.thoughts - 1, text))
     }
 
     /// A tool call, or the whole of one sent again. `None` if nothing changed.
@@ -136,6 +187,7 @@ impl Transcript {
         update: ToolCallUpdate,
     ) -> (Option<String>, Vec<ToolContent>, Option<ToolCall>) {
         self.interrupted = true;
+        self.thinking = None;
         let id = update.tool_call_id.0.to_string();
         let kind = self.kind(&id, update.fields.kind);
         let title = update.fields.title.as_deref();
@@ -198,6 +250,7 @@ impl Transcript {
         let after = entry.snapshot();
         if before.is_none() {
             self.interrupted = true;
+            self.thinking = None;
         }
         (before.as_ref() != Some(&after)).then_some(after)
     }

@@ -280,6 +280,9 @@ impl AgentDriver for AcpDriver {
                                 SessionUpdate::AgentMessageChunk(chunk) => {
                                     turn.text(chunk).map(|text| Event::Text(id, text))
                                 }
+                                SessionUpdate::AgentThoughtChunk(chunk) => turn
+                                    .thought(chunk)
+                                    .map(|(block, text)| Event::Thought(id, block, text)),
                                 SessionUpdate::ToolCall(call) => {
                                     turn.start(call).map(|call| Event::Tool(id, call))
                                 }

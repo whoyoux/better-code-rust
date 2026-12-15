@@ -23,6 +23,11 @@
 //! and `missing` after the first file was DELETED. `restored` and `resumed`
 //! need `BC_UI_HISTORY=1` and the data directory of a `queue` run.
 //!
+//! `BC_UI_THOUGHTS` shows reasoning (TML-06) from the same fixture:
+//! `thinking` while it is told, `folded` and `open` in a finished turn, and
+//! `restored` (with `BC_UI_HISTORY=1` and the data of a `folded` run) opened
+//! after a restart.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -308,6 +313,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             drive_attachments(view, step, output, window, cx);
             return;
         }
+        if let Ok(step) = std::env::var("BC_UI_THOUGHTS") {
+            drive_thoughts(view, step, output, window, cx);
+            return;
+        }
         save_when_loaded(view, output, window, cx);
         window.refresh();
         cx.refresh_windows();
@@ -584,6 +593,90 @@ fn drive_attachments(
                 }
             }
             // Thumbnails load in the background.
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            if let Err(error) = cx.update(|window, cx| save_frame(output, window, cx)) {
+                fail(error);
+            }
+        })
+        .detach();
+}
+
+fn drive_thoughts(
+    view: Entity<Workspace>,
+    step: String,
+    output: std::ffi::OsString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let light = std::env::var_os("BC_UI_LIGHT").is_some();
+    view.update(cx, |ws, cx| {
+        ws.color_mode = if light {
+            ColorMode::Light
+        } else {
+            ColorMode::Dark
+        };
+        theme::apply(!light, cx);
+    });
+    window
+        .spawn(cx, async move |cx| {
+            if step != "restored" {
+                let sent = view.update_in(cx, |ws, window, cx| {
+                    let Some(&kilo) = ws.profiles.iter().find(|p| p.name == "Kilo Code") else {
+                        fail("BC_UI_THOUGHTS needs the Kilo Code profile");
+                    };
+                    let chat = ws.active;
+                    ws.chats[chat].profile = kilo;
+                    ws.chats[chat].picks = Picks::default();
+                    let text = if step == "thinking" {
+                        "Think on"
+                    } else {
+                        "Think about the failing test"
+                    };
+                    ws.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                    ws.send(window, cx);
+                });
+                if let Err(error) = sent {
+                    fail(error);
+                }
+            }
+            let expected = if step == "thinking" { 1 } else { 2 };
+            while !view.read_with(cx, |ws, _| {
+                let chat = &ws.chats[ws.active];
+                matches!(chat.history, History::Ready)
+                    && chat.busy() == (step == "thinking")
+                    && chat
+                        .turns
+                        .last()
+                        .is_some_and(|turn| turn.thoughts.len() == expected)
+            }) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+            view.update(cx, |ws, cx| {
+                let chat = ws.active;
+                let turn = &mut ws.chats[chat].turns[0];
+                if step != "thinking" {
+                    let order = [
+                        Piece::Thought(0),
+                        Piece::Text(0),
+                        Piece::Tool(0),
+                        Piece::Thought(1),
+                        Piece::Text(1),
+                    ];
+                    assert_eq!(turn.pieces(), order);
+                    assert!(!turn.plain.contains("expects"), "not part of the answer");
+                }
+                if step != "folded" {
+                    turn.thoughts[0].toggle(cx);
+                }
+                ws.chats[chat]
+                    .scroll
+                    .update(cx, |s, cx| s.remeasure_items(0..1, cx));
+                cx.notify();
+            });
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;

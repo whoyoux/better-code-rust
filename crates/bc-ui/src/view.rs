@@ -1,7 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
-use crate::activity::{permission_card, tool_row};
+use crate::activity::{permission_card, thought_row, tool_row};
 use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
 use crate::queue::held_mark;
 use crate::theme::{Palette, palette};
@@ -949,9 +949,10 @@ impl Workspace {
             let pieces = turn.pieces();
             // Nothing else on screen shows that the agent is still at work.
             let pending = running
-                && !matches!(pieces.last(), Some(Piece::Text(_)))
+                && !matches!(pieces.last(), Some(Piece::Text(_) | Piece::Thought(_)))
                 && turn.tools.iter().all(|t| t.call.status.finished())
                 && !turn.permissions.iter().any(Asked::waiting);
+            let newest = pieces.last().copied();
             let shown: Vec<AnyElement> = pieces
                 .into_iter()
                 .map(|piece| match piece {
@@ -963,6 +964,11 @@ impl Workspace {
                         let all = turn.shown_whole.contains(&id);
                         let spot = (key, ix, i);
                         tool_row(&turn.tools[i], spot, running, all, view.downgrade(), cx)
+                    }
+                    Piece::Thought(i) => {
+                        let live = running && newest == Some(piece);
+                        let spot = (key, ix, i);
+                        thought_row(&turn.thoughts[i], spot, live, view.downgrade(), cx)
                     }
                     Piece::Asked(i) => {
                         let id = (key * 1_000 + ix) * 1_000 + 500 + i;

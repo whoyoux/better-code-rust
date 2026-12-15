@@ -1,5 +1,6 @@
-//! Tool calls and permission requests in the transcript: one line per tool
-//! that opens to its output or diff, and the card that asks for approval.
+//! Tool calls, reasoning and permission requests in the transcript: one line
+//! per tool that opens to its output or diff, one per block of reasoning, and
+//! the card that asks for approval.
 use super::*;
 use crate::diff::{Mark, diff};
 use crate::theme::{Palette, palette};
@@ -8,7 +9,9 @@ use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    text::TextView,
+    v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
 
@@ -87,6 +90,48 @@ impl Used {
     }
 }
 
+/// Reasoning the agent showed, folded until the user opens it.
+pub(crate) struct Thought {
+    pub(crate) id: u32,
+    pub(crate) place: Place,
+    text: String,
+    /// Present while open, so a folded stream is never parsed.
+    view: Option<Entity<TextViewState>>,
+}
+
+impl Thought {
+    pub(crate) fn new(id: u32, text: String, place: Place) -> Self {
+        Self {
+            id,
+            place,
+            text,
+            view: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, text: &str, cx: &mut App) {
+        self.text.push_str(text);
+        if let Some(view) = &self.view {
+            view.update(cx, |s, cx| s.push_str(text, cx));
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, cx: &mut App) {
+        self.view = match self.view {
+            Some(_) => None,
+            None => Some(cx.new(|cx| TextViewState::markdown(&self.text, cx).selectable(true))),
+        };
+    }
+
+    /// The first line without its Markdown marks: agents often start with a
+    /// title in bold.
+    fn summary(&self) -> &str {
+        let line = self.text.lines().find(|line| !line.trim().is_empty());
+        line.unwrap_or_default()
+            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '#' | '_' | '`'))
+    }
+}
+
 /// Where a row or card is: chat key, turn and index in the turn.
 pub(crate) type Spot = (usize, usize, usize);
 
@@ -94,13 +139,13 @@ fn change(
     view: &WeakEntity<Workspace>,
     (key, turn, _): Spot,
     cx: &mut App,
-    apply: impl FnOnce(&mut Turn),
+    apply: impl FnOnce(&mut Turn, &mut App),
 ) {
     let _ = view.update(cx, |this, cx| {
         if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key)
             && let Some(changed) = chat.turns.get_mut(turn)
         {
-            apply(changed);
+            apply(changed, cx);
             chat.scroll
                 .update(cx, |s, cx| s.remeasure_items(turn..turn + 1, cx));
             cx.notify();
@@ -253,7 +298,7 @@ pub(crate) fn tool_row(
             s.cursor_pointer()
                 .hover(|s| s.bg(p.row_hover))
                 .on_click(move |_, _, cx| {
-                    change(&toggle, spot, cx, |turn| {
+                    change(&toggle, spot, cx, |turn, _| {
                         if let Some(used) = turn.tools.get_mut(index) {
                             used.open = !used.open;
                         }
@@ -327,6 +372,78 @@ pub(crate) fn tool_row(
         .into_any_element()
 }
 
+/// One block of reasoning. `live`: the agent is still telling it.
+pub(crate) fn thought_row(
+    thought: &Thought,
+    spot: Spot,
+    live: bool,
+    view: WeakEntity<Workspace>,
+    cx: &App,
+) -> AnyElement {
+    let p = palette(cx);
+    let (key, turn, index) = spot;
+    let id = (key * 1_000 + turn) * 1_000 + index;
+    let open = thought.view.is_some();
+    let header = h_flex()
+        .id(("thought", id))
+        .w_full()
+        .gap_2()
+        .py_0p5()
+        .rounded(px(6.))
+        .text_xs()
+        .text_color(p.text_muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.row_hover))
+        .on_click(move |_, _, cx| {
+            change(&view, spot, cx, |turn, cx| {
+                if let Some(thought) = turn.thoughts.get_mut(index) {
+                    thought.toggle(cx);
+                }
+            })
+        })
+        .child(Icon::new(Glyph::Brain).xsmall())
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(if live { t::thinking() } else { t::reasoning() }),
+        )
+        .when(!open, |s| {
+            s.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.secondary_label)
+                    .child(thought.summary().to_owned()),
+            )
+        })
+        .when(live, |s| s.child(Icon::new(Glyph::LoaderCircle).xsmall()))
+        .child(
+            Icon::new(if open {
+                Glyph::ChevronDown
+            } else {
+                Glyph::ChevronRight
+            })
+            .xsmall()
+            .text_color(p.secondary_label),
+        );
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(header)
+        .when_some(thought.view.as_ref(), |s, text| {
+            s.child(
+                div()
+                    .w_full()
+                    .ml_1p5()
+                    .pl_3()
+                    .border_l_1()
+                    .border_color(p.border)
+                    .child(TextView::new(text).text_sm().text_color(p.text_muted)),
+            )
+        })
+        .into_any_element()
+}
+
 fn show_all(
     id: usize,
     total: usize,
@@ -340,7 +457,7 @@ fn show_all(
             .xsmall()
             .label(t::show_whole(total))
             .on_click(move |_, _, cx| {
-                change(&view, spot, cx, |turn| {
+                change(&view, spot, cx, |turn, _| {
                     turn.shown_whole.insert(id);
                 })
             }),

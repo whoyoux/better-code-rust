@@ -571,6 +571,73 @@ fn tool_calls_keep_their_place_and_take_later_content() {
 }
 
 #[test]
+fn version_15_keeps_its_turns_and_takes_reasoning() {
+    use bc_engine::Place;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..15] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 15).unwrap();
+        connection
+            .execute(
+                "INSERT INTO threads (id, profile, title, created_at, updated_at)
+                 VALUES (?1, 'Codex', 'old', 1, 1)",
+                [id_text(1)],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runs (id, thread_id, seq, prompt, answer, status, started_at)
+                 VALUES (?2, ?1, 1, 'question', 'answer', 'completed', 1)",
+                [id_text(1), id_text(10)],
+            )
+            .unwrap();
+    }
+    let thought = |run, id, text: &str| Change::Thought {
+        run: RunId(run),
+        id,
+        text: text.into(),
+    };
+    {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        let old = block(store.history(ThreadId(1))).unwrap().remove(0);
+        assert_eq!((&*old.answer, old.thoughts.len()), ("answer", 0));
+        block(store.commit(vec![
+            start(1, 11, "x", 2),
+            thought(11, 0, "Find "),
+            Change::AppendText {
+                run: RunId(11),
+                text: "Zażółć".into(),
+            },
+            thought(11, 1, "Next."),
+            // What comes later goes to the block, not to the end.
+            thought(11, 0, "it."),
+            Change::PermissionAsked {
+                run: RunId(11),
+                id: 1,
+                title: "Write".into(),
+            },
+        ]))
+        .unwrap();
+        assert!(block(store.commit(vec![thought(99, 0, "no turn")])).is_err());
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let run = block(store.history(ThreadId(1))).unwrap().remove(1);
+    let at = "Zażółć".len();
+    let told: Vec<_> = run.thoughts.iter().map(|t| (&*t.text, t.place)).collect();
+    assert_eq!(
+        told,
+        [
+            ("Find it.", Place { at: 0, order: 0 }),
+            ("Next.", Place { at, order: 1 }),
+        ]
+    );
+    assert_eq!(run.permissions[0].place, Place { at, order: 2 });
+}
+
+#[test]
 fn usage_migrates_from_v11_and_survives_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.db");

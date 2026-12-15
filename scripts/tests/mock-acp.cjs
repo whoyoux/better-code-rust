@@ -87,6 +87,23 @@ createInterface({ input: process.stdin }).on("line", line => {
         }, 5);
         return;
       }
+      const tell = (sessionUpdate, rest) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...rest } } });
+      const say = (kind, text) => tell(`agent_${kind}_chunk`, { content: { type: "text", text } });
+      // "Think" shows reasoning around a tool; "Think on" does not finish it.
+      if (prompt.startsWith("Think")) {
+        say("thought", "");
+        say("thought", "**Looking for the cause**\n\nThe test expects `5`, ");
+        say("thought", "but `add(2, 3)` returns `-1`. The function subtracts instead of adding.");
+        if (prompt === "Think on") {
+          pending = id;
+          return;
+        }
+        say("message", "The function subtracts. I will fix it and run the tests.");
+        tell("tool_call", { toolCallId: "t1", title: "cargo test", kind: "execute", status: "completed" });
+        say("thought", "Both tests pass, so nothing else depends on the old result.");
+        say("message", "Fixed: `add` now returns the sum.");
+        return reply(id, { stopReason: "end_turn" });
+      }
       turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);
       if (match) {
