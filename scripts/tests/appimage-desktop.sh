@@ -40,7 +40,14 @@ until_ok() { # until_ok SECONDS COMMAND...
   done
 }
 shot() { import -window root "$results/$scenario-$1.png"; }
-sql() { sqlite3 -readonly "$data/state.db" "$1"; }
+# Reads a copy: even a read-only connection leaves a WAL next to the database,
+# and the first start after an update must refuse such a database.
+sql() {
+  rm -rf "$work/read"
+  mkdir "$work/read"
+  cp "$data"/state.db* "$work/read/"
+  sqlite3 "$work/read/state.db" "$1"
+}
 attempt() { node -p "JSON.parse(require('fs').readFileSync('$data/recovery/attempt.json'))['$1']"; }
 no_updater() { ! pgrep -f '(^|/)UpdateNix' ; }
 no_window() { ! xdotool search --onlyvisible --name '^Better Code$'; }
@@ -67,15 +74,16 @@ expect_window() {
   echo "$scenario: window of $1, pid $pid, mounted at $mount"
   sleep 3
 }
-send() {
-  local window; window=$(xdotool search --onlyvisible --name '^Better Code$' | head -1)
-  wmctrl -i -a "$window"
-  eval "$(xdotool getwindowgeometry --shell "$window")"
-  xdotool mousemove $((X + WIDTH * 6 / 10)) $((Y + HEIGHT - ${1})) click 1
-  xdotool type --delay 30 "$2"
-  shot typed
-  xdotool key Return
+click() { # click X Y, from the bottom when Y is negative
+  local window y=$2
+  window=$(xdotool search --onlyvisible --name '^Better Code$' | head -1)
+  ((y >= 0)) || y=$(($(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p') + y))
+  xdotool mousemove --window "$window" "$1" "$y"
+  sleep 0.3
+  xdotool click 1
+  sleep 1
 }
+send() { xdotool type --delay 30 "$1"; xdotool key Return; }
 runs() { [[ $(sql "SELECT count(*) FROM runs WHERE status = 'completed'") = "$1" ]]; }
 check_db() {
   [[ $(sql 'PRAGMA integrity_check') = ok ]] || fail "integrity_check"
@@ -102,7 +110,7 @@ install_update() {
   launch
   expect_window 1.4.0
   shot start
-  send 70 'Remember the code word walnut-42'
+  send 'Remember the code word walnut-42'
   until_ok 60 runs 1
   # The last step of a download is the rename to the final name.
   until_ok 120 test -f "$data/updates/v1.4.1/better-code-1.4.1-$channel-full.nupkg"
@@ -133,11 +141,20 @@ until_ok 20 gone "$data/recovery/attempt.json"
 gone "$data/update-trial.db" || fail "trial database left behind"
 [[ $(history) = "$before" ]] || fail "history changed"
 shot updated
+step="the old conversation in 1.4.1"
+click 120 199 # the saved chat, below the new one
+click 600 -100
+send 'Which word was it?'
+until_ok 60 runs 2
+shot resumed
+[[ $(sql 'SELECT count(*) FROM threads') = 1 ]] || fail "the message went to another chat"
+[[ $(sql "SELECT answer FROM runs WHERE prompt = 'Which word was it?'") = walnut-42 ]] || fail "session was not resumed"
 close_window
 wait "$app" || fail "1.4.1 exited with $?"
+until_ok 10 no_updater
 check_db
 cmp "$new" "$image"
-echo "update: 1.4.1 confirmed its first start and kept the history"
+echo "update: 1.4.1 confirmed its first start, kept the history and resumed the chat"
 
 scenario=rollback
 install_update
