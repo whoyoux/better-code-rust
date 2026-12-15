@@ -1,4 +1,4 @@
-//! A minimal HTTPS client for release checks: rustls with the `ring`
+//! A minimal HTTPS client for release checks and pinned downloads: rustls with the `ring`
 //! provider, certificates verified against the system roots, HTTP/1.1,
 //! HTTPS on every redirect hop and no credentials of any kind.
 use bc_engine::UpdateError;
@@ -23,14 +23,14 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
-pub(super) struct Http {
+pub(crate) struct Http {
     client: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
     allow_loopback_http: bool,
 }
 
 impl Http {
     /// `allow_loopback_http` exists only for tests against a local server.
-    pub(super) fn new(allow_loopback_http: bool) -> std::io::Result<Self> {
+    pub(crate) fn new(allow_loopback_http: bool) -> std::io::Result<Self> {
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         http.set_connect_timeout(Some(CONNECT_TIMEOUT));

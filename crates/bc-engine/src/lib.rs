@@ -40,8 +40,9 @@ pub use files::{
     LineBreak, ProjectFiles,
 };
 pub use providers::{
-    AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
-    Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
+    AuthKind, AuthMethod, CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage,
+    Installation, LoginOutcome, Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers,
+    SignInCheck, SignInReply,
 };
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
 pub use store::{
@@ -639,7 +640,7 @@ impl EngineHandle {
         }))
     }
 
-    /// The exact command [`install`](Self::install) will run, to confirm first.
+    /// Everything [`install`](Self::install) will download and run, to confirm first.
     pub fn install_plan(&self, profile: Profile) -> Result<InstallPlan> {
         self.provider_ops()?.install_plan(profile)
     }
@@ -651,26 +652,10 @@ impl EngineHandle {
         let (cancel, cancelled) = oneshot::channel();
         let providers = self.provider_ops();
         self.runtime.spawn(async move {
-            let (lines, mut output) = mpsc::channel(256);
             let result = match providers {
-                Ok(providers) => {
-                    let run = providers.install(plan, lines, cancelled);
-                    tokio::pin!(run);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            Some(line) = output.recv() => {
-                                let _ = events.send(InstallEvent::Output(line)).await;
-                            }
-                            result = &mut run => break result,
-                        }
-                    }
-                }
+                Ok(providers) => providers.install(plan, events.clone(), cancelled).await,
                 Err(error) => Err(error),
             };
-            while let Ok(line) = output.try_recv() {
-                let _ = events.send(InstallEvent::Output(line)).await;
-            }
             match &result {
                 Ok(()) => info!(event = "provider.installed"),
                 Err(error) => warn!(

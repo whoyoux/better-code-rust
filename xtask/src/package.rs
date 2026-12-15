@@ -57,13 +57,25 @@ pub fn stage(
     };
 
     let [signing_en, signing_pl] = signing;
+    let [node_en, node_pl] = if cfg!(target_os = "linux") {
+        [
+            "They need Node.js 22 or newer with npm, from nodejs.org.",
+            "Wymagają Node.js 22 lub nowszego z npm, ze strony nodejs.org.",
+        ]
+    } else {
+        [
+            "Only Codex needs Node.js 22 or newer, from nodejs.org.",
+            "Tylko Codex wymaga Node.js 22 lub nowszego, ze strony nodejs.org.",
+        ]
+    };
     // English first, as in the application, then the same in Polish.
     let readme = format!(
         "Better Code {version}
 
-1. Install Node.js 22 or newer with npm.
-2. Start {app} and open Settings → Providers ({shortcut}).
-3. Install the adapters of the agents you want and sign in with the providers' tools.
+1. Start {app} and open Settings → Providers ({shortcut}).
+2. Install the agents you want. You see every file before it is downloaded.
+   {node_en}
+3. Sign in with the provider's tool.
 
 Better Code is not affiliated with Anthropic, OpenAI or Kilo Code. Prompts go
 directly to the provider you choose, under its terms.
@@ -78,9 +90,10 @@ Colors of the bundled themes: MIT, texts in LICENSE-Themes.txt.
 
 Polski: język aplikacji zmienisz w Settings → General → Language.
 
-1. Zainstaluj Node.js 22 lub nowszy wraz z npm.
-2. Uruchom {app} i otwórz Ustawienia → Dostawcy ({shortcut}).
-3. Zainstaluj adaptery wybranych agentów i zaloguj się narzędziami dostawców.
+1. Uruchom {app} i otwórz Ustawienia → Dostawcy ({shortcut}).
+2. Zainstaluj wybranych agentów. Przed pobraniem zobaczysz każdy plik.
+   {node_pl}
+3. Zaloguj się narzędziem dostawcy.
 
 Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
 bezpośrednio do wybranego dostawcy na jego warunkach.

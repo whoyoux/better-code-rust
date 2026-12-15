@@ -12,7 +12,7 @@
 //! switch each and back, then open a session with other ones. No prompt.
 //! `--providers`: Node.js, adapter version, sign-in state and the advertised sign-in
 //! methods. `--providers-deep` also opens a session. Neither signs in nor prompts.
-//! `--install`: install the pinned adapter with npm into `BETTER_CODE_AGENTS_DIR`
+//! `--install`: download and install the pinned adapter into `BETTER_CODE_AGENTS_DIR`
 //! (required, so the user's adapters are never replaced by a probe).
 //! Agents work in a temporary project folder, never in the user's data directory.
 use anyhow::{Result, bail, ensure};
@@ -149,13 +149,22 @@ fn main() -> Result<()> {
 async fn install(engine: &EngineHandle, profile: Profile) -> Result<()> {
     let plan = engine.install_plan(profile)?;
     println!(
-        "  {} (in {})",
-        plan.command.display(),
+        "  {} files, {} bytes, to {}",
+        plan.files.len(),
+        plan.size,
         plan.target.display()
     );
+    let mut stage = None;
     let mut installation = engine.install(plan);
     while let Some(event) = installation.events.recv().await {
         match event {
+            InstallEvent::Stage(next) => {
+                let kind = std::mem::discriminant(&next);
+                if stage != Some(kind) {
+                    println!("  {next:?}");
+                    stage = Some(kind);
+                }
+            }
             InstallEvent::Output(line) => println!("  | {line}"),
             InstallEvent::Finished(result) => {
                 return result.map_err(anyhow::Error::msg);
@@ -492,7 +501,7 @@ async fn usage(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Res
     let Some(adapter) = bc_platform::providers::find_adapter(profile)? else {
         bail!("adapter missing");
     };
-    let fixture = std::fs::read(adapter.script(profile.entry))?
+    let fixture = std::fs::read(adapter.entry(profile))?
         == include_bytes!("../../../scripts/tests/mock-acp.cjs");
     let Workdir::Project(path) = &workdir else {
         unreachable!()

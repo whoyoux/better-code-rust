@@ -273,8 +273,8 @@ messages! {
     updates => { en: "Updates", pl: "Aktualizacje" }
     checking => { en: "Checking…", pl: "Sprawdzanie…" }
     checking_detail => {
-        en: "Checking Node.js, the adapter and the sign-in.",
-        pl: "Sprawdzam Node.js, adapter i logowanie.",
+        en: "Checking the installation and the sign-in.",
+        pl: "Sprawdzam instalację i logowanie.",
     }
     provider_off => { en: "Off", pl: "Wyłączony" }
     provider_off_detail => {
@@ -282,22 +282,22 @@ messages! {
         pl: "Nie pojawia się w wyborze modelu i nie zaczyna nowych rozmów.",
     }
     node_too_old(node, version) => {
-        en: "Node.js {node}+ is missing (found {version})",
-        pl: "Brak Node.js {node}+ (znaleziono {version})",
+        en: "Node.js {node} or newer is needed (found {version})",
+        pl: "Potrzebny jest Node.js {node} lub nowszy (znaleziono {version})",
     }
-    node_too_old_detail(node) => {
-        en: "Install Node.js {node} or newer and check again.",
-        pl: "Zainstaluj Node.js {node} lub nowszy i sprawdź ponownie.",
+    node_too_old_detail(provider) => {
+        en: "{provider} runs on Node.js, a free program you install yourself. Yours is too old: install a newer version over it.",
+        pl: "{provider} działa na Node.js, darmowym programie, który instalujesz samodzielnie. Twoja wersja jest za stara: zainstaluj nowszą.",
     }
-    node_missing(node) => { en: "Node.js {node}+ is missing", pl: "Brak Node.js {node}+" }
-    node_missing_detail(node) => {
-        en: "Node.js was not found. Install version {node} or newer and check again.",
-        pl: "Nie znaleziono Node.js. Zainstaluj wersję {node} lub nowszą i sprawdź ponownie.",
+    node_missing => { en: "Node.js is needed", pl: "Potrzebny jest Node.js" }
+    node_missing_detail(provider) => {
+        en: "{provider} runs on Node.js, a free program you install yourself. Claude and Kilo Code do not need it.",
+        pl: "{provider} działa na Node.js, darmowym programie, który instalujesz samodzielnie. Claude i Kilo Code go nie potrzebują.",
     }
     not_installed => { en: "Not installed", pl: "Nie zainstalowano" }
     not_installed_detail => {
-        en: "The adapter is not installed in the application's folder.",
-        pl: "Adapter nie jest zainstalowany w katalogu aplikacji.",
+        en: "You will see what is downloaded, and from where, before it starts.",
+        pl: "Zanim zacznie się pobieranie, zobaczysz, co i skąd zostanie pobrane.",
     }
     not_signed_in => { en: "Not signed in", pl: "Niezalogowany" }
     sign_in_or_key => {
@@ -353,8 +353,8 @@ messages! {
     back_to_chat => { en: "Back to the chat", pl: "Wróć do rozmowy" }
     settings => { en: "Settings", pl: "Ustawienia" }
     providers_intro => {
-        en: "Turn on a provider, install its adapter and choose how to sign in.",
-        pl: "Włącz dostawcę, zainstaluj adapter i wybierz sposób logowania.",
+        en: "Turn on a provider, install it and choose how to sign in.",
+        pl: "Włącz dostawcę, zainstaluj go i wybierz sposób logowania.",
     }
     theme_choice_not_saved(error) => {
         en: "The choice was not saved in settings.json: {error}",
@@ -377,7 +377,11 @@ messages! {
     builtin_theme(mode) => { en: "{mode} · built in", pl: "{mode} · wbudowany" }
     turn_provider_off => { en: "Turn the provider off", pl: "Wyłącz dostawcę" }
     turn_provider_on => { en: "Turn the provider on", pl: "Włącz dostawcę" }
-    download_node => { en: "Download Node.js from nodejs.org", pl: "Pobierz Node.js z nodejs.org" }
+    download_node => { en: "Open nodejs.org", pl: "Otwórz nodejs.org" }
+    node_steps => {
+        en: "Download the installer marked LTS for your system, run it and come back here. Better Code will notice Node.js by itself.",
+        pl: "Pobierz instalator oznaczony LTS dla swojego systemu, uruchom go i wróć tutaj. Better Code sam zauważy Node.js.",
+    }
     turn_on_to_check => {
         en: "Turn it on with the switch in the list to check the installation and sign-in.",
         pl: "Włącz go przełącznikiem na liście, aby sprawdzić instalację i logowanie.",
@@ -388,31 +392,52 @@ messages! {
         pl: "Pełne sprawdzenie: otwiera próbną sesję bez promptu",
     }
     install_question(label) => {
-        en: "Install the {label} adapter?",
-        pl: "Zainstalować adapter {label}?",
+        en: "Install {label}?",
+        pl: "Zainstalować {label}?",
     }
-    install_explained => {
-        en: "Better Code will run this command in a temporary folder. If it succeeds, the adapter moves to the target folder. Nothing is added to the global npm packages.",
-        pl: "Better Code uruchomi to polecenie w folderze tymczasowym. Po udanej instalacji przeniesie adapter do folderu docelowego. Nic nie trafia do globalnych pakietów npm.",
+    program_explained => {
+        en: "Nothing has been downloaded yet. After you confirm, Better Code downloads the file below, the official program from its publisher, checks that its checksum matches and unpacks it to the application's folder. Nothing else on the computer changes.",
+        pl: "Nic jeszcze nie zostało pobrane. Po potwierdzeniu Better Code pobierze poniższy plik, oficjalny program od jego twórców, sprawdzi zgodność sumy kontrolnej i rozpakuje go do folderu aplikacji. Nic innego na komputerze się nie zmieni.",
     }
-    target_folder => { en: "Target folder:", pl: "Folder docelowy:" }
+    packages_explained => {
+        en: "Nothing has been downloaded yet. After you confirm, npm from your Node.js downloads the packages below, checks their checksums and puts them in the application's folder. Their install scripts do not run, and your global npm packages stay as they are.",
+        pl: "Nic jeszcze nie zostało pobrane. Po potwierdzeniu npm z Twojego Node.js pobierze poniższe pakiety, sprawdzi ich sumy kontrolne i umieści je w folderze aplikacji. Ich skrypty instalacyjne się nie uruchomią, a globalne pakiety npm zostaną bez zmian.",
+    }
+    plan_version => { en: "Version", pl: "Wersja" }
+    plan_publisher => { en: "Publisher", pl: "Wydawca" }
+    plan_page => { en: "Release page", pl: "Strona wydania" }
+    plan_size => { en: "Download", pl: "Do pobrania" }
+    plan_files(n) => plural {
+        en: ["{n} file to download, with its address and checksum:", "{n} files to download, with their addresses and checksums:"],
+        pl: ["{n} plik do pobrania, z adresem i sumą kontrolną:", "{n} pliki do pobrania, z adresami i sumami kontrolnymi:", "{n} plików do pobrania, z adresami i sumami kontrolnymi:"],
+    }
+    plan_command => { en: "Command to run:", pl: "Polecenie do uruchomienia:" }
+    target_folder => { en: "Folder", pl: "Folder" }
     provider_terms_apply => {
-        en: "The adapter and the agent are subject to the provider's terms:",
-        pl: "Adapter i agent działają na warunkach dostawcy:",
+        en: "The provider's terms apply:",
+        pl: "Obowiązują warunki dostawcy:",
     }
     install => { en: "Install", pl: "Zainstaluj" }
+    install_confirm => { en: "Download and install", pl: "Pobierz i zainstaluj" }
+    starting_download => { en: "Starting the download…", pl: "Zaczynam pobieranie…" }
+    downloading_program(received, total) => {
+        en: "Downloading… {received} of {total} MB",
+        pl: "Pobieranie… {received} z {total} MB",
+    }
+    verifying_program => { en: "Checking the checksum…", pl: "Sprawdzam sumę kontrolną…" }
+    unpacking_program => { en: "Unpacking…", pl: "Rozpakowuję…" }
     installing => {
-        en: "Installing… npm is downloading the pinned package versions.",
-        pl: "Instalowanie… npm pobiera przypięte wersje pakietów.",
+        en: "npm is downloading and checking the packages…",
+        pl: "npm pobiera i sprawdza pakiety…",
     }
     reinstall => { en: "Reinstall", pl: "Zainstaluj ponownie" }
-    shows_command => {
-        en: "Shows the command before running it",
-        pl: "Pokaże polecenie przed uruchomieniem",
+    shows_plan => {
+        en: "Shows what will be downloaded and asks before it starts",
+        pl: "Pokaże, co zostanie pobrane, i zapyta przed rozpoczęciem",
     }
     reinstall_hint => {
-        en: "Repairs a broken installation with the pinned adapter version.",
-        pl: "Naprawia uszkodzoną instalację przypiętą wersją adaptera.",
+        en: "Repairs a broken installation with the version this application was tested with.",
+        pl: "Naprawia uszkodzoną instalację wersją, z którą sprawdzono tę aplikację.",
     }
     installation => { en: "Installation", pl: "Instalacja" }
     adapter_not_installed => { en: "not installed", pl: "nie zainstalowano" }

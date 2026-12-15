@@ -108,20 +108,14 @@ messages! {
     no_stdout => { en: "stdout is missing", pl: "Brak stdout" }
     no_stderr => { en: "stderr is missing", pl: "Brak stderr" }
 
-    // macos_node.rs
-    node_missing_mac => {
-        en: "Node.js was not found. Install Node.js 22+ or start Better Code from a terminal where the node command works.",
-        pl: "Nie znaleziono Node.js. Zainstaluj Node.js 22+ lub uruchom Better Code z terminala z dostępnym poleceniem node.",
-    }
-
     // providers.rs
     node_too_old(node, version) => {
-        en: "Better Code needs Node.js {node}+, but found {version}. Install a newer version from nodejs.org.",
-        pl: "Better Code wymaga Node.js {node}+, a znaleziono {version}. Zainstaluj nowszą wersję z nodejs.org.",
+        en: "Codex needs Node.js {node} or newer, but this computer has {version}. Install a newer version from nodejs.org.",
+        pl: "Codex potrzebuje Node.js {node} lub nowszego, a na tym komputerze jest {version}. Zainstaluj nowszą wersję z nodejs.org.",
     }
     node_missing(node) => {
-        en: "Node.js was not found. Install Node.js {node}+ from nodejs.org.",
-        pl: "Nie znaleziono Node.js. Zainstaluj Node.js {node}+ z nodejs.org.",
+        en: "Codex needs Node.js {node} or newer, and it is not on this computer. Install it from nodejs.org.",
+        pl: "Codex potrzebuje Node.js {node} lub nowszego, a nie ma go na tym komputerze. Zainstaluj go z nodejs.org.",
     }
     no_status_command => {
         en: "The installed adapter has no sign-in status command.",
@@ -172,6 +166,40 @@ messages! {
     npm_not_started(node) => {
         en: "Could not run npm. Install Node.js {node}+ from nodejs.org.",
         pl: "Nie udało się uruchomić npm. Zainstaluj Node.js {node}+ z nodejs.org.",
+    }
+    install_running => {
+        en: "This provider is already being installed in another window of Better Code.",
+        pl: "Ten dostawca jest już instalowany w innym oknie Better Code.",
+    }
+    no_disk_space => {
+        en: "There is not enough disk space. Free about 1 GB and try again.",
+        pl: "Brakuje miejsca na dysku. Zwolnij około 1 GB i spróbuj ponownie.",
+    }
+
+    // native.rs
+    program_not_downloaded(name, reason) => {
+        en: "Could not download {name}: {reason}. Check the internet connection and try again. The download continues where it stopped.",
+        pl: "Nie udało się pobrać pliku {name}: {reason}. Sprawdź internet i spróbuj ponownie. Pobieranie ruszy od miejsca, w którym się zatrzymało.",
+    }
+    program_not_saved(name, reason) => {
+        en: "Could not save {name} on the disk: {reason}.",
+        pl: "Nie udało się zapisać pliku {name} na dysku: {reason}.",
+    }
+    program_rejected(name) => {
+        en: "{name} is not the file the publisher released: its checksum is different. It was deleted and nothing was installed. Try again.",
+        pl: "{name} to nie jest plik wydany przez twórcę: ma inną sumę kontrolną. Został usunięty i nic nie zainstalowano. Spróbuj ponownie.",
+    }
+    program_not_unpacked => {
+        en: "Could not unpack the downloaded program.",
+        pl: "Nie udało się rozpakować pobranego programu.",
+    }
+    program_unsafe(name) => {
+        en: "The downloaded archive has an unexpected entry, {name}. Nothing was installed.",
+        pl: "Pobrane archiwum zawiera nieoczekiwany wpis {name}. Nic nie zainstalowano.",
+    }
+    program_incomplete(archive, name) => {
+        en: "{archive} does not contain {name}. Nothing was installed.",
+        pl: "W archiwum {archive} brakuje pliku {name}. Nic nie zainstalowano.",
     }
     install_cancelled => { en: "Installation cancelled.", pl: "Anulowano instalację." }
     npm_offline => {

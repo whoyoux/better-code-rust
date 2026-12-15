@@ -164,7 +164,7 @@ async fn verify(offer: &Offer, path: &Path) -> Result<(), UpdateError> {
 }
 
 /// Append bytes `offset..size` to `partial`, resuming with a Range request.
-async fn fetch(
+pub(crate) async fn fetch(
     http: &client::Http,
     url: &str,
     partial: &Path,

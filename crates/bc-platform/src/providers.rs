@@ -1,20 +1,23 @@
-//! Adapters on this machine (PRV-03, PRV-04): Node.js, the installed adapter
-//! and its version, the provider's own sign-in status command, installation
-//! with pinned lockfiles, and a visible terminal for sign-in commands.
+//! Adapters on this machine (PRV-03, PRV-04, PRV-12): the installed adapter and
+//! its version, Node.js for the one that needs it, the provider's own sign-in
+//! status command, installation of pinned files after the user confirmed them,
+//! and a visible terminal for sign-in commands.
 //!
-//! Layout under [`agents_dir`]: `v2/<profile id>/` holds one provider's
-//! `package.json`, `package-lock.json` and `node_modules`. Installs made by the
-//! old `install_agents.py` in the shared `v1/` folder keep working until the
-//! provider is installed again.
-use anyhow::{Context, Result, bail, ensure};
+//! Layout under [`agents_dir`]: `v2/<profile id>/` holds one provider: its own
+//! program (see `native.rs`), or `package.json`, `package-lock.json` and
+//! `node_modules` from npm. Claude and Kilo Code installed with npm by older
+//! versions keep working until they are installed again, and so do installs
+//! made by the old `install_agents.py` in the shared `v1/` folder.
+pub use crate::node::{Node, find_node};
+use crate::{native, updates::client};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_engine::{
-    CommandLine, InstallPlan, Profile,
+    CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage, Profile,
     providers::{NODE_MAJOR, NodeCheck, SignIn},
 };
 use bc_i18n::platform as t;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use std::{
-    ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -37,22 +40,59 @@ pub fn agents_dir() -> Result<PathBuf> {
 /// An installed adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adapter {
-    /// Folder with `node_modules`.
+    /// Folder with the provider's program or with `node_modules`.
     pub root: PathBuf,
     /// The old shared `agents/v1` install.
     pub legacy: bool,
+    /// The provider's own program in `root`. `None`: scripts run by Node.js.
+    pub program: Option<PathBuf>,
 }
 
 impl Adapter {
-    /// A file under `node_modules`, given with `/` separators.
-    pub fn script(&self, relative: &str) -> PathBuf {
+    fn script(&self, relative: &str) -> PathBuf {
         relative
             .split('/')
             .fold(self.root.join("node_modules"), |path, part| path.join(part))
     }
 
-    /// `version` from the adapter's `package.json`; nothing is executed.
+    /// The file that serves ACP.
+    pub fn entry(&self, profile: Profile) -> PathBuf {
+        self.program
+            .clone()
+            .unwrap_or_else(|| self.script(profile.entry))
+    }
+
+    /// What starts `script` of the npm package, or the provider's own program,
+    /// which takes the same arguments.
+    pub(crate) fn command(&self, node: Option<&Node>, script: &str) -> CommandLine {
+        let (program, args) = match (&self.program, node) {
+            (Some(program), _) => (program.clone(), Vec::new()),
+            (None, node) => (
+                node.map_or_else(|| "node".into(), |node| node.program.clone()),
+                vec![self.script(script).to_string_lossy().into_owned()],
+            ),
+        };
+        CommandLine {
+            program,
+            args,
+            ..CommandLine::default()
+        }
+    }
+
+    /// Kilo's npm start script points the program at the files beside it. Our
+    /// direct start does the same. A value the user exported wins.
+    pub(crate) fn resources(&self) -> Option<(&'static str, PathBuf)> {
+        const VARIABLE: &str = "KILO_TREE_SITTER_WASM_DIR";
+        let folder = self.program.as_ref()?.parent()?.join("tree-sitter");
+        (folder.join("tree-sitter.wasm").is_file() && std::env::var_os(VARIABLE).is_none())
+            .then_some((VARIABLE, folder))
+    }
+
+    /// The installed version, read from a file; nothing is executed.
     pub fn version(&self, profile: Profile) -> Option<String> {
+        if self.program.is_some() {
+            return native::installed_version(&self.root);
+        }
         let text =
             std::fs::read_to_string(self.script(profile.package).join("package.json")).ok()?;
         let json: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -62,117 +102,104 @@ impl Adapter {
 
 /// The provider's own install, or the shared v1 install if that is all there is.
 pub fn find_adapter(profile: Profile) -> Result<Option<Adapter>> {
-    let agents = agents_dir()?;
-    Ok([
-        (agents.join("v2").join(profile.id), false),
-        (agents.join("v1"), true),
-    ]
-    .into_iter()
-    .map(|(root, legacy)| Adapter { root, legacy })
-    .find(|adapter| adapter.script(profile.entry).is_file()))
+    Ok(find_adapter_in(&agents_dir()?, profile))
 }
 
-/// Node.js 22+ found on this machine.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Node {
-    pub program: PathBuf,
-    /// As `node --version` prints it, e.g. `v22.12.0`.
-    pub version: String,
-    /// PATH for child processes, when Node.js was found outside the inherited one (macOS).
-    pub(crate) path: Option<OsString>,
-}
-
-impl Node {
-    pub(crate) fn apply_path(&self, cmd: &mut tokio::process::Command) {
-        if let Some(path) = &self.path {
-            cmd.env("PATH", path);
-        }
-    }
-}
-
-fn major(version: &str) -> Option<u32> {
-    version
-        .trim()
-        .strip_prefix('v')?
-        .split('.')
-        .next()?
-        .parse()
-        .ok()
-}
-
-fn node_version(program: &Path) -> Option<String> {
-    let mut command = std::process::Command::new(program);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
+fn find_adapter_in(agents: &Path, profile: Profile) -> Option<Adapter> {
+    let root = agents.join("v2").join(profile.id);
+    if let Some(program) = native::program(profile.id).map(|name| root.join(name))
+        && program.is_file()
     {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+        return Some(Adapter {
+            root,
+            legacy: false,
+            program: Some(program),
+        });
     }
-    let output = command.output().ok()?;
-    let version = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-    (output.status.success() && major(&version).is_some()).then_some(version)
+    [(root, false), (agents.join("v1"), true)]
+        .into_iter()
+        .map(|(root, legacy)| Adapter {
+            root,
+            legacy,
+            program: None,
+        })
+        .find(|adapter| adapter.script(profile.entry).is_file())
 }
 
-/// Finds Node.js and checks its version (runs only `node --version`).
-pub fn find_node() -> std::result::Result<Node, NodeCheck> {
-    #[cfg(target_os = "macos")]
-    let (program, path) = {
-        let base = directories::BaseDirs::new().ok_or(NodeCheck::Missing)?;
-        let (node, path) = crate::macos_node::resolve(
-            base.home_dir(),
-            &std::env::var_os("PATH").unwrap_or_default(),
-            |candidate| which::which(candidate).is_ok(),
-        )
-        .map_err(|_| NodeCheck::Missing)?;
-        (node, Some(path))
+/// What a provider has here, and the Node.js it runs on (`None`: it needs none).
+pub struct Runtime {
+    pub adapter: Option<Adapter>,
+    pub node: std::result::Result<Option<Node>, NodeCheck>,
+}
+
+pub fn runtime(profile: Profile) -> Result<Runtime> {
+    Ok(choose(
+        find_adapter(profile)?,
+        native::release(profile.id).is_some(),
+        find_node,
+    ))
+}
+
+/// Node.js is looked for only when it is needed. An npm install that lost its
+/// Node.js counts as missing if the provider's own program can replace it.
+fn choose(
+    adapter: Option<Adapter>,
+    has_program: bool,
+    find_node: impl FnOnce() -> std::result::Result<Node, NodeCheck>,
+) -> Runtime {
+    let needs_node = match &adapter {
+        Some(adapter) => adapter.program.is_none(),
+        None => !has_program,
     };
-    #[cfg(not(target_os = "macos"))]
-    let (program, path) = (which::which("node").map_err(|_| NodeCheck::Missing)?, None);
-    let version = node_version(&program).ok_or(NodeCheck::Missing)?;
-    if major(&version).is_some_and(|m| m >= NODE_MAJOR) {
-        Ok(Node {
-            program,
-            version,
-            path,
-        })
-    } else {
-        Err(NodeCheck::TooOld(version))
+    if !needs_node {
+        return Runtime {
+            adapter,
+            node: Ok(None),
+        };
+    }
+    match find_node() {
+        Ok(node) => Runtime {
+            adapter,
+            node: Ok(Some(node)),
+        },
+        Err(_) if has_program => Runtime {
+            adapter: None,
+            node: Ok(None),
+        },
+        Err(check) => Runtime {
+            adapter,
+            node: Err(check),
+        },
     }
 }
 
 /// A message for the user when Node.js 22+ is missing.
 pub fn node_error(check: NodeCheck) -> anyhow::Error {
     match check {
-        NodeCheck::TooOld(version) => anyhow::anyhow!(t::node_too_old(NODE_MAJOR, &version)),
-        _ => anyhow::anyhow!(t::node_missing(NODE_MAJOR)),
+        NodeCheck::TooOld(version) => anyhow!(t::node_too_old(NODE_MAJOR, &version)),
+        _ => anyhow!(t::node_missing(NODE_MAJOR)),
     }
 }
 
 /// Where the providers' tools keep the account, when not in the usual place.
 const ACCOUNT_FOLDERS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"];
 
-/// Node.js with the adapter's script: the command that serves ACP without
-/// the profile's own arguments. A terminal does not inherit our environment, so
-/// the command names the folders itself; otherwise it would sign in or out of
-/// another account than the one the app uses.
-pub fn adapter_command(node: &Node, adapter: &Adapter, profile: Profile) -> CommandLine {
+/// The command that serves ACP without the profile's own arguments. A terminal
+/// does not inherit our environment, so the command names the folders itself;
+/// otherwise it would sign in or out of another account than the app uses.
+pub fn adapter_command(node: Option<&Node>, adapter: &Adapter, profile: Profile) -> CommandLine {
     CommandLine {
-        program: node.program.clone(),
-        args: vec![adapter.script(profile.entry).to_string_lossy().into_owned()],
         env: ACCOUNT_FOLDERS
             .iter()
             .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
             .filter(|(_, folder)| !folder.is_empty())
             .collect(),
-        cwd: None,
+        ..adapter.command(node, profile.entry)
     }
 }
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// No console window, killed with its process tree when dropped.
 pub(crate) fn hidden(command: &mut CommandWrap) {
@@ -190,15 +217,17 @@ pub(crate) fn hidden(command: &mut CommandWrap) {
 
 /// Asks the provider's own CLI whether the user is signed in. Its output is
 /// read only for the signal named by the profile and then dropped.
-pub async fn sign_in(node: &Node, adapter: &Adapter, profile: Profile) -> SignIn {
+pub async fn sign_in(node: Option<&Node>, adapter: &Adapter, profile: Profile) -> SignIn {
     let check = profile.sign_in;
-    let script = adapter.script(check.script);
-    if !script.is_file() {
+    if adapter.program.is_none() && !adapter.script(check.script).is_file() {
         return SignIn::Unknown(t::no_status_command().into());
     }
-    let mut command = CommandWrap::with_new(&node.program, |cmd| {
-        node.apply_path(cmd);
-        cmd.arg(&script)
+    let start = adapter.command(node, check.script);
+    let mut command = CommandWrap::with_new(&start.program, |cmd| {
+        if let Some(node) = node {
+            node.apply_path(cmd);
+        }
+        cmd.args(&start.args)
             .args(check.args)
             .current_dir(&adapter.root)
             .stdin(Stdio::null())
@@ -268,25 +297,117 @@ fn staging(target: &Path) -> PathBuf {
     target.with_extension("staging")
 }
 
-/// The command [`install`] runs, to confirm with the user first.
+fn lock_file(target: &Path) -> PathBuf {
+    target.with_extension("lock")
+}
+
+/// Bytes of the Codex packages for one computer, which the lock file does not
+/// tell. Measured for the pinned version; a test notices a new one.
+const CODEX_SIZES: (&str, [(&str, &str, u64); 6]) = (
+    "2.14.1",
+    [
+        ("darwin", "arm64", 143_912_443),
+        ("darwin", "x64", 155_070_137),
+        ("win32", "arm64", 156_950_196),
+        ("win32", "x64", 168_483_564),
+        ("linux", "arm64", 161_530_295),
+        ("linux", "x64", 159_130_825),
+    ],
+);
+
+/// This computer as npm names it.
+fn npm_platform() -> (&'static str, &'static str) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    (os, cpu)
+}
+
+/// The packages `npm ci` downloads on this computer, from the pinned lock file.
+fn npm_files(lock: &str, os: &str, cpu: &str) -> Result<Vec<InstallFile>> {
+    let lock: serde_json::Value = serde_json::from_str(lock)?;
+    let packages = lock["packages"]
+        .as_object()
+        .context(t::no_pinned_versions())?;
+    let fits = |list: &serde_json::Value, own: &str| {
+        list.as_array()
+            .is_none_or(|list| list.iter().any(|value| value == own))
+    };
+    packages
+        .iter()
+        .filter(|(path, package)| {
+            !path.is_empty() && fits(&package["os"], os) && fits(&package["cpu"], cpu)
+        })
+        .map(|(_, package)| {
+            let text = |key: &str| package[key].as_str().context(t::no_pinned_versions());
+            Ok(InstallFile {
+                url: text("resolved")?.to_owned(),
+                checksum: text("integrity")?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Everything [`install`] downloads and runs, to confirm with the user first.
+/// Nothing is downloaded or written here.
 pub fn install_plan(profile: Profile) -> Result<InstallPlan> {
-    ensure!(
-        manifest(profile).is_some(),
-        t::no_pinned_versions_for(profile.name)
-    );
+    let target = agents_dir()?.join("v2").join(profile.id);
+    if let Some(release) = native::release(profile.id) {
+        return Ok(InstallPlan {
+            profile,
+            version: release.version.into(),
+            publisher: release.publisher,
+            page: release.page(),
+            files: vec![release.file()],
+            size: release.size,
+            command: None,
+            target,
+        });
+    }
+    let (package, lock) =
+        manifest(profile).with_context(|| t::no_pinned_versions_for(profile.name))?;
     let node = find_node().map_err(node_error)?;
     let npm = find_npm(&node).with_context(|| t::npm_missing(NODE_MAJOR))?;
-    let target = agents_dir()?.join("v2").join(profile.id);
+    let package: serde_json::Value = serde_json::from_str(package)?;
+    let version = package["dependencies"][profile.package]
+        .as_str()
+        .context(t::no_pinned_versions())?
+        .to_owned();
+    let (os, cpu) = npm_platform();
+    let size = CODEX_SIZES
+        .1
+        .iter()
+        .find(|size| profile.id == "codex" && (size.0, size.1) == (os, cpu))
+        .map_or(0, |size| size.2);
     Ok(InstallPlan {
         profile,
-        command: CommandLine {
+        publisher: match profile.id {
+            "claude" => "Agent Client Protocol, Anthropic",
+            "codex" => "Agent Client Protocol, OpenAI",
+            _ => "Kilo Code",
+        },
+        page: format!(
+            "https://www.npmjs.com/package/{}/v/{version}",
+            profile.package
+        ),
+        version,
+        files: npm_files(lock, os, cpu)?,
+        size,
+        command: Some(CommandLine {
             program: npm,
             args: ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
                 .map(String::from)
                 .to_vec(),
             env: Vec::new(),
             cwd: Some(staging(&target)),
-        },
+        }),
         target,
     })
 }
@@ -307,34 +428,98 @@ fn is_network_error(line: &str) -> bool {
     .any(|code| line.contains(code))
 }
 
-/// Writes the pinned files to the staging folder, runs `npm ci` there and
-/// moves the result to `plan.target` only when it succeeded. Output lines go
-/// to `output`. `cancel` (or dropping its sender) stops npm and cleans up.
+/// Carries out exactly the confirmed plan: downloads and checks the files in
+/// folders next to `plan.target` and replaces it only when everything
+/// succeeded. `cancel` (or dropping its sender) stops and cleans up.
 pub async fn install(
     plan: InstallPlan,
-    output: mpsc::Sender<String>,
+    events: mpsc::Sender<InstallEvent>,
+    cancel: oneshot::Receiver<()>,
+) -> Result<()> {
+    let current = install_plan(plan.profile)?;
+    ensure!(
+        (&current.files, &current.command, &current.target)
+            == (&plan.files, &plan.command, &plan.target),
+        t::invalid_plan()
+    );
+    carry_out(plan, events, cancel).await
+}
+
+async fn carry_out(
+    plan: InstallPlan,
+    events: mpsc::Sender<InstallEvent>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let (package, lock) = manifest(plan.profile).context(t::no_pinned_versions())?;
-    let staging = plan.command.cwd.clone().context(t::no_install_folder())?;
-    ensure!(staging == self::staging(&plan.target), t::invalid_plan());
-    let node = find_node().map_err(node_error)?;
-    prepare(&staging, package, lock)?;
-    let result = run_npm(&plan.command, &node, &output, &mut cancel).await;
-    let result = result.and_then(|()| {
-        ensure!(
-            staging
-                .join("node_modules")
-                .join(plan.profile.entry)
-                .is_file(),
-            t::adapter_file_missing(plan.profile.entry)
-        );
-        replace(&staging, &plan.target)
-    });
+    let staging = staging(&plan.target);
+    let parent = plan.target.parent().context(t::no_install_folder())?;
+    std::fs::create_dir_all(parent).with_context(|| t::folder_not_created(parent.display()))?;
+    // Held until the end; another window of the application may install, too.
+    let lock = std::fs::File::create(lock_file(&plan.target))
+        .with_context(|| t::folder_not_created(parent.display()))?;
+    ensure!(lock.try_lock().is_ok(), t::install_running());
+
+    let result = match &plan.command {
+        Some(command) => install_packages(&plan, command, &staging, &events, &mut cancel).await,
+        None => install_program(&plan, &staging, &events, &mut cancel).await,
+    };
+    let result = match result {
+        Ok(()) => {
+            let (staging, target) = (staging.clone(), plan.target.clone());
+            tokio::task::spawn_blocking(move || replace(&staging, &target)).await?
+        }
+        error => error,
+    };
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     result
+}
+
+async fn install_program(
+    plan: &InstallPlan,
+    staging: &Path,
+    events: &mpsc::Sender<InstallEvent>,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<()> {
+    let release = native::release(plan.profile.id).context(t::invalid_plan())?;
+    let file = plan.files.first().context(t::invalid_plan())?;
+    let http = client::Http::new(false)?;
+    let downloads = plan.target.with_extension("download");
+    native::fetch_and_unpack(
+        &http,
+        plan.profile.id,
+        &release,
+        file,
+        (&downloads, staging),
+        events,
+        cancel,
+    )
+    .await
+}
+
+async fn install_packages(
+    plan: &InstallPlan,
+    command: &CommandLine,
+    staging: &Path,
+    events: &mpsc::Sender<InstallEvent>,
+    cancel: &mut oneshot::Receiver<()>,
+) -> Result<()> {
+    let (package, lock) = manifest(plan.profile).context(t::no_pinned_versions())?;
+    ensure!(command.cwd.as_deref() == Some(staging), t::invalid_plan());
+    let node = find_node().map_err(node_error)?;
+    prepare(staging, package, lock)?;
+    let _ = events
+        .send(InstallEvent::Stage(InstallStage::Packages))
+        .await;
+    run_npm(command, &node, events, cancel).await?;
+    ensure!(
+        staging
+            .join("node_modules")
+            .join(plan.profile.entry)
+            .is_file(),
+        t::adapter_file_missing(plan.profile.entry)
+    );
+    Ok(())
 }
 
 /// A clean staging folder with the pinned files.
@@ -356,9 +541,9 @@ fn replace(staging: &Path, target: &Path) -> Result<()> {
         std::fs::remove_dir_all(&old).with_context(|| t::not_removed(old.display()))?;
     }
     if target.exists() {
-        std::fs::rename(target, &old).with_context(|| t::not_replaced(target.display()))?;
+        rename(target, &old).with_context(|| t::not_replaced(target.display()))?;
     }
-    if let Err(error) = std::fs::rename(staging, target) {
+    if let Err(error) = rename(staging, target) {
         if old.exists() {
             let _ = std::fs::rename(&old, target);
         }
@@ -368,14 +553,31 @@ fn replace(staging: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A Windows antivirus may still read programs that were just written, and
+/// their folder cannot be renamed until it is done.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempts = if cfg!(windows) { 20 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error) if attempts > 0 && error.kind() == std::io::ErrorKind::PermissionDenied => {
+                attempts -= 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn run_npm(
     command: &CommandLine,
     node: &Node,
-    output: &mpsc::Sender<String>,
+    events: &mpsc::Sender<InstallEvent>,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<()> {
     let mut npm = CommandWrap::with_new(&command.program, |cmd| {
-        node.apply_path(cmd);
+        if let Some(path) = node.npm_path() {
+            cmd.env("PATH", path);
+        }
         cmd.args(&command.args)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .current_dir(command.cwd.as_deref().unwrap_or(Path::new(".")))
@@ -393,7 +595,7 @@ async fn run_npm(
         lines_tx.clone(),
     );
     forward(child.stderr().take().context(t::no_stderr())?, lines_tx);
-    let mut network = false;
+    let (mut network, mut full) = (false, false);
     loop {
         tokio::select! {
             _ = &mut *cancel => {
@@ -404,7 +606,8 @@ async fn run_npm(
             line = lines.recv() => match line {
                 Some(line) => {
                     network |= is_network_error(&line);
-                    let _ = output.send(line).await;
+                    full |= line.contains("ENOSPC");
+                    let _ = events.send(InstallEvent::Output(line)).await;
                 }
                 None => break,
             },
@@ -420,6 +623,9 @@ async fn run_npm(
     };
     if status.success() {
         return Ok(());
+    }
+    if full {
+        return Err(native::no_space());
     }
     if network {
         bail!(t::npm_offline());
@@ -585,13 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_by_major() {
-        assert_eq!(major("v22.12.0"), Some(22));
-        assert_eq!(major("v8.1.0\n"), Some(8));
-        assert_eq!(major("22.1.0"), None);
-    }
-
-    #[test]
     fn windows_script_quotes_every_part_and_escapes_percent() {
         let script = windows_script(&command(
             r"C:\Program Files\nodejs\node.exe",
@@ -678,6 +877,108 @@ mod tests {
         }
     }
 
+    fn npm_adapter(legacy: bool) -> Adapter {
+        Adapter {
+            root: "root".into(),
+            legacy,
+            program: None,
+        }
+    }
+
+    fn node() -> Node {
+        Node {
+            program: "node".into(),
+            version: "v24.0.0".into(),
+            path: None,
+        }
+    }
+
+    #[test]
+    fn node_is_looked_for_only_when_it_is_needed() {
+        let never = || panic!("no Node.js is needed");
+        let own = Adapter {
+            program: Some("root/kilo".into()),
+            ..npm_adapter(false)
+        };
+        // Installed program, and a provider that will get one.
+        let found = choose(Some(own.clone()), true, never);
+        assert_eq!((found.adapter, found.node), (Some(own), Ok(None)));
+        let found = choose(None, true, never);
+        assert_eq!((found.adapter, found.node), (None, Ok(None)));
+
+        // An npm install of an existing user keeps running on their Node.js.
+        for legacy in [false, true] {
+            let found = choose(Some(npm_adapter(legacy)), true, || Ok(node()));
+            assert_eq!(found.adapter, Some(npm_adapter(legacy)));
+            assert_eq!(found.node, Ok(Some(node())));
+        }
+        // Without it the provider's own program is offered instead.
+        let found = choose(Some(npm_adapter(false)), true, || Err(NodeCheck::Missing));
+        assert_eq!((found.adapter, found.node), (None, Ok(None)));
+
+        // Codex has only npm packages.
+        let old = || Err(NodeCheck::TooOld("v20.1.0".into()));
+        let found = choose(Some(npm_adapter(false)), false, old);
+        assert!(found.adapter.is_some() && found.node.is_err());
+        assert!(choose(None, false, old).node.is_err());
+    }
+
+    #[test]
+    fn the_new_program_replaces_an_npm_install_of_the_same_provider() {
+        let agents = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            id: "kilo",
+            entry: "@kilocode/cli/bin/kilo",
+            ..test_profile()
+        };
+        let find = || find_adapter_in(agents.path(), profile);
+        assert_eq!(find(), None);
+        let touch = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        touch(agents.path().join("v1/node_modules").join(profile.entry));
+        assert!(find().unwrap().legacy);
+        let root = agents.path().join("v2/kilo");
+        touch(root.join("node_modules").join(profile.entry));
+        let npm = find().unwrap();
+        assert!(!npm.legacy && npm.program.is_none());
+        let start = npm.command(Some(&node()), profile.entry);
+        assert_eq!((start.program, start.args.len()), ("node".into(), 1));
+
+        let program = root.join(native::program("kilo").unwrap());
+        touch(program.clone());
+        let own = find().unwrap();
+        assert_eq!(own.entry(profile), program);
+        let start = own.command(None, profile.entry);
+        assert_eq!((start.program, start.args.len()), (program, 0));
+        assert_eq!(own.resources(), None);
+        touch(root.join("tree-sitter/tree-sitter.wasm"));
+        assert_eq!(own.resources().unwrap().1, root.join("tree-sitter"));
+    }
+
+    #[test]
+    fn every_npm_package_is_listed_with_its_address_and_checksum() {
+        let profile = Profile {
+            id: "codex",
+            ..test_profile()
+        };
+        let (package, lock) = manifest(profile).unwrap();
+        for (os, cpu, size) in CODEX_SIZES.1 {
+            let files = npm_files(lock, os, cpu).unwrap();
+            assert_eq!(files.len(), 25);
+            assert!(size > 100_000_000);
+            let own = format!("-{os}-{cpu}.tgz");
+            assert_eq!(files.iter().filter(|f| f.url.ends_with(&own)).count(), 1);
+            for file in files {
+                assert!(file.url.starts_with("https://registry.npmjs.org/"));
+                assert!(file.checksum.starts_with("sha512-"), "{}", file.url);
+            }
+        }
+        // A new version needs new sizes.
+        assert!(package.contains(&format!("\"{}\"", CODEX_SIZES.0)));
+    }
+
     type Ran = (Result<()>, Vec<String>, PathBuf, tempfile::TempDir);
 
     /// Node.js stands in for npm: no network, real process and cleanup.
@@ -694,19 +995,29 @@ mod tests {
                 id: "kilo",
                 ..test_profile()
             },
-            command: CommandLine {
+            version: "1".into(),
+            publisher: "Test",
+            page: String::new(),
+            files: Vec::new(),
+            size: 0,
+            command: Some(CommandLine {
                 program: node.program,
                 args: vec!["-e".into(), script.into()],
                 env: Vec::new(),
                 cwd: Some(staging(&target)),
-            },
+            }),
             target: target.clone(),
         };
         let (lines, mut output) = mpsc::channel(16);
         let (cancel, cancelled) = oneshot::channel::<()>();
         let mut cancel = Some(cancel);
-        let run = tokio::spawn(install(plan, lines, cancelled));
-        let first = output.recv().await.unwrap();
+        let run = tokio::spawn(carry_out(plan, lines, cancelled));
+        let mut next = async || match output.recv().await.unwrap() {
+            InstallEvent::Output(line) => line,
+            other => format!("{other:?}"),
+        };
+        assert_eq!(next().await, "Stage(Packages)");
+        let first = next().await;
         if let Some(delay) = cancel_after {
             tokio::time::sleep(delay).await;
             cancel.take().unwrap().send(()).unwrap();
@@ -714,7 +1025,7 @@ mod tests {
         let result = run.await.unwrap();
         drop(cancel);
         let mut seen = vec![first];
-        while let Ok(line) = output.try_recv() {
+        while let Ok(InstallEvent::Output(line)) = output.try_recv() {
             seen.push(line);
         }
         Some((result, seen, target, dir))

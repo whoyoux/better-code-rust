@@ -54,18 +54,25 @@ impl Providers for FakeProviders {
     fn install_plan(&self, profile: Profile) -> Result<InstallPlan> {
         Ok(InstallPlan {
             profile,
-            command: Default::default(),
+            version: "1".into(),
+            publisher: "Test",
+            page: String::new(),
+            files: Vec::new(),
+            size: 0,
+            command: None,
             target: "target".into(),
         })
     }
     fn install(
         &self,
         _: InstallPlan,
-        output: mpsc::Sender<String>,
+        events: mpsc::Sender<InstallEvent>,
         cancel: oneshot::Receiver<()>,
     ) -> BoxFuture<'static, Result<()>> {
         Box::pin(async move {
-            output.send("added 14 packages".into()).await?;
+            events
+                .send(InstallEvent::Output("added 14 packages".into()))
+                .await?;
             let _ = cancel.await;
             anyhow::bail!("Installation cancelled.")
         })

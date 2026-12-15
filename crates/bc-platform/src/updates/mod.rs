@@ -24,8 +24,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-mod client;
-mod download;
+pub(crate) mod client;
+pub(crate) mod download;
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
@@ -42,7 +42,7 @@ pub use launch::start_windows_ui;
 mod recovery;
 pub use recovery::{Confirmation, StartupAction, begin_startup, failed_start};
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The stable channel. GitHub never returns drafts or pre-releases here.
 pub const RELEASES_URL: &str =

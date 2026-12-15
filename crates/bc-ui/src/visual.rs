@@ -43,7 +43,7 @@
 //! while loading that file as the button does.
 //!
 //! `BC_UI_FILES=<folder>` opens the file panel (PNL-05) and `BC_UI_FILE=<path in
-//! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` and
+//! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` (any mode) and
 //! `BC_UI_LIGHT=1`. `BC_UI_EDGE` drags its edge, see `visual/edge.rs`.
 //!
 //! `BC_UI_EDIT` edits files, see `visual/edit.rs`.
@@ -301,6 +301,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 workspace.release_disabled();
             });
         }
+        if let Ok(wide) = std::env::var("BC_UI_WINDOW") {
+            let (w, h) = wide.split_once('x').unwrap_or_else(|| fail("BC_UI_WINDOW=WxH"));
+            let side = |text: &str| px(text.parse().unwrap_or_else(|e| fail(e)));
+            window.resize(gpui_kit::size(side(w), side(h)));
+        }
         if let Ok(mode) = std::env::var("BC_UI_SETTINGS") {
             let light = std::env::var_os("BC_UI_LIGHT").is_some();
             theme::apply(!light, cx);
@@ -385,11 +390,6 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 }
                 cx.notify();
             });
-            if let Ok(wide) = std::env::var("BC_UI_WINDOW") {
-                let (w, h) = wide.split_once('x').unwrap_or_else(|| fail("BC_UI_WINDOW=WxH"));
-                let side = |text: &str| px(text.parse().unwrap_or_else(|e| fail(e)));
-                window.resize(gpui_kit::size(side(w), side(h)));
-            }
             if std::env::var_os("BC_UI_CHAT").is_none() {
                 let light = std::env::var_os("BC_UI_LIGHT").is_some();
                 theme::apply(!light, cx);
@@ -1127,10 +1127,12 @@ fn seed_catalogs(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 /// Deterministic statuses for the providers page, independent of this machine:
 /// Claude ready on the old shared install, Codex signed out, Kilo not
 /// installed with the install confirmation open. `BC_UI_STEP` shows another
-/// step on the selected provider: `log`, `login` or `logout`.
+/// step on the selected provider: `download`, `log`, `login` or `logout`, or
+/// with `BC_UI_PROVIDER=Codex` the npm packages (`plan`) and `node` missing.
 fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     use bc_engine::{
-        AuthKind, AuthMethod, CommandLine, InstallPlan, Logout, ProviderState, ProviderStatus,
+        AuthKind, AuthMethod, CommandLine, InstallFile, InstallPlan, InstallStage, Logout,
+        ProviderState, ProviderStatus,
     };
     use settings::{Note, Step};
     let root = PathBuf::from(r"C:\Users\Ty\AppData\Local\BetterCode\agents");
@@ -1200,24 +1202,57 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         },
     ];
     codex.logout = Logout::Acp;
-    let kilo = status("Kilo Code", ProviderState::NotInstalled, None, None);
+    let mut kilo = status("Kilo Code", ProviderState::NotInstalled, None, None);
+    kilo.node_version = None;
     let target = root.join(r"v2\kilo");
     let profiles = workspace.profiles;
     let kilo_profile = *profiles
         .iter()
         .find(|p| p.name == "Kilo Code")
         .expect("Kilo profile");
+    // What bc-platform makes for Windows; the sums are shortened on purpose.
     let plan = InstallPlan {
         profile: kilo_profile,
-        command: CommandLine {
+        version: "7.8.32".into(),
+        publisher: "Kilo Code",
+        page: "https://github.com/Kilo-Org/kilocode/releases/tag/v7.8.32".into(),
+        files: vec![InstallFile {
+            url: "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.32/kilo-windows-x64.zip".into(),
+            checksum: format!("sha256-{}", "5efa1066".repeat(8)),
+        }],
+        size: 89_462_922,
+        command: None,
+        target,
+    };
+    let npm_plan = InstallPlan {
+        profile: *profiles
+            .iter()
+            .find(|p| p.name == "Codex")
+            .expect("Codex profile"),
+        version: "2.14.1".into(),
+        publisher: "Agent Client Protocol, OpenAI",
+        page: "https://www.npmjs.com/package/@agentclientprotocol/codex-acp/v/2.14.1".into(),
+        files: [
+            "@agentclientprotocol/codex-acp/-/codex-acp-2.14.1",
+            "@openai/codex/-/codex-0.177.3",
+            "@openai/codex/-/codex-0.177.3-win32-x64",
+            "zod/-/zod-4.6.7",
+        ]
+        .map(|name| InstallFile {
+            url: format!("https://registry.npmjs.org/{name}.tgz"),
+            checksum: format!("sha512-{}==", "EMERhUTj".repeat(10)),
+        })
+        .to_vec(),
+        size: 168_483_564,
+        command: Some(CommandLine {
             program: PathBuf::from(r"C:\Program Files\nodejs\npm.cmd"),
             args: ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
                 .map(String::from)
                 .to_vec(),
             env: Vec::new(),
-            cwd: Some(root.join(r"v2\.staging-kilo")),
-        },
-        target,
+            cwd: None,
+        }),
+        target: root.join(r"v2\codex"),
     };
     workspace.settings_open = true;
     for (index, profile) in profiles.iter().enumerate() {
@@ -1233,7 +1268,7 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             }
         });
         if profile.name == "Kilo Code" {
-            provider.step = Step::ConfirmInstall(plan.clone());
+            provider.step = Step::ConfirmInstall(plan.clone().into());
             workspace.settings.selected = index;
         }
     }
@@ -1243,8 +1278,24 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         .unwrap_or(workspace.settings.selected);
     let provider = &mut workspace.settings.providers[index];
     match std::env::var("BC_UI_STEP").ok().as_deref() {
+        Some("plan") => provider.step = Step::ConfirmInstall(npm_plan.into()),
+        Some("node") => {
+            provider.step = Step::Idle;
+            provider.status = Some(ProviderStatus::new(
+                profiles[index].name,
+                ProviderState::NodeMissing { found: None },
+            ));
+        }
+        Some("download") => {
+            provider.step = Step::Installing(Task::ready(()));
+            provider.stage = Some(InstallStage::Downloading {
+                received: 41_000_000,
+                total: 89_462_922,
+            });
+        }
         Some("log") => {
             provider.step = Step::Installing(Task::ready(()));
+            provider.stage = Some(InstallStage::Packages);
             provider.log = [
                 "npm warn deprecated inflight@1.0.6: This module is not supported",
                 "added 214 packages in 9s",

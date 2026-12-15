@@ -1072,6 +1072,9 @@ impl Workspace {
                     }
                 }),
                 cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() && this.settings_open {
+                        this.check_after_return(cx);
+                    }
                     // Another program may have changed the files meanwhile.
                     if window.is_window_active()
                         && this.files_open

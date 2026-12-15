@@ -850,6 +850,7 @@ dependencies = [
  "which",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
+ "zip 8.6.0",
 ]
 
 [[package]]

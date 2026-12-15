@@ -214,8 +214,9 @@ jobs:
           with a Developer ID Application certificate and notarized by Apple.
           The Windows and Linux packages have no publisher signature.
 
-          Install Node.js 22+ with npm. In the application open Settings → Providers,
-          install the ACP adapters you want and sign in with the providers' tools.
+          In the application open Settings → Providers, install the agents you want and
+          sign in with the providers' tools. You see every file before it is downloaded.
+          Codex also needs Node.js 22+ from nodejs.org. On Linux all agents need it.
           The archives contain `README.txt`. The `.sha256` files are checksums.
           On macOS move the unpacked application to a writable Applications folder.
           On Linux make the `.AppImage` file executable. These two versions install
@@ -227,8 +228,9 @@ jobs:
           Developer ID Application i potwierdzoną notaryzację Apple.
           Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
 
-          Zainstaluj Node.js 22+ z npm. W aplikacji otwórz Ustawienia → Dostawcy,
-          zainstaluj wybrane adaptery ACP i zaloguj się narzędziami dostawców.
+          W aplikacji otwórz Ustawienia → Dostawcy, zainstaluj wybranych agentów
+          i zaloguj się narzędziami dostawców. Przed pobraniem zobaczysz każdy plik.
+          Codex wymaga też Node.js 22+ z nodejs.org. Na Linuksie wymagają go wszyscy.
           Archiwa zawierają `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
           Na macOS przenieś rozpakowaną aplikację do zapisywalnego folderu Aplikacje.
           Na Linuksie nadaj plikowi `.AppImage` prawo wykonania. Te dwie wersje

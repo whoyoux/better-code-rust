@@ -77,14 +77,22 @@ Interfejs używa tych samych czcionek co T3 Code: na macOS systemowej (SF), na W
 i Linuksie dołączonego Intera (SIL OFL, [`crates/bc-ui/fonts`](crates/bc-ui/fonts/OFL.txt)).
 Kod: pierwsza zainstalowana z SF Mono, Menlo, Consolas, Liberation Mono.
 
-Wymaga Node.js 22+ z npm. Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy**
-(przycisk na dole paska bocznego, Ctrl+, / ⌘,). Przed instalacją ekran pokazuje dokładne
-polecenie `npm ci --ignore-scripts --no-audit --no-fund`, folder docelowy i warunki
-dostawcy, a potem dziennik npm z możliwością anulowania. Adaptery w przypiętych wersjach
-trafiają do katalogu danych użytkownika, każdy dostawca do własnego `agents/v2/<claude|codex|kilo>`.
-Wcześniejsza wspólna instalacja w `agents/v1` nadal działa dla dostawców, którzy nie mają
-jeszcze własnego katalogu. W tym samym miejscu sprawdzisz stan (Node.js, wersja, logowanie),
-zalogujesz się narzędziem dostawcy i wyłączysz dostawcę, którego nie używasz.
+Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy** (przycisk na dole paska
+bocznego, Ctrl+, / ⌘,). Na macOS i Windows Claude i Kilo Code nie potrzebują niczego
+więcej: aplikacja pobiera oficjalne programy z wydań ich twórców. Codex działa na
+Node.js 22+ z npm, który instalujesz samodzielnie z [nodejs.org](https://nodejs.org/en/download);
+aplikacja otwiera tę stronę i sama zauważa instalację. Na Linuksie Node.js wymagają wszyscy trzej.
+
+Przed pobraniem ekran pokazuje wersję, wydawcę, rozmiar, folder docelowy, adres i sumę
+kontrolną każdego pliku oraz warunki dostawcy, a przy npm także dokładne polecenie.
+Nic nie pobiera się przed potwierdzeniem. Wersje i sumy są zapisane w kodzie, a pobrany plik
+jest sprawdzany przed rozpakowaniem. Przerwane pobieranie można wznowić. Pobieranie nie
+obsługuje serwera proxy.
+
+Każdy dostawca ma własny folder `agents/v2/<claude|codex|kilo>` w katalogu danych użytkownika.
+Wcześniejsze instalacje przez npm, także wspólna w `agents/v1`, nadal działają. W tym samym
+miejscu sprawdzisz stan (wersja, logowanie, przy npm także Node.js), zalogujesz się
+narzędziem dostawcy i wyłączysz dostawcę, którego nie używasz.
 
 Agenci korzystają z własnego logowania (Claude Code, konto Codex/ChatGPT, `kilo auth login`).
 Logowanie w terminalu pokazuje polecenie, zanim otworzy okno. Better Code nie odczytuje
@@ -107,6 +115,8 @@ Próba bez kosztów (tylko połączenie): `cargo run -p bc-app --example acp_pro
 Stan dostawców (Node.js, wersja adaptera, zalogowanie, ogłaszane metody logowania),
 bez logowania i bez promptu: `--providers`, z próbnym otwarciem sesji: `--providers-deep`.
 Instalacja do `BETTER_CODE_AGENTS_DIR` (zmienna wymagana): `--install`.
+Całość bez Node.js, z atrapą w miejscu Kilo Code: `cargo build -p bc-app --examples`,
+potem `bash scripts/tests/without-node.sh`.
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
 i pamięć poprzedniej tury: `--resume`. Model, rozumowanie i tryb (listy, przełączenie

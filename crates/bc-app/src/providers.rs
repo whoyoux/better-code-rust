@@ -3,8 +3,8 @@
 use anyhow::{Result, bail};
 use bc_agent::auth;
 use bc_engine::{
-    AuthKind, AuthMethod, InstallPlan, Launcher, LoginOutcome, Logout, LogoutOutcome, Profile,
-    ProviderState, ProviderStatus, Providers,
+    AuthKind, AuthMethod, InstallEvent, InstallPlan, Launcher, LoginOutcome, Logout, LogoutOutcome,
+    Profile, ProviderState, ProviderStatus, Providers,
     providers::{NodeCheck, Observed, SignIn},
     secrets::{SecretError, SecretStore},
     store::now,
@@ -52,18 +52,17 @@ impl Providers for LocalProviders {
             })
             .await
             .unwrap_or(Err(SecretError::Unavailable));
-            let node = tokio::task::spawn_blocking(platform::find_node)
-                .await
-                .unwrap_or(Err(NodeCheck::Missing));
-            let adapter = match platform::find_adapter(profile) {
-                Ok(adapter) => adapter,
-                Err(error) => {
-                    status.state = ProviderState::NeedsAttention(format!("{error:#}"));
-                    return status;
-                }
-            };
+            let found = tokio::task::spawn_blocking(move || platform::runtime(profile)).await;
+            let platform::Runtime { adapter, node } =
+                match found.map_err(Into::into).and_then(|found| found) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        status.state = ProviderState::NeedsAttention(format!("{error:#}"));
+                        return status;
+                    }
+                };
             status.node_version = match &node {
-                Ok(node) => Some(node.version.clone()),
+                Ok(node) => node.as_ref().map(|node| node.version.clone()),
                 Err(NodeCheck::TooOld(version)) => Some(version.clone()),
                 Err(_) => None,
             };
@@ -80,7 +79,8 @@ impl Providers for LocalProviders {
             }
             let mut observed = Observed {
                 node: match &node {
-                    Ok(node) => NodeCheck::Found(node.version.clone()),
+                    Ok(Some(node)) => NodeCheck::Found(node.version.clone()),
+                    Ok(None) => NodeCheck::NotNeeded,
                     Err(check) => check.clone(),
                 },
                 installed: adapter.is_some(),
@@ -89,6 +89,7 @@ impl Providers for LocalProviders {
                 session: None,
             };
             if let (Ok(node), Some(adapter)) = (&node, &adapter) {
+                let node = node.as_ref();
                 let base = platform::adapter_command(node, adapter, profile);
                 // One after the other: a first Kilo run in a fresh profile
                 // fails when two of its processes initialise it at once.
@@ -135,10 +136,10 @@ impl Providers for LocalProviders {
     fn install(
         &self,
         plan: InstallPlan,
-        output: mpsc::Sender<String>,
+        events: mpsc::Sender<InstallEvent>,
         cancel: oneshot::Receiver<()>,
     ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(platform::install(plan, output, cancel))
+        Box::pin(platform::install(plan, events, cancel))
     }
 
     fn login(
@@ -194,11 +195,12 @@ impl Providers for LocalProviders {
             if profile.cli_logout.is_empty() {
                 bail!(t::no_sign_out());
             }
-            let node = platform::find_node().map_err(platform::node_error)?;
-            let Some(adapter) = platform::find_adapter(profile)? else {
+            let platform::Runtime { adapter, node } = platform::runtime(profile)?;
+            let node = node.map_err(platform::node_error)?;
+            let Some(adapter) = adapter else {
                 bail!(t::adapter_not_installed());
             };
-            let mut command = platform::adapter_command(&node, &adapter, profile);
+            let mut command = platform::adapter_command(node.as_ref(), &adapter, profile);
             command
                 .args
                 .extend(profile.cli_logout.iter().map(|a| a.to_string()));

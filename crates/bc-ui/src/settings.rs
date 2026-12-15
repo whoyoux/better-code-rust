@@ -9,8 +9,8 @@ use crate::theme::{self, Palette, ThemeFiles, palette};
 use bc_engine::providers::NODE_MAJOR;
 use bc_engine::secrets::{ApiKey, SecretError};
 use bc_engine::{
-    AuthKind, AuthMethod, InstallEvent, InstallPlan, LoginOutcome, Logout, LogoutOutcome,
-    ProviderState, ProviderStatus,
+    AuthKind, AuthMethod, InstallEvent, InstallPlan, InstallStage, LoginOutcome, Logout,
+    LogoutOutcome, ProviderState, ProviderStatus,
 };
 use bc_i18n::ui as t;
 use gpui_kit::component::{
@@ -28,6 +28,8 @@ use std::sync::Arc;
 const LIST: f32 = 272.;
 /// Install log lines kept on screen.
 const LOG_LINES: usize = 400;
+/// The official installers, without a command to type.
+const NODE_PAGE: &str = "https://nodejs.org/en/download";
 
 /// A page of Settings. New pages are added here and in [`Workspace::settings_page`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +165,8 @@ pub(crate) struct Provider {
     /// A running check.
     pub(crate) checking: Option<Task<()>>,
     pub(crate) step: Step,
+    /// What the running installation does; `None` before its first report.
+    pub(crate) stage: Option<InstallStage>,
     /// npm output of the last installation.
     pub(crate) log: Vec<String>,
     pub(crate) note: Option<Note>,
@@ -170,12 +174,12 @@ pub(crate) struct Provider {
 }
 
 /// The one action in progress for a provider. Dropping a task stops waiting
-/// for it; dropping `Installing` also cancels npm and removes its staging folder.
+/// for it; dropping `Installing` also stops the download or npm and removes what it left.
 #[derive(Default)]
 pub(crate) enum Step {
     #[default]
     Idle,
-    ConfirmInstall(InstallPlan),
+    ConfirmInstall(Box<InstallPlan>),
     Installing(#[allow(dead_code)] Task<()>),
     ConfirmLogin(AuthMethod),
     SigningIn(AuthMethod, #[allow(dead_code)] Task<()>),
@@ -247,13 +251,13 @@ fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Opti
             found: Some(version),
         } => (
             t::node_too_old(NODE_MAJOR, version),
-            Some(t::node_too_old_detail(NODE_MAJOR)),
-            Tone::Error,
+            Some(t::node_too_old_detail(agent_label(status.profile))),
+            Tone::Warning,
         ),
         ProviderState::NodeMissing { found: None } => (
-            t::node_missing(NODE_MAJOR),
-            Some(t::node_missing_detail(NODE_MAJOR)),
-            Tone::Error,
+            t::node_missing().into(),
+            Some(t::node_missing_detail(agent_label(status.profile))),
+            Tone::Warning,
         ),
         ProviderState::NotInstalled => (
             t::not_installed().into(),
@@ -338,6 +342,26 @@ impl Workspace {
         self.settings_open = false;
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
+    }
+
+    /// Back from the Node.js installer: look again without being asked.
+    pub(crate) fn check_after_return(&mut self, cx: &mut Context<Self>) {
+        // The example statuses of a screenshot stay.
+        #[cfg(feature = "visual-test")]
+        if std::env::var("BC_UI_SETTINGS").as_deref() == Ok("1") {
+            return;
+        }
+        for index in 0..self.profiles.len() {
+            let provider = &self.settings.providers[index];
+            let waits = provider
+                .status
+                .as_ref()
+                .is_some_and(|s| matches!(s.state, ProviderState::NodeMissing { .. }));
+            if waits && provider.checking.is_none() && matches!(provider.step, Step::Idle) {
+                self.check_provider(index, false, cx);
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn check_provider(&mut self, index: usize, deep: bool, cx: &mut Context<Self>) {
@@ -435,7 +459,7 @@ impl Workspace {
         match self.engine.install_plan(self.profiles[index]) {
             Ok(plan) => {
                 provider.note = None;
-                provider.step = Step::ConfirmInstall(plan);
+                provider.step = Step::ConfirmInstall(plan.into());
             }
             Err(error) => provider.note = Some(Note::error(format!("{error:#}"))),
         }
@@ -447,8 +471,9 @@ impl Workspace {
         let Step::ConfirmInstall(plan) = std::mem::take(&mut provider.step) else {
             return;
         };
-        let mut installation = self.engine.install(plan);
+        let mut installation = self.engine.install(*plan);
         provider.log.clear();
+        provider.stage = None;
         provider.note = None;
         let task = cx.spawn(async move |this, cx| {
             while let Some(event) = installation.events.recv().await {
@@ -456,6 +481,7 @@ impl Workspace {
                 let updated = this.update(cx, |this, cx| {
                     let provider = &mut this.settings.providers[index];
                     match event {
+                        InstallEvent::Stage(stage) => provider.stage = Some(stage),
                         InstallEvent::Output(line) => {
                             provider.log.push(line);
                             if provider.log.len() > LOG_LINES {
@@ -486,7 +512,7 @@ impl Workspace {
     fn cancel_install(&mut self, index: usize, cx: &mut Context<Self>) {
         let provider = &mut self.settings.providers[index];
         if matches!(provider.step, Step::Installing(_)) {
-            // Dropping the installation stops npm and removes the staging folder.
+            // Dropping the installation stops it and removes what it left.
             provider.step = Step::Idle;
             provider.note = Some(Note::info(t::install_cancelled()));
             self.check_provider(index, false, cx);
@@ -1181,12 +1207,17 @@ impl Workspace {
                         s.child(div().text_sm().text_color(p.text_muted).child(detail))
                     })
                     .when(node_missing, |s| {
-                        s.child(link(
-                            "node-link",
-                            t::download_node(),
-                            "https://nodejs.org",
-                            p,
-                        ))
+                        s.child(div().text_sm().text_color(p.text).child(t::node_steps()))
+                            .child(
+                                h_flex().pt_1().child(
+                                    Button::new("node-link")
+                                        .primary()
+                                        .small()
+                                        .icon(Icon::new(Glyph::ExternalLink))
+                                        .label(t::download_node())
+                                        .on_click(|_, _, cx| cx.open_url(NODE_PAGE)),
+                                ),
+                            )
                     })
                     .when(!enabled, |s| {
                         s.child(
@@ -1221,12 +1252,23 @@ impl Workspace {
             );
         let mut sections: Vec<AnyElement> = Vec::new();
         if let Some(status) = status.filter(|_| enabled) {
-            if profile.api_key_env().is_some() {
-                sections.push(self.api_key_section(index, status, p, cx));
-            }
-            if !node_missing {
-                sections.push(self.install_section(index, status, p, mono.clone(), cx));
-            }
+            let install =
+                (!node_missing).then(|| self.install_section(index, status, p, mono.clone(), cx));
+            let key = profile
+                .api_key_env()
+                .map(|_| self.api_key_section(index, status, p, cx));
+            // The next thing to do, or to confirm, comes first.
+            let install_first = status.state == ProviderState::NotInstalled
+                || matches!(provider.step, Step::ConfirmInstall(_) | Step::Installing(_));
+            sections.extend(
+                if install_first {
+                    [install, key]
+                } else {
+                    [key, install]
+                }
+                .into_iter()
+                .flatten(),
+            );
             if installed(status) {
                 sections.push(self.sign_in_section(index, status, p, mono.clone(), cx));
             }
@@ -1275,122 +1317,43 @@ impl Workspace {
     ) -> AnyElement {
         let provider = &self.settings.providers[index];
         let label = agent_label(self.profiles[index].name);
-        let fact = |name: &'static str, value: String, monospace: bool| {
-            h_flex()
-                .w_full()
-                .gap_3()
-                .text_sm()
-                .child(
-                    div()
-                        .w(px(96.))
-                        .flex_shrink_0()
-                        .text_color(p.text_muted)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(p.text)
-                        .when(monospace, |s| s.font_family(mono.clone()).text_xs())
-                        .child(value),
-                )
-        };
         let not_installed = status.state == ProviderState::NotInstalled;
         let action: AnyElement = match &provider.step {
-            Step::ConfirmInstall(plan) => {
-                let terms = agent_terms(plan.profile.name);
-                confirm_card(p)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(t::install_question(label)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.text_muted)
-                            .child(t::install_explained()),
-                    )
-                    .child(command_box(
-                        "install-command",
-                        plan.command.display(),
-                        p,
-                        mono.clone(),
-                    ))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(p.text_muted)
-                                    .child(t::target_folder()),
-                            )
-                            .child(
-                                div()
-                                    .font_family(mono.clone())
-                                    .text_xs()
-                                    .text_color(p.text)
-                                    .child(plan.target.display().to_string()),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(p.text_muted)
-                                    .child(t::provider_terms_apply()),
-                            )
-                            .child(
-                                h_flex().flex_wrap().gap_x_4().gap_y_1().children(
-                                    terms
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, (name, url))| link(("terms", i), name, url, p)),
-                                ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("install-confirm")
-                                    .primary()
-                                    .small()
-                                    .icon(Icon::new(Glyph::Download))
-                                    .label(t::install())
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.install(index, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("install-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(t::cancel())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_step(index, Step::Idle, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            Step::Installing(_) => h_flex()
-                .gap_3()
+            Step::ConfirmInstall(plan) => confirm_card(p)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t::install_question(label)),
+                )
+                .child(install_details(plan, p, &mono))
                 .child(
                     h_flex()
-                        .flex_1()
                         .gap_2()
-                        .text_sm()
-                        .text_color(p.text_muted)
-                        .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
-                        .child(t::installing()),
+                        .child(
+                            Button::new("install-confirm")
+                                .primary()
+                                .small()
+                                .icon(Icon::new(Glyph::Download))
+                                .label(t::install_confirm())
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.install(index, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("install-cancel")
+                                .ghost()
+                                .small()
+                                .label(t::cancel())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_step(index, Step::Idle, cx)
+                                })),
+                        ),
                 )
+                .into_any_element(),
+            Step::Installing(_) => h_flex()
+                .gap_3()
+                .child(install_progress(provider.stage, p))
                 .child(
                     Button::new("install-stop")
                         .outline()
@@ -1414,7 +1377,7 @@ impl Workspace {
                         } else {
                             t::reinstall()
                         })
-                        .tooltip(t::shows_command())
+                        .tooltip(t::shows_plan())
                         .disabled(!matches!(provider.step, Step::Idle))
                         .on_click(cx.listener(move |this, _, _, cx| this.ask_install(index, cx))),
                 )
@@ -1446,35 +1409,43 @@ impl Workspace {
                 .text_color(p.text_muted)
                 .children(provider.log.iter().map(|line| div().child(line.clone())))
         });
+        // The confirmation has the same rows for what will be installed.
+        let facts =
+            (!matches!(provider.step, Step::ConfirmInstall(_)) && !not_installed).then(|| {
+                v_flex()
+                    .w_full()
+                    .gap_2p5()
+                    .child(fact(
+                        t::plan_version(),
+                        status
+                            .adapter_version
+                            .clone()
+                            .unwrap_or_else(|| t::adapter_not_installed().into()),
+                        None,
+                        p,
+                    ))
+                    .when_some(status.node_version.clone(), |s, version| {
+                        s.child(fact("Node.js", version, None, p))
+                    })
+                    .when_some(status.install_dir.as_ref(), |s, dir| {
+                        let dir = dir.display().to_string();
+                        s.child(fact(t::target_folder(), dir, Some(&mono), p))
+                    })
+                    .when(status.legacy_install, |s| {
+                        s.child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_start()
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
+                                .child(div().flex_1().min_w_0().child(t::old_installation())),
+                        )
+                    })
+            });
         section(t::installation(), p)
-            .child(fact(
-                "Adapter",
-                status
-                    .adapter_version
-                    .as_ref()
-                    .map_or_else(|| t::adapter_not_installed().into(), |v| format!("v{v}")),
-                false,
-            ))
-            .child(fact(
-                "Node.js",
-                status.node_version.clone().unwrap_or_else(|| "—".into()),
-                false,
-            ))
-            .when_some(status.install_dir.as_ref(), |s, dir| {
-                s.child(fact("Folder", dir.display().to_string(), true))
-            })
-            .when(status.legacy_install, |s| {
-                s.child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .items_start()
-                        .text_xs()
-                        .text_color(p.text_muted)
-                        .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
-                        .child(div().flex_1().min_w_0().child(t::old_installation())),
-                )
-            })
+            .children(facts)
             .child(div().pt_1().child(action))
             .children(log)
             .into_any_element()
@@ -1983,6 +1954,217 @@ fn section(title: &'static str, p: &Palette) -> Div {
         )
 }
 
+/// A name and its value in one row; paths and addresses in `mono`.
+fn fact(name: &'static str, value: String, mono: Option<&SharedString>, p: &Palette) -> Div {
+    h_flex()
+        .w_full()
+        .gap_3()
+        .text_sm()
+        .child(
+            div()
+                .w(px(96.))
+                .flex_shrink_0()
+                .text_color(p.text_muted)
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(p.text)
+                .when_some(mono, |s, mono| s.font_family(mono.clone()).text_xs())
+                .child(value),
+        )
+}
+
+fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
+}
+
+/// Everything the user confirms before a download (§6.15 rule 5): what it is,
+/// who made it, every file with its address and checksum, and where it goes.
+pub(crate) fn install_details(plan: &InstallPlan, p: &Palette, mono: &SharedString) -> Div {
+    let label = |text: String| div().text_sm().text_color(p.text_muted).child(text);
+    let files = plan.files.iter().map(|file| {
+        v_flex()
+            .w_full()
+            .font_family(mono.clone())
+            .text_xs()
+            .child(div().text_color(p.text).child(file.url.clone()))
+            .child(
+                div()
+                    .text_color(p.text_muted)
+                    .child(file.checksum.replacen('-', ": ", 1)),
+            )
+    });
+    let terms = agent_terms(plan.profile.name);
+    v_flex()
+        .w_full()
+        .gap_3()
+        .child(label(
+            if plan.command.is_some() {
+                t::packages_explained()
+            } else {
+                t::program_explained()
+            }
+            .into(),
+        ))
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(fact(t::plan_version(), plan.version.clone(), None, p))
+                .child(fact(t::plan_publisher(), plan.publisher.into(), None, p))
+                .when(plan.size > 0, |s| {
+                    let size = format!("{} MB", megabytes(plan.size));
+                    s.child(fact(t::plan_size(), size, None, p))
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .text_sm()
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .flex_shrink_0()
+                                .text_color(p.text_muted)
+                                .child(t::plan_page()),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().child(link(
+                                "plan-page",
+                                plan.page
+                                    .trim_start_matches("https://")
+                                    .trim_start_matches("www.")
+                                    .to_owned(),
+                                plan.page.clone(),
+                                p,
+                            )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap_3()
+                        .text_sm()
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .flex_shrink_0()
+                                .text_color(p.text_muted)
+                                .child(t::target_folder()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .child(plan.target.display().to_string()),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .child(label(t::plan_files(plan.files.len() as u64)))
+                .child(
+                    v_flex()
+                        .id("plan-files")
+                        .w_full()
+                        .max_h(px(170.))
+                        .overflow_y_scroll()
+                        .gap_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.code_background)
+                        .px_3()
+                        .py_2()
+                        .children(files),
+                ),
+        )
+        .when_some(plan.command.as_ref(), |s, command| {
+            s.child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(label(t::plan_command().into()))
+                    .child(command_box(
+                        "install-command",
+                        command.display(),
+                        p,
+                        mono.clone(),
+                    )),
+            )
+        })
+        .child(
+            v_flex()
+                .gap_1()
+                .child(label(t::provider_terms_apply().into()))
+                .child(
+                    h_flex().flex_wrap().gap_x_4().gap_y_1().children(
+                        terms
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (name, url))| link(("terms", i), name, url, p)),
+                    ),
+                ),
+        )
+}
+
+/// What the installation does now, with a bar while its length is known.
+pub(crate) fn install_progress(stage: Option<InstallStage>, p: &Palette) -> Div {
+    let text = match stage {
+        None => t::starting_download().into(),
+        Some(InstallStage::Downloading { received, total }) => {
+            t::downloading_program(received / 1_000_000, megabytes(total))
+        }
+        Some(InstallStage::Verifying) => t::verifying_program().into(),
+        Some(InstallStage::Unpacking) => t::unpacking_program().into(),
+        Some(InstallStage::Packages) => t::installing().into(),
+    };
+    let part = match stage {
+        Some(InstallStage::Downloading { received, total }) if total > 0 => {
+            Some((received as f32 / total as f32).clamp(0., 1.))
+        }
+        Some(InstallStage::Verifying | InstallStage::Unpacking) => Some(1.),
+        _ => None,
+    };
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(p.text_muted)
+                .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
+                .child(text),
+        )
+        .when_some(part, |s, part| {
+            s.child(
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(p.control_hover)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui_kit::relative(part))
+                            .rounded_full()
+                            .bg(p.accent),
+                    ),
+            )
+        })
+}
+
 fn confirm_card(p: &Palette) -> Div {
     v_flex()
         .w_full()
@@ -2031,10 +2213,11 @@ fn command_box(id: &'static str, command: String, p: &Palette, mono: SharedStrin
 
 fn link(
     id: impl Into<ElementId>,
-    label: &'static str,
-    url: &'static str,
+    label: impl Into<SharedString>,
+    url: impl Into<SharedString>,
     p: &Palette,
 ) -> impl IntoElement {
+    let url = url.into();
     h_flex()
         .id(id)
         .gap_1()
@@ -2042,9 +2225,10 @@ fn link(
         .text_color(p.accent)
         .cursor_pointer()
         .hover(|s| s.underline())
-        .child(label)
-        .child(Icon::new(Glyph::ExternalLink).xsmall())
-        .on_click(move |_, _, cx| cx.open_url(url))
+        .max_w_full()
+        .child(div().min_w_0().child(label.into()))
+        .child(Icon::new(Glyph::ExternalLink).xsmall().flex_none())
+        .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
 fn note_box(note: &Note, p: &Palette, mono: SharedString, _: &App) -> impl IntoElement {
@@ -2111,7 +2295,7 @@ mod tests {
         });
         assert_eq!(
             summary(Some(&old), true).0,
-            format!("Node.js {NODE_MAJOR}+ is missing (found v20.1.0)")
+            format!("Node.js {NODE_MAJOR} or newer is needed (found v20.1.0)")
         );
         let attention = status(ProviderState::NeedsAttention("limit".into()));
         let (headline, detail, _) = summary(Some(&attention), true);

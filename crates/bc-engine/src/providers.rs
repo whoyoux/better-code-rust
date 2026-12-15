@@ -11,8 +11,8 @@
 //! | `disabled_providers()` | `Vec<String>` of [`Profile::name`]s | PRV-02. Everything not listed is enabled (the default). |
 //! | `set_provider_enabled(name, on)` | `()` | Stored in `state.db`. A disabled profile is never probed, and `connect` refuses a new session for it with a reason as `Event::Disconnected`. Threads and history stay. |
 //! | `provider_status(profile, deep)` | [`ProviderStatus`] | PRV-03, PRV-05. `deep: false` is the passive check for the list and background refresh: Node.js, adapter files, the provider's own status command and ACP `initialize`. `deep: true` is the "Sprawdź ponownie" button: it also opens an ACP `session/new` in an empty temporary folder. No prompt is sent either way. |
-//! | `install_plan(profile)` | [`InstallPlan`] | PRV-04. Show `plan.command.display()` and the target folder, and ask before running. Fails with a Polish message when Node.js 22+ or npm is missing. |
-//! | `install(plan)` | [`Installation`] | Streams [`InstallEvent::Output`] lines and ends with one [`InstallEvent::Finished`]. `cancel()` or dropping it stops npm and removes the staging folder. Check the status again afterwards. |
+//! | `install_plan(profile)` | [`InstallPlan`] | PRV-04. Downloads nothing. Show the publisher, every file with its address and checksum, the size, the command if any and the target folder, and install only after the user confirms. Fails with a message when the provider needs Node.js 22+ or npm and it is missing. |
+//! | `install(plan)` | [`Installation`] | Streams [`InstallEvent::Stage`] and [`InstallEvent::Output`] and ends with one [`InstallEvent::Finished`]. `cancel()` or dropping it stops the download or npm and removes what it left. Check the status again afterwards. |
 //! | `login(profile, method)` | [`LoginOutcome`] | PRV-06. Pass an [`AuthMethod`] from `ProviderStatus::auth_methods` as it is. [`AuthKind::Terminal`] opens a system terminal running exactly `command` (show it first). [`AuthKind::Agent`] asks the adapter (ACP `authenticate`); the agent opens the browser itself and the future resolves when it is done. Then check the status again. |
 //! | `logout(profile)` | [`LogoutOutcome`] | Uses the advertised ACP `logout` or the provider's own CLI in a terminal ([`ProviderStatus::logout`]). |
 //!
@@ -338,6 +338,8 @@ pub enum NodeCheck {
     Found(String),
     TooOld(String),
     Missing,
+    /// The provider's own program runs without Node.js.
+    NotNeeded,
 }
 
 /// Result of an ACP `session/new` in a temporary folder.
@@ -370,7 +372,7 @@ impl Observed {
                     found: Some(version.clone()),
                 };
             }
-            NodeCheck::Found(_) => {}
+            NodeCheck::Found(_) | NodeCheck::NotNeeded => {}
         }
         if !self.installed {
             return ProviderState::NotInstalled;
@@ -394,18 +396,56 @@ impl Observed {
     }
 }
 
-/// The exact install command, to show before running it.
+/// Everything an installation downloads and runs. Shown to the user, who has
+/// to confirm it before anything is downloaded.
 #[derive(Clone, Debug)]
 pub struct InstallPlan {
     pub profile: Profile,
-    /// `npm ci --ignore-scripts --no-audit --no-fund`, run in the staging folder.
-    pub command: CommandLine,
-    /// Final folder (`agents/v2/<id>`); replaced only after npm succeeds.
+    pub version: String,
+    /// Who made the programs.
+    pub publisher: &'static str,
+    /// The publisher's page of this version, to compare with.
+    pub page: String,
+    /// Every file that is downloaded. Nothing else is.
+    pub files: Vec<InstallFile>,
+    /// Bytes to download, all files together.
+    pub size: u64,
+    /// `npm ci --ignore-scripts --no-audit --no-fund`, run in the staging
+    /// folder. `None`: the files are the provider's own programs.
+    pub command: Option<CommandLine>,
+    /// Final folder (`agents/v2/<id>`); replaced only after everything succeeded.
     pub target: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallFile {
+    pub url: String,
+    /// `sha256-<hex>` or npm's `sha512-<base64>`. Checked before the file is used.
+    pub checksum: String,
+}
+
+impl InstallFile {
+    pub fn name(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or(&self.url)
+    }
+}
+
+/// What a running installation is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallStage {
+    Downloading {
+        received: u64,
+        total: u64,
+    },
+    Verifying,
+    Unpacking,
+    /// npm downloads and checks the packages itself.
+    Packages,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallEvent {
+    Stage(InstallStage),
     /// One line of npm output.
     Output(String),
     /// The last event. `Err` holds a message for the user.
@@ -419,7 +459,7 @@ pub struct Installation {
 }
 
 impl Installation {
-    /// Stops npm and cleans up; a `Finished(Err)` event follows.
+    /// Stops the download or npm and cleans up; a `Finished(Err)` event follows.
     pub fn cancel(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
@@ -461,11 +501,11 @@ pub trait Providers: Send + Sync {
 
     fn status(&self, profile: Profile, deep: bool) -> BoxFuture<'static, ProviderStatus>;
     fn install_plan(&self, profile: Profile) -> Result<InstallPlan>;
-    /// Sends output lines to `output`; stops when `cancel` resolves (also when its sender is dropped).
+    /// Reports stages and npm output to `events`; stops when `cancel` resolves (also when its sender is dropped).
     fn install(
         &self,
         plan: InstallPlan,
-        output: mpsc::Sender<String>,
+        events: mpsc::Sender<InstallEvent>,
         cancel: oneshot::Receiver<()>,
     ) -> BoxFuture<'static, Result<()>>;
     fn login(
@@ -523,6 +563,8 @@ mod tests {
         o.node = NodeCheck::Missing;
         assert_eq!(o.state(), ProviderState::NodeMissing { found: None });
         o.node = NodeCheck::Found("v24.0.0".into());
+        assert_eq!(o.state(), ProviderState::NotInstalled);
+        o.node = NodeCheck::NotNeeded;
         assert_eq!(o.state(), ProviderState::NotInstalled);
         o.installed = true;
         o.initialize = Some(Err("Adapter nie odpowiada.".into()));

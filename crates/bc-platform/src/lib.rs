@@ -9,8 +9,8 @@ pub mod attachments;
 pub mod desktop_shortcut;
 pub mod files;
 pub mod git;
-#[cfg(any(target_os = "macos", test))]
-mod macos_node;
+mod native;
+mod node;
 pub mod providers;
 pub mod secrets;
 pub mod updates;
@@ -146,15 +146,20 @@ impl LocalLauncher {
         key: Option<secrets::AdapterKey>,
     ) -> Result<Process> {
         let directory = working_directory(workdir)?;
-        let node = providers::find_node().map_err(providers::node_error)?;
-        let adapter =
-            providers::find_adapter(profile)?.with_context(|| t::adapter_missing(profile.name))?;
+        let runtime = providers::runtime(profile)?;
+        let node = runtime.node.map_err(providers::node_error)?;
+        let adapter = runtime
+            .adapter
+            .with_context(|| t::adapter_missing(profile.name))?;
         if key.is_some() && !profile.supports_api_key_version(adapter.version(profile).as_deref()) {
             anyhow::bail!(t::adapter_for_key());
         }
-        let mut command = CommandWrap::with_new(&node.program, |cmd| {
-            node.apply_path(cmd);
-            cmd.arg(adapter.script(profile.entry))
+        let start = adapter.command(node.as_ref(), profile.entry);
+        let mut command = CommandWrap::with_new(&start.program, |cmd| {
+            if let Some(node) = &node {
+                node.apply_path(cmd);
+            }
+            cmd.args(&start.args)
                 .args(profile.args)
                 // Defaults only: a value the user exported wins.
                 .envs(
@@ -164,6 +169,7 @@ impl LocalLauncher {
                         .copied()
                         .filter(|(key, _)| std::env::var_os(key).is_none()),
                 )
+                .envs(adapter.resources())
                 .current_dir(&directory)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

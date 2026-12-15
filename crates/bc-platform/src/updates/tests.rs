@@ -21,16 +21,16 @@ const NUPKG: &str = "better-code-0.3.0-x86_64-pc-windows-msvc-full.nupkg";
 const INDEX: &str = "releases.x86_64-pc-windows-msvc.json";
 
 #[derive(Clone)]
-struct Route {
+pub(crate) struct Route {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
     /// Close the connection after this many body bytes.
-    cut: Option<usize>,
+    pub(crate) cut: Option<usize>,
 }
 
 impl Route {
-    fn ok(body: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn ok(body: impl Into<Vec<u8>>) -> Self {
         Self {
             status: 200,
             headers: Vec::new(),
@@ -44,15 +44,15 @@ impl Route {
 type Hit = (String, Option<String>);
 
 #[derive(Clone, Default)]
-struct Server {
-    base: String,
+pub(crate) struct Server {
+    pub(crate) base: String,
     routes: Arc<Mutex<HashMap<String, Route>>>,
     /// Each request's path and Range header.
     hits: Arc<Mutex<Vec<Hit>>>,
 }
 
 impl Server {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = Self {
             base: format!("http://{}", listener.local_addr().unwrap()),
@@ -67,11 +67,11 @@ impl Server {
         server
     }
 
-    fn route(&self, path: &str, route: Route) {
+    pub(crate) fn route(&self, path: &str, route: Route) {
         self.routes.lock().unwrap().insert(path.into(), route);
     }
 
-    fn hits(&self, path: &str) -> Vec<Option<String>> {
+    pub(crate) fn hits(&self, path: &str) -> Vec<Option<String>> {
         let hits = self.hits.lock().unwrap();
         hits.iter()
             .filter(|(p, _)| p == path)
