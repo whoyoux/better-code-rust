@@ -17,7 +17,7 @@ mod settings;
 mod theme;
 mod timeline;
 pub use language::SaveLanguage;
-pub use theme::{Reloaded, ThemeFiles};
+pub use theme::{ImportedTheme, Reloaded, ThemeFiles};
 mod unsaved;
 mod updates;
 pub use updates::{AppUpdates, SaveMode};
@@ -1218,11 +1218,21 @@ impl Workspace {
 
     /// System → light → dark → system.
     fn next_color_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.color_mode = match self.color_mode {
+        let mode = match self.color_mode {
             ColorMode::System => ColorMode::Light,
             ColorMode::Light => ColorMode::Dark,
             ColorMode::Dark => ColorMode::System,
         };
+        self.set_color_mode(mode, window, cx);
+    }
+
+    pub(crate) fn set_color_mode(
+        &mut self,
+        mode: ColorMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.color_mode = mode;
         theme::follow(self.color_mode, window.appearance(), cx);
         let save = self.engine.remember_color_mode(self.color_mode);
         cx.spawn(async move |this, cx| {

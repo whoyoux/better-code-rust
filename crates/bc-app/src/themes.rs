@@ -1,22 +1,131 @@
 //! Read the user's configuration before launching GPUI, never from a project.
 use anyhow::{Context, Result, ensure};
 use bc_i18n::app as t;
-use bc_theme::{Appearance, Json, Overrides, Source, ThemeStore};
-use bc_ui::{Reloaded, ThemeFiles};
+use bc_theme::{Appearance, Json, Overrides, Source, ThemeStore, vscode};
+use bc_ui::{ImportedTheme, Reloaded, ThemeFiles};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_THEMES: usize = 128;
+/// The largest theme of VS Code has about 100 KB.
+const MAX_VSCODE_BYTES: u64 = 1024 * 1024;
+const MAX_INCLUDES: usize = 8;
 
 fn read(path: &Path) -> Result<String> {
-    let mut buffer = String::new();
+    let text = read_up_to(path, MAX_FILE_BYTES)?;
+    text.with_context(t::file_over_limit)
+}
+
+/// `None` when the file is larger.
+fn read_up_to(path: &Path, most: u64) -> Result<Option<String>> {
+    let mut buffer = Vec::new();
     fs::File::open(path)?
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut buffer)?;
-    ensure!(buffer.len() as u64 <= MAX_FILE_BYTES, t::file_over_limit());
-    Ok(buffer)
+        .take(most + 1)
+        .read_to_end(&mut buffer)?;
+    if buffer.len() as u64 > most {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8(buffer).map_err(|_| anyhow::anyhow!(t::file_not_text()))?,
+    ))
+}
+
+/// The chosen file of a VS Code theme and the files it includes, one after
+/// another. None of them is read from outside the folder of the chosen one.
+fn read_vscode(file: &Path) -> Result<Vec<vscode::Part>> {
+    let mut path = fs::canonicalize(file)?;
+    let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut parts = Vec::new();
+    loop {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        ensure!(
+            seen.len() <= MAX_INCLUDES && !seen.contains(&path),
+            t::include_loop(&name)
+        );
+        ensure!(
+            fs::metadata(&path)?.is_file(),
+            t::theme_is_not_a_file(&name)
+        );
+        let text = read_up_to(&path, MAX_VSCODE_BYTES)
+            .with_context(|| name.clone())?
+            .with_context(|| t::theme_too_large(&name))?;
+        let part = vscode::Part::parse(&name, &text)?;
+        let next = part.include().map(|include| {
+            // Themes use "/" on every system.
+            let next = path.with_file_name("").join(include);
+            let next =
+                fs::canonicalize(&next).with_context(|| t::include_missing(&name, include))?;
+            ensure!(
+                next.starts_with(&folder),
+                t::include_outside(&name, include)
+            );
+            Ok(next)
+        });
+        parts.push(part);
+        seen.push(path);
+        match next {
+            Some(next) => path = next?,
+            None => return Ok(parts),
+        }
+    }
+}
+
+/// Turns a theme of VS Code into a file of `themes` and chooses it. Nothing is
+/// written before the theme proves usable.
+pub fn import(config: &Path, current: ThemeStore, file: &Path) -> Result<ImportedTheme> {
+    let parts = read_vscode(file)?;
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let theme = vscode::import(&parts, stem.trim_end_matches("-color-theme"))?;
+    let saved = format!("{}.json", theme.id);
+
+    let (mut sources, _, readable) = collect_sources(config);
+    ensure!(readable, t::themes_folder_unreadable());
+    sources.retain(|source| source.name != saved);
+    ensure!(sources.len() < MAX_THEMES, t::too_many_themes());
+    sources.push(Source::new(&saved, &theme.json));
+    let mut themes = current;
+    let problems = themes.reload(sources);
+    if let Err(error) = themes.select(theme.appearance, &theme.id) {
+        // Another file may already use this identifier.
+        let cause = problems.into_iter().find(|problem| problem.source == saved);
+        return Err(cause.unwrap_or(error).into());
+    }
+
+    let folder = config.join("themes");
+    fs::create_dir_all(&folder)?;
+    let path = folder.join(&saved);
+    let before = fs::read(&path).ok();
+    write(&folder, &path, theme.json.as_bytes())?;
+    if let Err(error) = save_selection(config, theme.appearance, &theme.id) {
+        // The old choice stays, and so does what it was made of.
+        let _ = match before {
+            Some(before) => write(&folder, &path, &before),
+            None => fs::remove_file(&path).map_err(Into::into),
+        };
+        return Err(error);
+    }
+    Ok(ImportedTheme {
+        themes,
+        appearance: theme.appearance,
+        name: theme.name,
+    })
+}
+
+/// Replaces `path` in one step.
+fn write(folder: &Path, path: &Path, text: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(text)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// Reads every theme file. A file that cannot be read is reported and left
@@ -175,7 +284,6 @@ pub(crate) fn update_settings(
     config: &Path,
     change: impl FnOnce(&mut Json) -> Result<()>,
 ) -> Result<()> {
-    use std::io::Write;
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(config)?;
@@ -184,11 +292,11 @@ pub(crate) fn update_settings(
         None => bc_theme::parse_json("settings.json", "{}")?,
     };
     change(&mut settings)?;
-    let mut file = tempfile::NamedTempFile::new_in(config)?;
-    writeln!(file, "{settings:#}")?;
-    file.as_file().sync_all()?;
-    file.persist(config.join("settings.json"))?;
-    Ok(())
+    write(
+        config,
+        &config.join("settings.json"),
+        format!("{settings:#}\n").as_bytes(),
+    )
 }
 
 /// Stores the language read by `bc_platform::saved_language`.
@@ -228,6 +336,10 @@ impl ThemeFiles for ConfigThemes {
 
     fn save(&self, appearance: Appearance, id: &str) -> Result<(), String> {
         save_selection(&self.0, appearance, id).map_err(|err| format!("{err:#}"))
+    }
+
+    fn import(&self, current: ThemeStore, file: &Path) -> Result<ImportedTheme, String> {
+        import(&self.0, current, file).map_err(|err| format!("{err:#}"))
     }
 }
 
@@ -399,6 +511,126 @@ mod tests {
         assert_eq!(*themes.palette(Appearance::Dark), before);
         assert_eq!(themes.selected(Appearance::Dark), "sliwka");
         Ok(())
+    }
+
+    /// A theme folder next to a file that must never be read.
+    fn vscode(files: &[(&str, &str)]) -> Result<tempfile::TempDir> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir_all(root.path().join("ext/themes"))?;
+        for (name, text) in files {
+            fs::write(root.path().join("ext/themes").join(name), text)?;
+        }
+        Ok(root)
+    }
+
+    const BASE: &str =
+        r##"{"colors":{"editor.background":"#102030","editor.foreground":"#eeeeee"}}"##;
+
+    #[test]
+    fn an_imported_theme_applies_and_stays_after_a_restart() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let root = config.path();
+        fs::write(root.join("settings.json"), r#"{"language":"pl"}"#)?;
+        let files = vscode(&[
+            ("base.json", BASE),
+            (
+                "sea.json",
+                r##"{
+                  // A comment.
+                  "name": "Deep Sea", "include": "./base.json",
+                  "tokenColors": [{"scope": ["comment",], "settings": {"foreground": "#8090a0"}},],
+                }"##,
+            ),
+        ])?;
+        let done = import(root, load(root)?, &files.path().join("ext/themes/sea.json"))?;
+        assert_eq!(
+            (done.name.as_str(), done.appearance),
+            ("Deep Sea", Appearance::Dark)
+        );
+        for themes in [done.themes, load(root)?] {
+            assert_eq!(themes.selected(Appearance::Dark), "vscode.deep-sea");
+            let palette = themes.palette(Appearance::Dark);
+            assert_eq!(palette.color(Token::Background).rgba(), 0x102030ff);
+            assert_eq!(palette.color(Token::SyntaxComment).rgba(), 0x8090a0ff);
+        }
+        let saved = bc_theme::parse_json("t", &fs::read_to_string(root.join("settings.json"))?)?;
+        assert_eq!(saved["language"], "pl");
+
+        // A newer version of the theme takes its place.
+        let newer = BASE
+            .replace("{\"colors", "{\"name\":\"Deep Sea\",\"colors")
+            .replace("102030", "203040");
+        let files = vscode(&[("sea.json", &newer)])?;
+        let done = import(root, load(root)?, &files.path().join("ext/themes/sea.json"))?;
+        let palette = done.themes.palette(Appearance::Dark);
+        assert_eq!(palette.color(Token::Background).rgba(), 0x203040ff);
+        assert_eq!(fs::read_dir(root.join("themes"))?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_vscode_theme_changes_nothing() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let root = config.path();
+        let huge = format!("{{{}}}", " ".repeat(MAX_VSCODE_BYTES as usize));
+        let files = vscode(&[
+            ("broken.json", "{\"colors\": "),
+            ("package.json", r#"{"name":"x","version":"1.0.0"}"#),
+            ("huge.json", &huge),
+            ("loop.json", r#"{"include":"./loop.json"}"#),
+            ("missing.json", r#"{"include":"./nothing.json"}"#),
+            ("escape.json", r#"{"include":"../../secret.json"}"#),
+            ("plist.json", r#"{"colors":{},"tokenColors":"./x.tmTheme"}"#),
+        ])?;
+        let secret = files.path().join("secret.json");
+        fs::write(&secret, BASE)?;
+        let absolute = serde_like(&secret);
+        fs::write(files.path().join("ext/themes/absolute.json"), absolute)?;
+        fs::write(files.path().join("ext/themes/binary.json"), [0xff, 0xfe, 0])?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, files.path().join("ext/themes/link.json"))?;
+            fs::write(
+                files.path().join("ext/themes/linked.json"),
+                r#"{"include":"link.json"}"#,
+            )?;
+        }
+        for (name, said) in [
+            ("broken.json", "line 1"),
+            ("package.json", "not a VS Code color theme"),
+            ("huge.json", "1 MB"),
+            ("loop.json", "includes"),
+            ("missing.json", "nothing.json"),
+            ("escape.json", "outside"),
+            ("absolute.json", "outside"),
+            ("plist.json", ".tmTheme"),
+            ("binary.json", "binary.json"),
+            ("gone.json", ""),
+            #[cfg(unix)]
+            ("linked.json", "outside"),
+        ] {
+            let error = import(
+                root,
+                load(root)?,
+                &files.path().join("ext/themes").join(name),
+            );
+            let error = format!("{:#}", error.err().with_context(|| name)?);
+            assert!(error.contains(said), "{name}: {error}");
+            assert_eq!(fs::read_dir(root)?.count(), 0, "{name}");
+        }
+
+        // A broken settings.json is kept, and no theme is left behind.
+        fs::write(root.join("settings.json"), "{broken")?;
+        fs::write(files.path().join("ext/themes/good.json"), BASE)?;
+        let good = files.path().join("ext/themes/good.json");
+        assert!(import(root, ThemeStore::new(), &good).is_err());
+        assert_eq!(fs::read_to_string(root.join("settings.json"))?, "{broken");
+        assert_eq!(fs::read_dir(root.join("themes"))?.count(), 0);
+        Ok(())
+    }
+
+    fn serde_like(include: &Path) -> String {
+        format!("{{\"include\": {:?}}}", include.to_string_lossy())
     }
 
     #[test]

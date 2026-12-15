@@ -46,6 +46,7 @@ mod schema;
 mod store;
 mod theme;
 mod token;
+pub mod vscode;
 
 pub use color::Color;
 pub use error::{Diagnostic, ErrorKind};

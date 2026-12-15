@@ -70,13 +70,15 @@ pub(crate) struct Settings {
     _key_subscription: Subscription,
     log_scroll: ScrollHandle,
     /// Where the theme choice is saved and reloaded from.
-    themes: Option<Arc<dyn ThemeFiles>>,
+    pub(crate) themes: Option<Arc<dyn ThemeFiles>>,
     pub(crate) language: LanguageUi,
     pub(crate) log_dir: Option<PathBuf>,
     /// Why the log folder did not open.
     pub(crate) log_notice: Option<String>,
     /// Problems from the last save or reload.
     pub(crate) theme_problems: Vec<String>,
+    /// The theme loaded from VS Code a moment ago.
+    pub(crate) theme_loaded: Option<String>,
     /// A running save or reload; clicks on themes wait for it.
     theme_task: Option<Task<()>>,
 }
@@ -125,6 +127,7 @@ impl Settings {
             log_dir,
             log_notice: None,
             theme_problems: Vec::new(),
+            theme_loaded: None,
             theme_task: None,
         }
     }
@@ -722,6 +725,7 @@ impl Workspace {
         }
         theme::replace(themes, cx);
         self.settings.theme_problems.clear();
+        self.settings.theme_loaded = None;
         if let Some(files) = self.settings.themes.clone() {
             self.settings.theme_task = Some(cx.spawn(async move |this, cx| {
                 let saved = cx
@@ -757,6 +761,71 @@ impl Workspace {
                 this.settings.theme_task = None;
                 theme::replace(result.themes, cx);
                 this.settings.theme_problems = result.problems;
+                this.settings.theme_loaded = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn choose_vscode_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t::load_theme().into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(file) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.import_theme(file, window, cx));
+        })
+        .detach();
+    }
+
+    /// Saves a VS Code theme as ours and shows it, also when the window is in
+    /// the other color mode. A file that cannot be used changes nothing.
+    pub(crate) fn import_theme(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(files) = self.settings.themes.clone() else {
+            return;
+        };
+        if self.settings.theme_task.is_some() {
+            return;
+        }
+        let current = theme::store(cx).clone();
+        self.settings.theme_loaded = None;
+        self.settings.theme_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { files.import(current, &file) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.settings.theme_task = None;
+                match result {
+                    Ok(imported) => {
+                        this.settings.theme_problems.clear();
+                        this.settings.theme_loaded = Some(imported.name);
+                        theme::replace(imported.themes, cx);
+                        let dark = imported.appearance == bc_theme::Appearance::Dark;
+                        if palette(cx).dark != dark {
+                            let mode = if dark {
+                                ColorMode::Dark
+                            } else {
+                                ColorMode::Light
+                            };
+                            this.set_color_mode(mode, window, cx);
+                        }
+                    }
+                    Err(error) => this.settings.theme_problems = vec![error],
+                }
                 cx.notify();
             });
         }));
@@ -794,6 +863,16 @@ impl Workspace {
                     )
                     .when(self.settings.themes.is_some(), |s| {
                         s.child(
+                            Button::new("themes-vscode")
+                                .small()
+                                .icon(Icon::new(Glyph::FolderOpen))
+                                .label(t::load_vscode_theme())
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_vscode_theme(window, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("themes-reload")
                                 .small()
                                 .icon(Icon::new(Glyph::RefreshCw))
@@ -829,6 +908,16 @@ impl Workspace {
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .child(problem.clone())
                         })),
+                )
+            })
+            .when_some(self.settings.theme_loaded.as_ref(), |s, name| {
+                s.child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_sm()
+                        .text_color(p.success_foreground)
+                        .child(Icon::new(Glyph::CircleCheck).small())
+                        .child(t::theme_loaded(name)),
                 )
             })
             .child(self.theme_group(t::dark_mode(), bc_theme::Appearance::Dark, 0, p, cx))

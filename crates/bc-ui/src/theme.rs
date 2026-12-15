@@ -4,6 +4,8 @@ use bc_theme::{Appearance, ThemeStore, Token};
 
 use crate::fonts::{self, Defaults};
 use gpui_kit::component::{Theme, ThemeMode};
+use std::path::Path;
+
 use gpui_kit::{App, Global, Hsla, WindowAppearance, px, rgba};
 
 #[derive(Clone, Debug)]
@@ -38,7 +40,13 @@ pub struct Palette {
     pub success: Hsla,
     pub success_foreground: Hsla,
     /// Colors of code, by `code::Kind`.
-    pub syntax: [Hsla; 9],
+    pub syntax: crate::code::Syntax,
+    pub diff_added: Hsla,
+    pub diff_removed: Hsla,
+    /// Behind the text of an open file.
+    pub editor: Hsla,
+    pub line_number: Hsla,
+    pub active_line_number: Hsla,
 }
 
 impl Global for Palette {}
@@ -53,14 +61,24 @@ pub struct Reloaded {
     pub problems: Vec<String>,
 }
 
+/// A theme of VS Code that was saved and chosen.
+pub struct ImportedTheme {
+    pub themes: ThemeStore,
+    pub appearance: Appearance,
+    pub name: String,
+}
+
 /// The files behind the theme picker. The application implements it, so the
-/// interface knows no paths. Both calls block and run off the UI thread.
+/// interface knows no paths. The calls block and run off the UI thread.
 pub trait ThemeFiles: Send + Sync {
     /// Reads `settings.json` and the theme files again, starting from
     /// `current`. What is broken is reported and keeps its last good palette.
     fn reload(&self, current: ThemeStore) -> Reloaded;
     /// Stores the theme chosen for one appearance, keeping other settings.
     fn save(&self, appearance: Appearance, id: &str) -> Result<(), String>;
+    /// Reads a VS Code theme, saves it as one of ours and chooses it. On error
+    /// nothing changes.
+    fn import(&self, current: ThemeStore, file: &Path) -> Result<ImportedTheme, String>;
 }
 
 pub(crate) fn store(cx: &App) -> &ThemeStore {
@@ -124,6 +142,11 @@ fn resolve(source: &bc_theme::Palette) -> Palette {
         success: color(Token::SuccessBackground),
         success_foreground: color(Token::StatusSuccessForeground),
         syntax: crate::code::Kind::TOKENS.map(color),
+        diff_added: color(Token::DiffAddedBackground),
+        diff_removed: color(Token::DiffRemovedBackground),
+        editor: color(Token::EditorBackground),
+        line_number: color(Token::EditorLineNumber),
+        active_line_number: color(Token::EditorActiveLineNumber),
     }
 }
 
@@ -219,21 +242,31 @@ fn configure(t: &mut Theme, source: &bc_theme::Palette, defaults: &Defaults) {
     t.button_primary_hover = color(Token::ButtonPrimaryHoverBackground);
     t.button_primary_active = color(Token::ButtonPrimaryActiveBackground);
     t.button_primary_foreground = color(Token::ButtonPrimaryForeground);
+    t.button_foreground = color(Token::Foreground);
+    t.button_secondary_foreground = color(Token::SecondaryForeground);
     t.danger = color(Token::DangerBackground);
+    t.danger_hover = t.danger.opacity(0.9);
+    t.danger_active = t.danger.opacity(0.8);
+    t.button_danger = t.danger.opacity(0.2);
+    t.button_danger_hover = t.danger.opacity(0.3);
+    t.button_danger_active = t.danger.opacity(0.4);
+    t.button_danger_foreground = color(Token::StatusErrorForeground);
     t.danger_foreground = color(Token::DangerForeground);
     t.warning = color(Token::WarningBackground);
     t.success = color(Token::SuccessBackground);
     t.link = color(Token::Link);
+    t.link_hover = t.link;
+    t.link_active = t.link;
+    t.switch = color(Token::Foreground).opacity(0.22);
+    t.switch_thumb = color(Token::PrimaryForeground);
     t.scrollbar = color(Token::ScrollbarBackground);
     t.scrollbar_thumb = color(Token::ScrollbarThumb);
     t.scrollbar_thumb_hover = color(Token::ScrollbarThumbHover);
     let editor = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
-    editor.editor_background = Some(color(Token::SidebarBackground));
+    editor.editor_background = Some(color(Token::EditorBackground));
     editor.editor_gutter_background = None;
     editor.editor_foreground = Some(color(Token::Foreground));
-    editor.editor_active_line = Some(color(Token::ListHoverBackground));
-    editor.editor_line_number = Some(color(Token::TextSecondary));
-    editor.editor_active_line_number = Some(color(Token::Foreground));
+    editor.editor_active_line = Some(color(Token::EditorActiveLineBackground));
 }
 
 #[cfg(test)]

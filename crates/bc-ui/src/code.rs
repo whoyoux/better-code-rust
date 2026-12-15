@@ -49,10 +49,16 @@ const BLOCKS_KEPT: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Comment,
+    /// `if`, `return` and the like.
     Keyword,
+    /// `fn`, `const`, `public` and the like.
+    Declaration,
+    Tag,
     String,
     Number,
     Constant,
+    /// The name of a field.
+    Property,
     Function,
     Type,
     Variable,
@@ -61,18 +67,24 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// The tokens in the order of the variants.
-    pub(crate) const TOKENS: [Token; 9] = [
+    pub(crate) const TOKENS: [Token; 12] = [
         Token::SyntaxComment,
         Token::SyntaxKeyword,
+        Token::SyntaxDeclaration,
+        Token::SyntaxTag,
         Token::SyntaxString,
         Token::SyntaxNumber,
         Token::SyntaxConstant,
+        Token::SyntaxProperty,
         Token::SyntaxFunction,
         Token::SyntaxType,
         Token::SyntaxVariable,
         Token::SyntaxOperator,
     ];
 }
+
+/// By [`Kind`].
+pub(crate) type Syntax = [Hsla; Kind::TOKENS.len()];
 
 pub(crate) type Span = (Range<usize>, Kind);
 
@@ -196,11 +208,10 @@ impl Parser {
                 .or_insert_with(|| kind_of(&scope.build_string()))
         })?;
         Some(match kind {
-            // The name of a field, not a value.
-            Kind::String if scopes.any(|s| *s == *JSON_KEY) => Kind::Constant,
+            Kind::String if scopes.any(|s| *s == *JSON_KEY) => Kind::Property,
             // Rust and others give `let` and `u32` the same scope.
             Kind::Type if matches!(text.trim(), "let" | "const" | "static" | "var" | "def") => {
-                Kind::Keyword
+                Kind::Declaration
             }
             kind => kind,
         })
@@ -261,6 +272,8 @@ fn kind_of(scope: &str) -> Option<Kind> {
         Kind::Constant
     } else if any(&["string", "markup.raw", "markup.underline.link"]) {
         Kind::String
+    } else if any(&["keyword.operator.new", "keyword.operator.word.new"]) {
+        Kind::Declaration
     } else if is("keyword.operator") {
         // `and`, `as`, `new` are operators only in name.
         if any(&["keyword.operator.word", "keyword.operator.logical.python"]) {
@@ -268,10 +281,12 @@ fn kind_of(scope: &str) -> Option<Kind> {
         } else {
             Kind::Operator
         }
+    } else if is("entity.name.tag") {
+        Kind::Tag
+    } else if any(&["keyword.declaration", "keyword.other", "storage.modifier"]) {
+        Kind::Declaration
     } else if any(&[
         "keyword",
-        "storage.modifier",
-        "entity.name.tag",
         "punctuation.definition.list_item",
         "markup.list.numbered.bullet",
         "markup.list.unnumbered.bullet",
@@ -281,7 +296,7 @@ fn kind_of(scope: &str) -> Option<Kind> {
     } else if is("storage.type") {
         let mut parts = scope.split('.').skip(2);
         if parts.any(|part| DECLARATIONS.contains(&part)) {
-            Kind::Keyword
+            Kind::Declaration
         } else {
             Kind::Type
         }
@@ -294,7 +309,9 @@ fn kind_of(scope: &str) -> Option<Kind> {
         "variable.annotation",
     ]) {
         Kind::Function
-    } else if any(&["support.type.property-name", "markup.inserted"]) {
+    } else if is("support.type.property-name") {
+        Kind::Property
+    } else if is("markup.inserted") {
         Kind::Constant
     } else if any(&[
         "entity.name.type",
@@ -444,7 +461,7 @@ struct Blocks {
 
 thread_local! {
     static BLOCKS: RefCell<Blocks> = RefCell::default();
-    static THEME: Cell<[Hsla; 9]> = Cell::default();
+    static THEME: Cell<Syntax> = Cell::default();
 }
 
 /// The style of `kind` in the current theme, where there is no context to ask.
@@ -605,24 +622,25 @@ mod tests {
         let rust = "// note\nfn main() { let x: u32 = 5; call(\"ż\"); }\n";
         for (word, expected) in [
             ("note", Comment),
-            ("fn", Keyword),
+            ("fn", Declaration),
             ("main", Function),
-            ("let", Keyword),
+            ("let", Declaration),
             ("u32", Type),
             ("5", Number),
             ("ż", String),
         ] {
             assert_eq!(kind("src/main.rs", rust, word), Some(expected), "{word}");
         }
-        let ts = "export const a: number = 1; // note\nfunction run(b: string) { return `x`; }\n";
+        let ts = "export const a: number = 1; // note\nfunction run(b: string) { new Map(); return `x`; }\n";
         for path in ["a.ts", "a.tsx", "a.mts"] {
             for (word, expected) in [
                 ("export", Keyword),
-                ("const", Keyword),
+                ("const", Declaration),
                 ("number", Type),
                 ("1", Number),
                 ("note", Comment),
                 ("run", Function),
+                ("new", Declaration),
                 ("return", Keyword),
                 ("x`", String),
             ] {
@@ -631,7 +649,7 @@ mod tests {
         }
         let json = "{\"name\": \"value\", \"on\": true, \"n\": 12}\n";
         for (word, expected) in [
-            ("name", Constant),
+            ("name", Property),
             ("value", String),
             ("true", Constant),
             ("12", Number),
@@ -641,9 +659,9 @@ mod tests {
         let python = "# note\nclass A:\n    def run(self):\n        return 'x' if True else 3\n";
         for (word, expected) in [
             ("note", Comment),
-            ("class", Keyword),
+            ("class", Declaration),
             ("A", Type),
-            ("def", Keyword),
+            ("def", Declaration),
             ("run", Function),
             ("return", Keyword),
             ("x", String),

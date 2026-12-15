@@ -9,6 +9,16 @@ messages! {
     }
     duplicate_key(key) => { en: "duplicate key \"{key}\"", pl: "powtórzony klucz \"{key}\"" }
 
+    // vscode.rs
+    not_a_vscode_theme => {
+        en: "This is not a VS Code color theme: the file has no \"colors\" and no \"tokenColors\".",
+        pl: "To nie jest motyw kolorów VS Code: plik nie ma pól \"colors\" ani \"tokenColors\".",
+    }
+    token_colors_in_a_file => {
+        en: "The code colors of this theme are in a separate .tmTheme file, which cannot be loaded.",
+        pl: "Kolory kodu tego motywu są w osobnym pliku .tmTheme, którego nie da się wczytać.",
+    }
+
     // store.rs
     duplicate_id(id, files) => {
         en: "The identifier \"{id}\" is repeated in: {files}.",

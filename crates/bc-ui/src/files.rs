@@ -612,12 +612,15 @@ impl Render for FilePanel {
                         )
                     })
                     .when(self.split() || self.document.is_some(), |s| {
-                        s.child(v_flex().flex_1().min_h_0().min_w_0().p_1p5().map(|s| {
-                            match &self.document {
-                                Some(document) => s.child(self.document(document, cx)),
-                                None => s.child(note(t::pick_file(), &p)),
-                            }
-                        }))
+                        let open = self.document.as_ref().is_some_and(|d| d.open().is_some());
+                        let side = v_flex().flex_1().min_h_0().min_w_0().p_1p5();
+                        s.child(
+                            side.when(open, |s| s.bg(p.editor))
+                                .map(|s| match &self.document {
+                                    Some(document) => s.child(self.document(document, cx)),
+                                    None => s.child(note(t::pick_file(), &p)),
+                                }),
+                        )
                     }),
             )
     }

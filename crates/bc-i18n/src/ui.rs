@@ -338,9 +338,12 @@ messages! {
         pl: "Nie zapisano wyboru w settings.json: {error}",
     }
     appearance_intro => {
-        en: "Themes for dark and light mode. The choice applies at once; the theme of the other mode applies when you switch the color mode. Your own themes are JSON files in the themes folder of the configuration folder.",
-        pl: "Motyw dla trybu ciemnego i jasnego. Wybór działa od razu. Drugi tryb zastosuje się po przełączeniu trybu kolorów. Własne motywy to pliki JSON w folderze themes w katalogu konfiguracji.",
+        en: "Themes for dark and light mode. The choice applies at once; the theme of the other mode applies when you switch the color mode. You can load the JSON file of a VS Code theme. Your own themes are JSON files in the themes folder of the configuration folder.",
+        pl: "Motyw dla trybu ciemnego i jasnego. Wybór działa od razu. Drugi tryb zastosuje się po przełączeniu trybu kolorów. Możesz wczytać plik JSON motywu z VS Code. Własne motywy to pliki JSON w folderze themes w katalogu konfiguracji.",
     }
+    load_vscode_theme => { en: "Load VS Code theme…", pl: "Wczytaj motyw VS Code…" }
+    load_theme => { en: "Load theme", pl: "Wczytaj motyw" }
+    theme_loaded(name) => { en: "Loaded and applied: {name}", pl: "Wczytano i włączono: {name}" }
     reload => { en: "Reload", pl: "Wczytaj ponownie" }
     themes_problem => {
         en: "Some of it could not be loaded. The previous colors were kept.",

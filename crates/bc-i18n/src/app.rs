@@ -70,6 +70,28 @@ messages! {
     }
 
     // themes.rs
+    file_not_text => { en: "The file is not UTF-8 text.", pl: "Plik nie jest tekstem UTF-8." }
+    theme_is_not_a_file(name) => { en: "{name} is not a file.", pl: "{name} nie jest plikiem." }
+    theme_too_large(name) => {
+        en: "{name} is larger than 1 MB, so it is not a color theme.",
+        pl: "{name} ma ponad 1 MB, więc nie jest motywem kolorów.",
+    }
+    include_loop(name) => {
+        en: "{name}: the theme includes too many files or itself.",
+        pl: "{name}: motyw dołącza zbyt wiele plików albo sam siebie.",
+    }
+    include_missing(name, include) => {
+        en: "{name} needs the file {include}, which is not there. Choose the theme in the folder of its extension.",
+        pl: "{name} potrzebuje pliku {include}, którego brakuje. Wybierz motyw w folderze jego rozszerzenia.",
+    }
+    include_outside(name, include) => {
+        en: "{name} includes {include} from outside its folder. Such a file is not read.",
+        pl: "{name} dołącza {include} spoza swojego folderu. Takiego pliku nie wczytujemy.",
+    }
+    themes_folder_unreadable => {
+        en: "The themes folder cannot be read.",
+        pl: "Nie można odczytać folderu themes.",
+    }
     file_over_limit => { en: "The file is larger than 256 KiB.", pl: "Plik przekracza 256 KiB." }
     too_many_themes => {
         en: "themes: More than 128 themes.",

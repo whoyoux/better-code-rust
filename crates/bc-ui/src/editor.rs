@@ -16,8 +16,8 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{
-        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, InputEvent, Paste, Rope,
-        SelectAll, TabSize, language_config::LanguageConfig, set_language_config,
+        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, GutterStyle, InputEvent,
+        Paste, Rope, SelectAll, TabSize, language_config::LanguageConfig, set_language_config,
     },
     v_flex,
 };
@@ -724,6 +724,11 @@ impl Open {
                     .bordered(false)
                     .text_size(cx.theme().mono_font_size - px(1.))
                     .h_full()
+                    .gutter_style(
+                        GutterStyle::default()
+                            .with_line_number_color(palette(cx).line_number)
+                            .with_active_line_number_color(palette(cx).active_line_number),
+                    )
                     .context_menu(move |menu, _, cx| {
                         let can = editor.read(cx).context_menu_capabilities();
                         menu.menu_with_disabled(t::menu_cut(), !can.is_copyable(), Box::new(Cut))
@@ -804,8 +809,8 @@ impl Conflict {
                     .iter()
                     .map(|(mark, text)| {
                         let (sign, color, background) = match mark {
-                            Mark::Added => ("+", p.text, Some(p.success_foreground.opacity(0.14))),
-                            Mark::Removed => ("−", p.text, Some(p.error.opacity(0.14))),
+                            Mark::Added => ("+", p.text, Some(p.diff_added)),
+                            Mark::Removed => ("−", p.text, Some(p.diff_removed)),
                             Mark::Same => ("", p.text_muted, None),
                             Mark::Gap => ("", p.secondary_label, None),
                         };

@@ -147,6 +147,11 @@ tokens! {
     ApprovalForeground "app.approval.foreground" 0xf1f3f7ff 0x18181bff <- Foreground Same;
     ApprovalBorder "app.approval.border" 0xfe9a0066 0xfe9a0066 <- WarningBackground Alpha { dark: 0x66, light: 0x66 };
 
+    EditorBackground "app.editor.background" 0x000000ff 0xfafafaff <- SidebarBackground Same;
+    EditorActiveLineBackground "app.editor.active_line.background" 0xffffff14 0x0000000a <- ListHoverBackground Same;
+    EditorLineNumber "app.editor.line_number" 0x8f8f8fff 0x71717bff <- TextSecondary Same;
+    EditorActiveLineNumber "app.editor.active_line_number" 0xf1f3f7ff 0x18181bff <- Foreground Same;
+
     GitAdded "app.git.added" 0x00d492ff 0x007a55ff;
     GitModified "app.git.modified" 0xe2b340ff 0x9a6700ff;
     GitRemoved "app.git.removed" 0xff6467ff 0xc10007ff;
@@ -159,9 +164,12 @@ tokens! {
 
     SyntaxComment "app.syntax.comment" 0x8b949eff 0x6e7781ff;
     SyntaxKeyword "app.syntax.keyword" 0xff7b72ff 0xcf222eff;
+    SyntaxDeclaration "app.syntax.declaration" 0xff7b72ff 0xcf222eff <- SyntaxKeyword Same;
+    SyntaxTag "app.syntax.tag" 0xff7b72ff 0xcf222eff <- SyntaxKeyword Same;
     SyntaxString "app.syntax.string" 0xa5d6ffff 0x0a3069ff;
     SyntaxNumber "app.syntax.number" 0x79c0ffff 0x0550aeff;
     SyntaxConstant "app.syntax.constant" 0x79c0ffff 0x0550aeff;
+    SyntaxProperty "app.syntax.property" 0x79c0ffff 0x0550aeff <- SyntaxConstant Same;
     SyntaxFunction "app.syntax.function" 0xd2a8ffff 0x8250dfff;
     SyntaxType "app.syntax.type" 0xffa657ff 0x953800ff;
     SyntaxVariable "app.syntax.variable" 0xf1f3f7ff 0x18181bff <- Foreground Same;

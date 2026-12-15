@@ -240,8 +240,8 @@ fn contents(blocks: &[Block], id: usize, limit: usize, p: &Palette, cx: &App) ->
                 .w_full()
                 .children(lines.iter().map(|line| {
                     let (sign, color, background) = match line.mark {
-                        Mark::Added => ("+", p.text, Some(p.success_foreground.opacity(0.14))),
-                        Mark::Removed => ("−", p.text, Some(p.error.opacity(0.14))),
+                        Mark::Added => ("+", p.text, Some(p.diff_added)),
+                        Mark::Removed => ("−", p.text, Some(p.diff_removed)),
                         Mark::Same => (" ", p.text_muted, None),
                         Mark::Gap => (" ", p.secondary_label, None),
                     };

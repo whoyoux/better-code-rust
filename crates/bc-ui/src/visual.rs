@@ -31,6 +31,13 @@
 //! `BC_UI_SETTINGS=1 BC_UI_PAGE=general` shows the language and the logs
 //! (DIA-01); `BC_UI_OPEN_LOGS=1` also opens the folder as its button does.
 //!
+//! `BC_UI_THEME=<file>` loads a VS Code theme (SET-09) before any of the other
+//! modes; a light one needs `BC_UI_LIGHT=1`. It stays in the data directory, so
+//! a second run without it shows the window after a restart.
+//! `BC_UI_SETTINGS=1 BC_UI_PAGE=appearance` shows the picker with a broken
+//! theme file, with `BC_UI_STEP=plain` without it and with `BC_UI_IMPORT=<file>`
+//! while loading that file as the button does.
+//!
 //! `BC_UI_FILES=<folder>` opens the file panel (PNL-05) and `BC_UI_FILE=<path in
 //! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` and
 //! `BC_UI_LIGHT=1`. `BC_UI_EDGE` drags its edge, see `visual/edge.rs`.
@@ -106,6 +113,17 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             };
             view.update(cx, |workspace, cx| workspace.set_language(lang, window, cx));
         }
+        if let Some(file) = std::env::var_os("BC_UI_THEME") {
+            view.update(cx, |workspace, cx| {
+                let Some(files) = &workspace.settings.themes else {
+                    fail("no configuration folder");
+                };
+                match files.import(theme::store(cx).clone(), file.as_ref()) {
+                    Ok(imported) => theme::replace(imported.themes, cx),
+                    Err(error) => fail(error),
+                }
+            });
+        }
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             eprintln!("visual-test: opening ACP catalog for {agent}");
             view.update(cx, |workspace, cx| {
@@ -137,8 +155,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             });
         }
         if std::env::var_os("BC_UI_CHAT").is_some() {
-            theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
+            let light = std::env::var_os("BC_UI_LIGHT").is_some();
+            theme::apply(!light, cx);
             view.update(cx, |workspace, cx| {
+                workspace.color_mode = if light { ColorMode::Light } else { ColorMode::Dark };
                 let draft = "Show an example with a test.";
                 workspace.input.update(cx, |s, cx| s.set_value(draft, window, cx));
                 let fresh = workspace.active;
@@ -260,8 +280,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             });
         }
         if let Ok(mode) = std::env::var("BC_UI_SETTINGS") {
-            theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
+            let light = std::env::var_os("BC_UI_LIGHT").is_some();
+            theme::apply(!light, cx);
             view.update(cx, |workspace, cx| {
+                workspace.color_mode = if light { ColorMode::Light } else { ColorMode::Dark };
                 if mode == "live" {
                     // Real passive checks; the capture waits for all of them.
                     workspace.open_settings(None, cx);
@@ -284,6 +306,14 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 // theme and one broken theme file, to show the diagnostics.
                 if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "appearance") {
                     workspace.settings.page = settings::Page::Appearance;
+                    // BC_UI_IMPORT=<file> loads it as the button does.
+                    if let Some(file) = std::env::var_os("BC_UI_IMPORT") {
+                        workspace.import_theme(file.into(), window, cx);
+                        return;
+                    }
+                    if std::env::var("BC_UI_STEP").as_deref() == Ok("plain") {
+                        return;
+                    }
                     let mut themes = theme::store(cx).clone();
                     let problems = themes.reload([
                         bc_theme::Source::new(
