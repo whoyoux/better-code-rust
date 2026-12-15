@@ -6,4 +6,5 @@ Punktem startowym jest [stan prac](docs/STAN-PRAC.md). Zawiera wykonane etapy, d
 
 - Przy pracy równoległej oznacz przejęte zadanie, właściciela i gałąź. Uzgodnij zmiany we wspólnych plikach z osobą integrującą. Jeśli prowadzisz tylko część zadania, przekaż jej wyniki do wspólnego wpisu.
 - Po zakończeniu etapu zaktualizuj właściwy wpis w stanie prac. Podaj zakres, rewizję kodu, wykonane testy, ograniczenia i następny krok. Oddziel test na urządzeniu od kompilacji i testów CI.
+- Aplikacja ma dwa języki: angielski (domyślny) i polski. Każdy tekst widoczny dla użytkownika dodawaj do katalogu w `crates/bc-i18n/src/` od razu w obu językach i używaj przez `use bc_i18n::<moduł> as t;`. Brak jednego języka zatrzymuje kompilację, a polski tekst poza katalogiem lub nieużywany wpis odrzuca test `crates/bc-i18n/tests/sources.rs`.
 - Polecenia budowania i sprawdzania opisuje [README](README.md). Pakowanie i podpisywanie obsługuje `cargo xtask`. Do prób z agentami używaj wydzielonych katalogów danych. Zachowaj poufność danych kont i kluczy.
