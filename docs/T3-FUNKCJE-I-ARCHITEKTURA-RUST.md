@@ -307,7 +307,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | SET-10 | Obraz tła, przezroczystość / Mica okna, animacje paneli | `WindowBackgroundAppearance`, `appearance.*` | `bc-theme` | P3 |
 | SET-11 | Custom CSS | nie dotyczy GPUI → zastępuje to plik motywu + nadpisania tokenów | — | N/D |
 | SET-12 | Funkcje beta / Labs (flagi) | `labs.*` w ustawieniach | `bc-engine/settings` | P2 |
-| SET-13 | Język interfejsu (i18n) | `fluent` / `rust-i18n`. Na start jeden język | `bc-ui` | P3 |
+| SET-13 | Język interfejsu (i18n) | Angielski (domyślny) i polski w katalogu `bc-i18n`, sprawdzanym przy kompilacji. Wybór w Ustawieniach → Ogólne, zapis w `settings.json`. | `bc-i18n` | P0 |
 | SET-14 | Częściowe motywy JSON z `extends` i odświeżaniem na żywo | Katalog `config/themes` z §6.8. Nasz loader rozwiązuje dziedziczenie przed przekazaniem palety do GPUI Kit. | `bc-theme` | P0 |
 | SET-15 | **Tokeny aplikacji** (`app.*`: czat, sidebar, git, diff, terminal ANSI, karty zgód) + zakaz kolorów na sztywno w komponentach | Typowane tokeny wspólne i aplikacyjne, adapter do GPUI oraz kontrola brakujących wartości. Lint literałów jako pomoc w przeglądach. | `bc-theme` | P0 |
 | SET-16 | **Nadpisania tokenów w ustawieniach** (`theme_overrides`) bez tworzenia całego motywu | `theme_overrides` używa tych samych nazw tokenów i tej samej walidacji co plik motywu (§6.12). | `bc-theme` | P0 |
