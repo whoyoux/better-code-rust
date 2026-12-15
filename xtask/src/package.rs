@@ -72,6 +72,7 @@ directly to the provider you choose, under its terms.
 
 Inter font: SIL Open Font License 1.1, text in LICENSE-Inter.txt.
 Syntax definitions: MIT, Apache 2.0 and BSD, texts in LICENSE-Syntaxes.txt.
+Colors of the bundled themes: MIT, texts in LICENSE-Themes.txt.
 
 ---
 
@@ -88,6 +89,7 @@ bezpośrednio do wybranego dostawcy na jego warunkach.
 
 Czcionka Inter: SIL Open Font License 1.1, tekst w LICENSE-Inter.txt.
 Definicje składni: MIT, Apache 2.0 i BSD, teksty w LICENSE-Syntaxes.txt.
+Kolory wbudowanych motywów: MIT, teksty w LICENSE-Themes.txt.
 "
     );
     fs::write(folder.join("README.txt"), readme)?;
@@ -100,6 +102,10 @@ Definicje składni: MIT, Apache 2.0 i BSD, teksty w LICENSE-Syntaxes.txt.
     fs::copy(
         root.join("crates/bc-ui/syntaxes/LICENSES.txt"),
         folder.join("LICENSE-Syntaxes.txt"),
+    )?;
+    fs::copy(
+        root.join("crates/bc-theme/themes/vscode/LICENSES.txt"),
+        folder.join("LICENSE-Themes.txt"),
     )?;
     Ok(())
 }

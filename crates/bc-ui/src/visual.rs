@@ -32,7 +32,7 @@
 //! (DIA-01); `BC_UI_OPEN_LOGS=1` also opens the folder as its button does.
 //!
 //! `BC_UI_THEME=<file>` loads a VS Code theme (SET-09) before any of the other
-//! modes; a light one needs `BC_UI_LIGHT=1`. It stays in the data directory, so
+//! modes, and `builtin.<name>` chooses a bundled one; a light one needs `BC_UI_LIGHT=1`. It stays in the data directory, so
 //! a second run without it shows the window after a restart.
 //! `BC_UI_SETTINGS=1 BC_UI_PAGE=appearance` shows the picker with a broken
 //! theme file, with `BC_UI_STEP=plain` without it and with `BC_UI_IMPORT=<file>`
@@ -113,7 +113,17 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             };
             view.update(cx, |workspace, cx| workspace.set_language(lang, window, cx));
         }
-        if let Some(file) = std::env::var_os("BC_UI_THEME") {
+        if let Some(id) = std::env::var("BC_UI_THEME")
+            .ok()
+            .filter(|id| id.starts_with("builtin."))
+        {
+            view.update(cx, |workspace, cx| {
+                let Some(info) = theme::store(cx).themes().find(|info| info.id == id) else {
+                    fail(format_args!("unknown theme: {id}"));
+                };
+                workspace.select_theme(info.appearance, id, cx);
+            });
+        } else if let Some(file) = std::env::var_os("BC_UI_THEME") {
             view.update(cx, |workspace, cx| {
                 let Some(files) = &workspace.settings.themes else {
                     fail("no configuration folder");

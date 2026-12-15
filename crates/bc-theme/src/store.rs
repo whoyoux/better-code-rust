@@ -2,6 +2,7 @@
 use bc_i18n::theme as t;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::builtin;
 use crate::palette::Layer;
 use crate::theme::{BUILTIN_DARK, BUILTIN_LIGHT, Rejected, ThemeFile, parse_file};
 use crate::{Appearance, Diagnostic, ErrorKind, Overrides, Palette, Source};
@@ -17,9 +18,9 @@ pub struct ThemeInfo {
 }
 
 #[derive(Clone, Debug)]
-struct Resolved {
-    info: ThemeInfo,
-    layer: Layer,
+pub(crate) struct Resolved {
+    pub info: ThemeInfo,
+    pub layer: Layer,
 }
 
 #[derive(Clone, Debug)]
@@ -64,7 +65,7 @@ impl ThemeStore {
     /// Built-in themes only.
     pub fn new() -> Self {
         Self {
-            themes: builtins(),
+            themes: builtin::all().clone(),
             overrides: Overrides::default(),
             dark: Slot::new(Appearance::Dark),
             light: Slot::new(Appearance::Light),
@@ -106,7 +107,7 @@ impl ThemeStore {
             broken.insert(id);
         }
 
-        self.themes = builtins();
+        self.themes = builtin::all().clone();
         for (id, file) in &unique {
             match resolve(file, &unique, &broken) {
                 Ok(theme) => {
@@ -225,22 +226,6 @@ fn builtin_id(appearance: Appearance) -> &'static str {
     }
 }
 
-fn builtins() -> BTreeMap<String, Resolved> {
-    [(Appearance::Dark, "Dark"), (Appearance::Light, "Light")]
-        .map(|(appearance, name)| {
-            let id = builtin_id(appearance).to_owned();
-            let info = ThemeInfo {
-                id: id.clone(),
-                name: name.into(),
-                appearance,
-                source: None,
-            };
-            let layer = Layer::default();
-            (id, Resolved { info, layer })
-        })
-        .into()
-}
-
 /// Walks `extends` up to a built-in theme and merges the chain root first.
 fn resolve(
     file: &ThemeFile,
@@ -249,12 +234,10 @@ fn resolve(
 ) -> Result<Resolved, Diagnostic> {
     let fail = |kind, message| Err(Diagnostic::new(&file.source, "extends", kind, message));
     let mut chain = vec![file];
-    let appearance = loop {
+    let root = loop {
         let base = chain[chain.len() - 1].extends.as_str();
-        match base {
-            BUILTIN_DARK => break Appearance::Dark,
-            BUILTIN_LIGHT => break Appearance::Light,
-            _ => {}
+        if let Some(root) = builtin::all().get(base) {
+            break root;
         }
         if chain.iter().any(|seen| seen.id == base) {
             let mut ids: Vec<_> = chain.iter().map(|f| f.id.as_str()).collect();
@@ -269,7 +252,7 @@ fn resolve(
             None => return fail(ErrorKind::MissingBase, t::missing_base(base)),
         }
     };
-    let mut layer = Layer::default();
+    let mut layer = root.layer.clone();
     for link in chain.iter().rev() {
         layer.merge(&link.layer);
     }
@@ -277,7 +260,7 @@ fn resolve(
         info: ThemeInfo {
             id: file.id.clone(),
             name: file.name.clone(),
-            appearance,
+            appearance: root.info.appearance,
             source: Some(file.source.clone()),
         },
         layer,

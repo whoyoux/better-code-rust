@@ -475,7 +475,7 @@ mod tests {
         let root = config.path();
         let (themes, problems) = reload(root, ThemeStore::new());
         assert!(problems.is_empty());
-        assert_eq!(themes.themes().count(), 2);
+        assert!(themes.themes().all(|info| info.source.is_none()));
         fs::create_dir(root.join("themes"))?;
         fs::write(root.join("themes/plum.json"), PLUM)?;
         save_selection(root, Appearance::Dark, "sliwka")?;

@@ -182,7 +182,10 @@ fn cycles_and_missing_bases_are_reported() {
     assert_eq!(kind_of("bad.json"), ErrorKind::InvalidColor);
     assert_eq!(kind_of("heir.json"), ErrorKind::InvalidBase);
     assert!(problems.iter().any(|p| p.message.contains("a → b → a")));
-    assert_eq!(store.themes().count(), 2, "only the built-ins are usable");
+    assert!(
+        store.themes().all(|info| info.source.is_none()),
+        "only the built-ins are usable"
+    );
 }
 
 #[test]

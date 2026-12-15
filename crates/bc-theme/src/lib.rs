@@ -38,6 +38,7 @@
 //! GPUI's `danger.foreground` is the text *on* a danger fill, which is why the
 //! red status text has its own `app.status.error.foreground`.
 
+mod builtin;
 mod color;
 mod error;
 mod json;

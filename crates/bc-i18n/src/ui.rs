@@ -351,7 +351,7 @@ messages! {
     }
     dark_mode => { en: "Dark mode", pl: "Tryb ciemny" }
     light_mode => { en: "Light mode", pl: "Tryb jasny" }
-    builtin_theme(id) => { en: "{id} · built in", pl: "{id} · wbudowany" }
+    builtin_theme(mode) => { en: "{mode} · built in", pl: "{mode} · wbudowany" }
     turn_provider_off => { en: "Turn the provider off", pl: "Wyłącz dostawcę" }
     turn_provider_on => { en: "Turn the provider on", pl: "Włącz dostawcę" }
     download_node => { en: "Download Node.js from nodejs.org", pl: "Pobierz Node.js z nodejs.org" }

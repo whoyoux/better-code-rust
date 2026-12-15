@@ -22,7 +22,11 @@ pub fn prepare_velopack(root: &Path, folder: &Path, version: &str, triple: &str)
     fs::create_dir(&out)?;
     let app = folder.join(APP);
     // An update contains only the app, without the ZIP's adjacent files.
-    for license in ["LICENSE-Inter.txt", "LICENSE-Syntaxes.txt"] {
+    for license in [
+        "LICENSE-Inter.txt",
+        "LICENSE-Syntaxes.txt",
+        "LICENSE-Themes.txt",
+    ] {
         fs::copy(
             folder.join(license),
             app.join("Contents/Resources").join(license),

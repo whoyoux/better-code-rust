@@ -935,79 +935,88 @@ impl Workspace {
     ) -> Div {
         let themes = theme::store(cx);
         let chosen = themes.selected(appearance).to_owned();
-        let rows = themes
+        let mut infos: Vec<_> = themes
             .themes()
             .filter(|info| info.appearance == appearance)
-            .enumerate()
-            .map(|(i, info)| {
-                let selected = info.id == chosen;
-                let id = info.id.clone();
-                h_flex()
-                    .id(("theme", group * 1000 + i))
-                    .w_full()
-                    .px_3()
-                    .py_2p5()
-                    .gap_3()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(if selected { p.accent } else { p.border })
-                    .bg(if selected { p.row_selected } else { p.card })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.row_hover))
-                    .child(
-                        h_flex().flex_shrink_0().gap_0p5().children(
-                            theme::swatch(themes, &info.id)
-                                .into_iter()
-                                .flatten()
-                                .map(|color| {
+            .collect();
+        // Our own theme, then the bundled ones and those of the user by name.
+        infos.sort_by_key(|info| {
+            (
+                info.source.is_some(),
+                !own_theme(&info.id),
+                info.name.to_lowercase(),
+            )
+        });
+        let mode = match appearance {
+            bc_theme::Appearance::Dark => t::theme_dark(),
+            bc_theme::Appearance::Light => t::theme_light(),
+        };
+        let cards = infos.into_iter().enumerate().map(|(i, info)| {
+            let selected = info.id == chosen;
+            let id = info.id.clone();
+            let name = if own_theme(&info.id) {
+                "Better Code".to_owned()
+            } else {
+                info.name.clone()
+            };
+            v_flex()
+                .id(("theme", group * 1000 + i))
+                .w(px(190.))
+                .rounded(px(10.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(if selected { p.accent } else { p.border })
+                .bg(if selected { p.row_selected } else { p.card })
+                .cursor_pointer()
+                .hover(|s| s.bg(p.row_hover))
+                .children(theme::preview(themes, &info.id).map(|look| theme_preview(&look)))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px_2p5()
+                        .py_2()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(p.border)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
                                     div()
-                                        .size(px(16.))
-                                        .rounded(px(4.))
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .bg(color)
-                                }),
-                        ),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .truncate()
-                                    .child(match (&info.source, info.appearance) {
-                                        (Some(_), _) => info.name.clone(),
-                                        (None, bc_theme::Appearance::Dark) => {
-                                            t::theme_dark().into()
-                                        }
-                                        (None, bc_theme::Appearance::Light) => {
-                                            t::theme_light().into()
-                                        }
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.secondary_label)
-                                    .truncate()
-                                    .child(match &info.source {
-                                        Some(file) => format!("{} · {file}", info.id),
-                                        None => t::builtin_theme(&info.id),
-                                    }),
-                            ),
-                    )
-                    .when(selected, |s| {
-                        s.child(Icon::new(Glyph::CircleCheck).small().text_color(p.accent))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_theme(appearance, id.clone(), cx);
-                    }))
-            });
-        section(title, p).children(rows)
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.secondary_label)
+                                        .truncate()
+                                        .child(match &info.source {
+                                            Some(file) => format!("{mode} · {file}"),
+                                            None => t::builtin_theme(mode),
+                                        }),
+                                ),
+                        )
+                        .when(selected, |s| {
+                            s.child(Icon::new(Glyph::CircleCheck).small().text_color(p.accent))
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_theme(appearance, id.clone(), cx);
+                }))
+        });
+        section(title, p).child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .gap_3()
+                .children(cards),
+        )
     }
 
     fn provider_row(&self, index: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
@@ -1888,6 +1897,68 @@ impl Workspace {
         }
         body.into_any_element()
     }
+}
+
+fn own_theme(id: &str) -> bool {
+    [bc_theme::BUILTIN_DARK, bc_theme::BUILTIN_LIGHT].contains(&id)
+}
+
+/// A small window in the colors of a theme: the sidebar, a few lines of code
+/// and a button.
+fn theme_preview(look: &Palette) -> Div {
+    use crate::code::Kind;
+    let bar = |width: f32, color: Hsla| div().w(px(width)).h(px(4.)).rounded(px(2.)).bg(color);
+    let code = |kind: Kind| look.syntax[kind as usize];
+    let line = || h_flex().gap_1();
+    h_flex()
+        .w_full()
+        .h(px(72.))
+        .items_stretch()
+        // The card does not cut its corners.
+        .rounded_t(px(9.))
+        .bg(look.canvas)
+        .child(
+            v_flex()
+                .w(px(44.))
+                .p_2()
+                .gap_1p5()
+                .rounded_tl(px(9.))
+                .bg(look.sidebar)
+                .border_r_1()
+                .border_color(look.border)
+                .child(bar(26., look.text))
+                .child(bar(20., look.text_muted))
+                .child(bar(24., look.text_muted)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .p_2()
+                .gap_1p5()
+                .child(bar(64., code(Kind::Comment)))
+                .child(
+                    line()
+                        .child(bar(16., code(Kind::Keyword)))
+                        .child(bar(34., code(Kind::Function)))
+                        .child(bar(18., code(Kind::Type))),
+                )
+                .child(
+                    line()
+                        .pl_2()
+                        .child(bar(22., look.text))
+                        .child(bar(40., code(Kind::String)))
+                        .child(bar(12., code(Kind::Number))),
+                )
+                .child(
+                    div()
+                        .mt_auto()
+                        .self_end()
+                        .w(px(28.))
+                        .h(px(10.))
+                        .rounded(px(4.))
+                        .bg(look.accent),
+                ),
+        )
 }
 
 fn section(title: &'static str, p: &Palette) -> Div {

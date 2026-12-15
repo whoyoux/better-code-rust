@@ -108,6 +108,9 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     let syntaxes = root.join("crates/bc-ui/syntaxes");
     fs::create_dir_all(&syntaxes)?;
     fs::write(syntaxes.join("LICENSES.txt"), b"Syntax licenses fixture")?;
+    let themes = root.join("crates/bc-theme/themes/vscode");
+    fs::create_dir_all(&themes)?;
+    fs::write(themes.join("LICENSES.txt"), b"Theme licenses fixture")?;
     let refused = release(root, &["--tag", "v1.2.3"])?;
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("does not match"));
@@ -149,6 +152,11 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     assert_eq!(
         fs::read_to_string(folder.join("LICENSE-Syntaxes.txt"))?,
         "Syntax licenses fixture"
+    );
+    assert!(readme.contains("LICENSE-Themes.txt"));
+    assert_eq!(
+        fs::read_to_string(folder.join("LICENSE-Themes.txt"))?,
+        "Theme licenses fixture"
     );
     assert!(!folder.join("install_agents.py").exists());
     Ok(())

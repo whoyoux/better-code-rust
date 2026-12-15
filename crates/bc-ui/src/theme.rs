@@ -93,16 +93,8 @@ pub(crate) fn replace(themes: ThemeStore, cx: &mut App) {
 }
 
 /// Colors of a theme as it would look, for the picker.
-pub(crate) fn swatch(themes: &ThemeStore, id: &str) -> Option<[Hsla; 5]> {
-    let source = themes.preview(id).ok()?;
-    let color = |token| Hsla::from(rgba(source.color(token).rgba()));
-    Some([
-        color(Token::Background),
-        color(Token::SidebarBackground),
-        color(Token::Foreground),
-        color(Token::PrimaryBackground),
-        color(Token::DangerBackground),
-    ])
+pub(crate) fn preview(themes: &ThemeStore, id: &str) -> Option<Palette> {
+    themes.preview(id).ok().map(|source| resolve(&source))
 }
 
 pub fn install(themes: &ThemeStore, cx: &mut App) {
