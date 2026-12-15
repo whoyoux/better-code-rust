@@ -1,18 +1,27 @@
 //! Sits between a [`Session`](crate::Session) and its agent driver and makes
 //! every turn durable: the prompt is stored before the agent sees it, the
-//! result before the UI does, and streamed text in short batches.
+//! result before the UI does, and streamed text in short batches. It also
+//! starts the thread's queued messages, one after each completed turn.
 use crate::{
-    Command, Event, PermissionRequest, Picks, Prompt, SessionOptions, Setting, ToolCall,
+    Command, Event, PauseReason, PermissionRequest, Picks, Prompt, Queue, QueueChange,
+    SessionOptions, Setting, ToolCall,
+    queue::Control,
     store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
     usage::Meter,
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
-use tokio::{sync::mpsc, time::MissedTickBehavior};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::MissedTickBehavior,
+};
 
 const FLUSH: Duration = Duration::from_millis(500);
 
@@ -40,17 +49,23 @@ pub(crate) struct Pump {
     pub project: Option<std::path::PathBuf>,
     pub ui: mpsc::Sender<Event>,
     pub to_driver: mpsc::Sender<Command>,
+    pub closing: Arc<AtomicBool>,
 }
 
 pub(crate) async fn run(
     pump: Pump,
     commands: mpsc::Receiver<Command>,
+    controls: mpsc::UnboundedReceiver<Control>,
     from_driver: mpsc::Receiver<Event>,
 ) {
-    let ui = pump.ui.clone();
-    if let Err(reason) = pump.serve(commands, from_driver).await {
-        let _ = ui.send(Event::Disconnected(reason)).await;
+    if let Err(reason) = pump.serve(commands, controls, from_driver).await {
+        pump.disconnect_queue().await;
+        let _ = pump.ui.send(Event::Disconnected(reason)).await;
     }
+}
+
+fn unsaved(error: anyhow::Error) -> String {
+    format!("Nie udało się zapisać rozmowy: {error:#}. Agent zatrzymany.")
 }
 
 fn title(prompt: &str) -> String {
@@ -70,10 +85,31 @@ async fn stopped(held: &mut Option<Prompt>) {
 
 impl Pump {
     async fn commit(&self, changes: Vec<Change>) -> Result<(), String> {
-        self.store
-            .commit(changes)
-            .await
-            .map_err(|e| format!("Nie udało się zapisać rozmowy: {e:#}. Agent zatrzymany."))
+        self.store.commit(changes).await.map_err(unsaved)
+    }
+
+    /// Changes the queue and shows it. `Err` when the store failed.
+    async fn change_queue(&self, change: QueueChange) -> Result<(), String> {
+        let reply = self.store.change_queue(self.thread, change).await;
+        self.show(reply.map_err(unsaved)?.queue).await;
+        Ok(())
+    }
+
+    /// An empty queue has nothing to show, and its pause matters only once a
+    /// message is added, whose reply carries it.
+    async fn show(&self, queue: Queue) {
+        if !queue.messages.is_empty() {
+            // A closed window ends the loop at its next event.
+            let _ = self.ui.send(Event::Queue(queue)).await;
+        }
+    }
+
+    /// Best effort: a queue without a pump sends nothing anyway, and the next
+    /// session pauses it before anything else.
+    async fn disconnect_queue(&self) {
+        let _ = self
+            .change_queue(QueueChange::Pause(PauseReason::Disconnected))
+            .await;
     }
 
     fn finish(
@@ -113,8 +149,9 @@ impl Pump {
     }
 
     async fn serve(
-        self,
+        &self,
         mut commands: mpsc::Receiver<Command>,
+        mut controls: mpsc::UnboundedReceiver<Control>,
         mut from_driver: mpsc::Receiver<Event>,
     ) -> Result<(), String> {
         let mut ready = false;
@@ -132,8 +169,41 @@ impl Pump {
         let mut known = Picks::default();
         let mut flush = tokio::time::interval(FLUSH);
         flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Look for a queued message as soon as the agent is ready and free.
+        let mut check = false;
+        // Cancels the active turn if it came from the queue.
+        let mut cancel_queued: Option<oneshot::Sender<()>> = None;
+        // The user stopped the active turn, whatever the agent reports.
+        let mut stopping = false;
+        // Opening a session never sends by itself: only the user resumes what
+        // an earlier one left.
+        self.change_queue(QueueChange::Pause(PauseReason::Disconnected))
+            .await?;
         loop {
             tokio::select! {
+                // Stop before a queued message, a changed setting before the
+                // message that should use it.
+                biased;
+                Some(control) = controls.recv() => match control {
+                    Control::Check => check = true,
+                    Control::Resume => {
+                        self.change_queue(QueueChange::Resume).await?;
+                        check = true;
+                    }
+                    Control::Stop(run) => {
+                        // The stopped turn may have just ended and a queued
+                        // one started before the user could see it.
+                        if active == Some(run) || cancel_queued.is_some() {
+                            stopping = true;
+                            if let Some(cancel) = cancel_queued.take() {
+                                let _ = cancel.send(());
+                            }
+                        } else if active.is_none() {
+                            self.change_queue(QueueChange::Pause(PauseReason::Stopped))
+                                .await?;
+                        }
+                    }
+                },
                 command = commands.recv(), if active.is_none() => {
                     let prompt = match command {
                         None => return Ok(()),
@@ -173,23 +243,60 @@ impl Pump {
                     changes.extend(self.remember(&known));
                     self.commit(changes).await?;
                     active = Some(prompt.id);
+                    stopping = false;
                     if ready {
                         self.forward(prompt).await?;
                     } else {
                         held = Some(prompt);
                     }
                 }
+                // With a place for it, so a message is not taken for an agent
+                // that is already gone.
+                place = self.to_driver.reserve(), if check
+                    && ready
+                    && active.is_none()
+                    && !self.closing.load(Ordering::SeqCst) =>
+                {
+                    check = false;
+                    // The driver's last event says what happened.
+                    let Ok(place) = place else { continue };
+                    let (message, queue) = self
+                        .store
+                        .start_queued(self.thread)
+                        .await
+                        .map_err(unsaved)?;
+                    let Some(message) = message else {
+                        self.show(queue).await;
+                        continue;
+                    };
+                    let (cancel, receiver) = oneshot::channel();
+                    let prompt = Prompt {
+                        id: message.id,
+                        text: message.text.clone(),
+                        cancel: receiver,
+                    };
+                    active = Some(prompt.id);
+                    stopping = false;
+                    cancel_queued = Some(cancel);
+                    if self.ui.send(Event::Dequeued(message, queue)).await.is_err() {
+                        return Ok(());
+                    }
+                    place.send(Command::Prompt(prompt));
+                }
                 _ = stopped(&mut held) => {
                     // Never left this process: nothing to ask the agent.
                     let Some(prompt) = held.take() else { continue };
                     let outcome = AgentOutcome::Cancelled;
                     let status = RunStatus::Finished(outcome);
-                    self.commit(self.finish(prompt.id, &mut text, &mut tools, status, &mut meter))
-                        .await?;
+                    let mut changes =
+                        self.finish(prompt.id, &mut text, &mut tools, status, &mut meter);
+                    changes.push(Change::PauseQueue(self.thread, PauseReason::Stopped));
+                    self.commit(changes).await?;
                     active = None;
                     if self.ui.send(Event::Finished(prompt.id, outcome)).await.is_err() {
                         return Ok(());
                     }
+                    self.show_queue().await?;
                 }
                 _ = flush.tick(), if !text.is_empty() || !tools.changed.is_empty() => {
                     if let Some(run) = active {
@@ -206,6 +313,7 @@ impl Pump {
                         return Err("Utracono połączenie z agentem.".into());
                     };
                     let current = |run: &RunId| active == Some(*run);
+                    let mut paused = false;
                     match &mut event {
                         Event::Ready(info) => {
                             let change = Change::BindSession {
@@ -336,9 +444,20 @@ impl Pump {
                         }
                         Event::Finished(run, outcome) if current(run) => {
                             let status = RunStatus::Finished(*outcome);
-                            self.commit(self.finish(*run, &mut text, &mut tools, status, &mut meter))
-                                .await?;
+                            let mut changes =
+                                self.finish(*run, &mut text, &mut tools, status, &mut meter);
+                            let reason = match outcome {
+                                _ if stopping => Some(PauseReason::Stopped),
+                                AgentOutcome::Completed => None,
+                                AgentOutcome::Cancelled => Some(PauseReason::Stopped),
+                                AgentOutcome::Failed => Some(PauseReason::Failed),
+                            };
+                            changes.extend(reason.map(|r| Change::PauseQueue(self.thread, r)));
+                            self.commit(changes).await?;
+                            paused = reason.is_some();
+                            check = !paused;
                             active = None;
+                            cancel_queued = None;
                             asked.clear();
                         }
                         Event::Disconnected(_) => {
@@ -349,6 +468,7 @@ impl Pump {
                                     .commit(self.finish(run, &mut text, &mut tools, status, &mut meter))
                                     .await;
                             }
+                            self.disconnect_queue().await;
                             let _ = self.ui.send(event).await;
                             return Ok(());
                         }
@@ -358,9 +478,18 @@ impl Pump {
                     if self.ui.send(event).await.is_err() {
                         return Ok(());
                     }
+                    if paused {
+                        self.show_queue().await?;
+                    }
                 }
             }
         }
+    }
+
+    async fn show_queue(&self) -> Result<(), String> {
+        let queue = self.store.queue(self.thread).await.map_err(unsaved)?;
+        self.show(queue).await;
+        Ok(())
     }
 
     fn remember(&self, picks: &Picks) -> Vec<Change> {

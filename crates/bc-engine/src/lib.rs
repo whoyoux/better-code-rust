@@ -2,6 +2,7 @@
 pub mod files;
 pub mod providers;
 mod pump;
+mod queue;
 pub mod secrets;
 pub mod store;
 mod tools;
@@ -11,11 +12,15 @@ pub mod usage;
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
 use futures::future::BoxFuture;
+use queue::Control;
 use std::{
     fmt,
     path::PathBuf,
     process::ExitStatus,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -29,6 +34,7 @@ pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
     Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers, SignInCheck, SignInReply,
 };
+pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
     StoredPermission, StoredRun, StoredTool, ThreadInfo,
@@ -340,6 +346,10 @@ pub enum Event {
     /// `None` when it was cancelled.
     PermissionResolved(RunId, u64, Option<String>),
     Finished(RunId, AgentOutcome),
+    /// The queue was paused or resumed, or could not go on.
+    Queue(Queue),
+    /// The next queued message became a turn; it is already stored.
+    Dequeued(QueuedMessage, Queue),
     /// Everything the session offers after a change we asked for (a new
     /// model can bring other effort levels).
     Options(SessionOptions),
@@ -370,6 +380,8 @@ pub struct EngineHandle {
     store: Arc<dyn StateStore>,
     providers: Option<Arc<dyn Providers>>,
     files: Option<Arc<dyn ProjectFiles>>,
+    /// Set when the application quits: no queue starts another turn.
+    closing: Arc<AtomicBool>,
 }
 
 impl EngineHandle {
@@ -380,6 +392,7 @@ impl EngineHandle {
             store,
             providers: None,
             files: None,
+            closing: Arc::default(),
         }
     }
 
@@ -595,6 +608,58 @@ impl EngineHandle {
         self.on_runtime(Box::pin(async move { providers?.logout(profile).await }))
     }
 
+    /// The messages waiting in a thread.
+    pub fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>> {
+        self.on_runtime(self.store.queue(thread))
+    }
+
+    /// Adds a message at the end of the thread's queue, with or without an open
+    /// session. Then call [`Session::check_queue`].
+    pub fn enqueue(
+        &self,
+        thread: ThreadId,
+        text: String,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        self.change_queue(thread, QueueChange::Add(queue::new_message(text)))
+    }
+
+    /// The new text is sent, or the change is refused because the message is
+    /// already on its way.
+    pub fn edit_queued(
+        &self,
+        thread: ThreadId,
+        id: RunId,
+        text: String,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        self.change_queue(thread, QueueChange::Edit(QueuedMessage { id, text }))
+    }
+
+    pub fn remove_queued(
+        &self,
+        thread: ThreadId,
+        id: RunId,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        self.change_queue(thread, QueueChange::Remove(id))
+    }
+
+    fn change_queue(
+        &self,
+        thread: ThreadId,
+        change: QueueChange,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        if !queue::acceptable(&change) {
+            return Box::pin(std::future::ready(Err(anyhow::anyhow!(
+                "Wiadomość jest pusta."
+            ))));
+        }
+        self.on_runtime(self.store.change_queue(thread, change))
+    }
+
+    /// The application is quitting: what still waits stays in the database.
+    pub fn stop_queues(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
     /// Hides the thread from the list. Its turns stay stored.
     pub fn archive(&self, thread: ThreadId) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::ArchiveThread(thread)]))
@@ -610,6 +675,8 @@ impl EngineHandle {
         plan: SessionPlan,
     ) -> (Session, mpsc::Receiver<Event>) {
         let (sender, prompts) = mpsc::channel(1);
+        let (control, controls) = mpsc::unbounded_channel();
+        let closing = self.closing.clone();
         let (events, receiver) = mpsc::channel(128);
         let driver = self.driver.clone();
         let store = self.store.clone();
@@ -655,8 +722,10 @@ impl EngineHandle {
                     project,
                     ui: events,
                     to_driver,
+                    closing,
                 },
                 prompts,
+                controls,
                 from_driver,
             )
             .await;
@@ -666,6 +735,7 @@ impl EngineHandle {
             Session {
                 task,
                 sender,
+                control,
                 cancel: None,
                 run: None,
                 ready: false,
@@ -688,6 +758,7 @@ impl Drop for AbortOnDrop {
 pub struct Session {
     task: JoinHandle<()>,
     sender: mpsc::Sender<Command>,
+    control: mpsc::UnboundedSender<Control>,
     cancel: Option<oneshot::Sender<()>>,
     run: Option<Run>,
     ready: bool,
@@ -749,7 +820,22 @@ impl Session {
         Ok(id)
     }
 
-    /// Asks the agent to stop. The turn ends when the agent confirms it
+    /// Call after adding to the queue: the turn may have ended meanwhile.
+    pub fn check_queue(&self) {
+        let _ = self.control.send(Control::Check);
+    }
+
+    /// Lets the queue go on once the agent is ready and free.
+    pub fn resume_queue(&self) -> Result<()> {
+        if self.closed {
+            bail!("Agent jest niedostępny.");
+        }
+        self.control
+            .send(Control::Resume)
+            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))
+    }
+
+    /// Asks the agent to stop. Also pauses the queue. The turn ends when the agent confirms it
     /// (or at once, by the engine, if the prompt has not been sent yet).
     pub fn stop(&mut self) {
         let Some(run) = self.run else { return };
@@ -757,6 +843,8 @@ impl Session {
             return;
         };
         self.run = Some(next);
+        // First, so the pump knows why the turn ends.
+        let _ = self.control.send(Control::Stop(run.id));
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
         }
@@ -786,6 +874,15 @@ impl Session {
                 };
                 self.run = Some(next);
                 self.cancel = None;
+            }
+            Event::Queue(_) => {}
+            Event::Dequeued(message, _) => {
+                // The pump holds the cancel handle of a turn it starts.
+                self.cancel = None;
+                self.run = Some(Run {
+                    id: message.id,
+                    status: RunStatus::Running,
+                });
             }
             // A session/update may precede the reply and cover unrelated settings.
             // Only our command's response can release the pending switch.

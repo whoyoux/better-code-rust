@@ -148,6 +148,9 @@ pub struct Activity {
     pub active_turns: usize,
     /// Permission requests waiting for the user.
     pub pending_approvals: usize,
+    /// Conversations whose queue is about to send its next message. A paused
+    /// queue waits in the database and defers nothing.
+    pub live_queues: usize,
 }
 
 /// Why installing waits. Shown to the user; the turn is never ended for them.
@@ -155,6 +158,7 @@ pub struct Activity {
 pub enum DeferReason {
     ActiveTurns(usize),
     PendingApprovals(usize),
+    LiveQueues(usize),
 }
 
 impl Activity {
@@ -167,6 +171,9 @@ impl Activity {
         if self.pending_approvals > 0 {
             reasons.push(DeferReason::PendingApprovals(self.pending_approvals));
         }
+        if self.live_queues > 0 {
+            reasons.push(DeferReason::LiveQueues(self.live_queues));
+        }
         reasons
     }
 }
@@ -178,6 +185,10 @@ impl fmt::Display for DeferReason {
             Self::ActiveTurns(n) => write!(f, "Agenci wciąż pracują w {n} rozmowach."),
             Self::PendingApprovals(1) => f.write_str("Agent czeka na Twoją zgodę."),
             Self::PendingApprovals(n) => write!(f, "{n} prośby o zgodę czekają na decyzję."),
+            Self::LiveQueues(1) => f.write_str("Kolejka ma jeszcze wiadomości do wysłania."),
+            Self::LiveQueues(n) => {
+                write!(f, "Kolejki w {n} rozmowach mają wiadomości do wysłania.")
+            }
         }
     }
 }
@@ -892,6 +903,7 @@ mod tests {
     const IDLE: Activity = Activity {
         active_turns: 0,
         pending_approvals: 0,
+        live_queues: 0,
     };
 
     #[tokio::test(start_paused = true)]
@@ -942,10 +954,12 @@ mod tests {
         let busy = Activity {
             active_turns: 2,
             pending_approvals: 1,
+            live_queues: 1,
         };
         let reasons = vec![
             DeferReason::ActiveTurns(2),
             DeferReason::PendingApprovals(1),
+            DeferReason::LiveQueues(1),
         ];
         assert_eq!(busy.defer_reasons(), reasons);
         assert_eq!(
@@ -960,8 +974,8 @@ mod tests {
             assert!(!reason.to_string().is_empty());
         }
         let waiting = Activity {
-            active_turns: 0,
             pending_approvals: 1,
+            ..IDLE
         };
         assert_eq!(
             updates.request_apply(waiting, true),

@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 /// Width of the conversation column (T3: max-w-3xl).
-const COLUMN: f32 = 768.;
+pub(super) const COLUMN: f32 = 768.;
 const SIDEBAR: f32 = 272.;
 
 fn logo() -> impl IntoElement {
@@ -225,7 +225,8 @@ impl Workspace {
     fn thread_row(&self, i: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let chat = &self.chats[i];
         let selected = i == self.active;
-        let can_close = !chat.busy() && (chat.started() || self.chats.len() > 1);
+        let can_close =
+            !chat.busy() && !chat.queue_live() && (chat.started() || self.chats.len() > 1);
         let group: SharedString = format!("thread-{}", chat.key).into();
         h_flex()
             .id(("chat", chat.key))
@@ -404,8 +405,9 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let busy = chat.busy();
         let has_text = !self.input.read(cx).value().trim().is_empty();
-        let enabled = busy
-            || (has_text && chat.settings_editable() && self.provider_enabled(chat.profile.name));
+        let queues = chat.queues();
+        let sendable = has_text && self.provider_enabled(chat.profile.name);
+        let enabled = busy || (sendable && (queues || chat.settings_editable()));
         let folder = h_flex()
             .id("folder")
             .h(px(28.))
@@ -498,6 +500,16 @@ impl Workspace {
                                 .child(folder)
                                 .children(self.composer_usage(chat, &p)),
                         )
+                        // Stop stays; Enter or this button adds to the queue.
+                        .when(busy && sendable, |s| {
+                            s.child(
+                                Button::new("enqueue")
+                                    .outline()
+                                    .small()
+                                    .label("Dodaj do kolejki")
+                                    .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
+                            )
+                        })
                         .child(send),
                 ),
         )
@@ -1074,7 +1086,14 @@ impl Render for Workspace {
         let error = chat
             .error
             .clone()
-            .map(|error| format!("{error} Następna wiadomość uruchomi nową sesję agenta."))
+            .map(|error| {
+                let next = if chat.queues() {
+                    "Wznowienie kolejki"
+                } else {
+                    "Następna wiadomość"
+                };
+                format!("{error} {next} uruchomi nową sesję agenta.")
+            })
             .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {
             Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
@@ -1165,6 +1184,7 @@ impl Render for Workspace {
                                 .when(!self.provider_enabled(chat.profile.name), |s| {
                                     s.child(self.disabled_notice(cx))
                                 })
+                                .children(self.queue_card(cx))
                                 .child(self.composer(cx))
                                 .when(empty, |s| s.child(div().flex_1()).child(div().flex_1()))
                                 .child(div().h(px(16.)).flex_shrink_0()),

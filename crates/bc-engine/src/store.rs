@@ -1,5 +1,8 @@
 //! The persistence port. `bc-store` implements it with SQLite; tests use [`MemoryStore`].
-use crate::usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage};
+use crate::{
+    queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage},
+    usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage},
+};
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use futures::future::BoxFuture;
@@ -118,7 +121,8 @@ pub struct StoredRun {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Creates the thread on its first run. Repeating a run id is a no-op,
-    /// so a retried command can never queue the prompt twice.
+    /// so a retried command can never queue the prompt twice. The user sent
+    /// it, so an empty queue is no longer paused.
     StartRun {
         thread: ThreadInfo,
         run: RunId,
@@ -161,7 +165,10 @@ pub enum Change {
         status: RunStatus,
         at: Millis,
     },
+    /// Also pauses the thread's queue.
     ArchiveThread(ThreadId),
+    /// Commits a pause together with the end of a turn. See [`QueueChange::Pause`].
+    PauseQueue(ThreadId, PauseReason),
     DefaultModel(ModelPreference),
     ColorMode(ColorMode),
     /// Adds or renames a remembered choice name.
@@ -195,6 +202,21 @@ pub trait StateStore: Send + Sync {
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
     /// All runs of a thread, oldest first.
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
+    /// The thread's waiting messages; empty for an unknown thread.
+    fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>>;
+    /// A refusal is a reply, not an error.
+    fn change_queue(
+        &self,
+        thread: ThreadId,
+        change: QueueChange,
+    ) -> BoxFuture<'static, Result<QueueReply>>;
+    /// Takes the first message and stores its turn as running, atomically.
+    /// `None` when the queue is empty or paused, which it becomes here for an
+    /// archived thread or a disabled provider.
+    fn start_queued(
+        &self,
+        thread: ThreadId,
+    ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>>;
     fn quotas(&self) -> BoxFuture<'static, Result<Quotas>>;
     fn session_cost(&self, thread: ThreadId) -> BoxFuture<'static, Result<Option<Cost>>>;
     /// Profile names switched off by the user, sorted. Others are enabled.
@@ -222,6 +244,7 @@ struct Memory {
     quotas: Quotas,
     costs: std::collections::HashMap<ThreadId, Cost>,
     disabled: Vec<String>,
+    queues: std::collections::HashMap<ThreadId, Queue>,
     fail: bool,
 }
 
@@ -236,6 +259,26 @@ impl MemoryStore {
         crate::Place {
             at: run.answer.len(),
             order: (run.permissions.len() + run.tools.len()) as u32,
+        }
+    }
+
+    fn started(id: RunId, prompt: String) -> StoredRun {
+        StoredRun {
+            id,
+            prompt,
+            answer: String::new(),
+            usage: RunUsage::default(),
+            status: RunStatus::Running,
+            permissions: Vec::new(),
+            tools: Vec::new(),
+        }
+    }
+
+    fn pause(memory: &mut Memory, thread: ThreadId, reason: PauseReason) {
+        let queue = memory.queues.entry(thread).or_default();
+        if queue.paused.is_none() {
+            queue.paused = Some(reason);
+            queue.revision += 1;
         }
     }
 
@@ -276,18 +319,14 @@ impl StateStore for MemoryStore {
                             Some((known, _)) => known.updated_at = thread.updated_at,
                             None => memory.threads.push((thread.clone(), false)),
                         }
-                        memory.runs.push((
-                            thread.id,
-                            StoredRun {
-                                id: run,
-                                prompt,
-                                answer: String::new(),
-                                usage: RunUsage::default(),
-                                status: RunStatus::Running,
-                                permissions: Vec::new(),
-                                tools: Vec::new(),
-                            },
-                        ));
+                        let id = thread.id;
+                        memory.runs.push((id, Self::started(run, prompt)));
+                        if let Some(queue) = memory.queues.get_mut(&id)
+                            && queue.messages.is_empty()
+                            && queue.paused.take().is_some()
+                        {
+                            queue.revision += 1;
+                        }
                     }
                     Change::Usage { run, usage } => {
                         Self::run_mut(&mut memory, run)?.usage = usage;
@@ -395,7 +434,9 @@ impl StateStore for MemoryStore {
                         {
                             *archived = true;
                         }
+                        Self::pause(&mut memory, id, PauseReason::Archived);
                     }
+                    Change::PauseQueue(thread, reason) => Self::pause(&mut memory, thread, reason),
                 }
             }
             *guard = memory;
@@ -415,6 +456,107 @@ impl StateStore for MemoryStore {
                 .collect();
             threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
             Ok(threads)
+        })
+    }
+
+    fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            Ok(memory.queues.get(&thread).cloned().unwrap_or_default())
+        })
+    }
+
+    fn change_queue(
+        &self,
+        thread: ThreadId,
+        change: QueueChange,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            if guard.fail {
+                bail!("Zapis wyłączony w teście.");
+            }
+            let memory = &mut *guard;
+            let stored = memory
+                .threads
+                .iter()
+                .any(|(t, archived)| t.id == thread && !archived);
+            let queue = memory.queues.entry(thread).or_default();
+            let accepted = match change {
+                QueueChange::Add(message) => {
+                    if stored {
+                        queue.messages.push(message);
+                    }
+                    stored
+                }
+                QueueChange::Edit(message) => {
+                    match queue.messages.iter_mut().find(|m| m.id == message.id) {
+                        Some(known) => {
+                            known.text = message.text;
+                            true
+                        }
+                        None => false,
+                    }
+                }
+                QueueChange::Remove(id) => {
+                    let before = queue.messages.len();
+                    queue.messages.retain(|m| m.id != id);
+                    queue.messages.len() < before
+                }
+                QueueChange::Pause(reason) => {
+                    queue.paused.get_or_insert(reason);
+                    true
+                }
+                QueueChange::Resume => {
+                    queue.paused = None;
+                    true
+                }
+            };
+            queue.revision += i64::from(accepted);
+            Ok(QueueReply {
+                accepted,
+                queue: queue.clone(),
+            })
+        })
+    }
+
+    fn start_queued(
+        &self,
+        thread: ThreadId,
+    ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            if guard.fail {
+                bail!("Zapis wyłączony w teście.");
+            }
+            let memory = &mut *guard;
+            let live = memory.queues.get(&thread).is_some_and(Queue::live);
+            let known = memory.threads.iter_mut().find(|(t, _)| t.id == thread);
+            let (true, Some((info, archived))) = (live, known) else {
+                let queue = memory.queues.get(&thread).cloned().unwrap_or_default();
+                return Ok((None, queue));
+            };
+            let blocked = if *archived {
+                Some(PauseReason::Archived)
+            } else if memory.disabled.contains(&info.profile) {
+                Some(PauseReason::ProviderDisabled)
+            } else {
+                info.updated_at = now();
+                None
+            };
+            let queue = memory.queues.entry(thread).or_default();
+            queue.revision += 1;
+            if blocked.is_some() {
+                queue.paused = blocked;
+                return Ok((None, queue.clone()));
+            }
+            let message = queue.messages.remove(0);
+            let run = Self::started(message.id, message.text.clone());
+            memory.runs.push((thread, run));
+            Ok((Some(message), queue.clone()))
         })
     }
 

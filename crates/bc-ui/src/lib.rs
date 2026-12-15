@@ -5,6 +5,7 @@ mod files;
 mod fonts;
 mod identity;
 mod menus;
+mod queue;
 mod settings;
 mod theme;
 pub use theme::{Reloaded, ThemeFiles};
@@ -422,6 +423,7 @@ struct Chat {
     session: Option<Session>,
     turns: Vec<Turn>,
     draft: String,
+    queue: queue::ChatQueue,
     scroll: Entity<MessageScrollerState>,
     listener: Option<Task<()>>,
     error: Option<String>,
@@ -448,6 +450,7 @@ impl Chat {
             session: None,
             turns: Vec::new(),
             draft: String::new(),
+            queue: Default::default(),
             scroll: cx.new(|cx| MessageScrollerState::new(0, cx)),
             listener: None,
             error: None,
@@ -614,6 +617,22 @@ impl Chat {
         }
     }
 
+    /// Shows a turn that has just been handed over to be sent.
+    fn begin(&mut self, text: String, cx: &mut App) {
+        let mut turn = Turn::new(text, cx);
+        turn.fresh_session = std::mem::take(&mut self.fresh_on_send);
+        self.turns.push(turn);
+        self.updated_at = Some(bc_engine::store::now());
+        self.scroll.update(cx, |s, cx| {
+            // A queued message must not pull the user away from what they read.
+            let reading = s.is_scrolled_up();
+            s.append(1, cx);
+            if !reading {
+                s.scroll_to_end(cx);
+            }
+        });
+    }
+
     fn receive(&mut self, event: Event, cx: &mut App) {
         let Some(session) = &mut self.session else {
             return;
@@ -621,7 +640,19 @@ impl Chat {
         if !session.apply(&event) {
             return;
         }
+        if matches!(event, Event::Disconnected(_)) {
+            self.queue.resuming = false;
+        }
         match &event {
+            Event::Queue(queue) => {
+                self.queue.update(queue.clone(), cx);
+                return;
+            }
+            Event::Dequeued(message, queue) => {
+                self.queue.update(queue.clone(), cx);
+                self.begin(message.text.clone(), cx);
+                return;
+            }
             Event::Usage(None, update) => {
                 self.context = update.context.or(self.context);
                 return;
@@ -736,6 +767,8 @@ impl Chat {
             | Event::Options(_)
             | Event::Offered(_)
             | Event::Changed(..)
+            | Event::Queue(_)
+            | Event::Dequeued(..)
             | Event::ChangeFailed(..) => {}
         }
         self.scroll.update(cx, |s, cx| {
@@ -919,14 +952,19 @@ impl Workspace {
             return;
         }
         let (key, request) = (chat.key, self.engine.history(chat.thread));
+        let queue = self.engine.queue(chat.thread);
         chat.history = History::Loading(cx.spawn(async move |this, cx| {
-            let result = request.await;
+            let result = match (request.await, queue.await) {
+                (Ok(runs), Ok(queue)) => Ok((runs, queue)),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
             let _ = this.update(cx, |this, cx| {
                 let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) else {
                     return;
                 };
                 match result {
-                    Ok(runs) => {
+                    Ok((runs, queue)) => {
+                        chat.queue.update(queue, cx);
                         let mut turns: Vec<Turn> =
                             runs.into_iter().map(|run| Turn::stored(run, cx)).collect();
                         // Anything sent in this window before loading finished comes after.
@@ -1272,7 +1310,7 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chats[index].busy() {
+        if self.chats[index].busy() || self.chats[index].queue_live() {
             return;
         }
         if self.chats[index].started() {
@@ -1299,6 +1337,9 @@ impl Workspace {
 
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
         self.receive_quota(key, &event);
+        if matches!(event, Event::Disconnected(_)) {
+            self.reload_queue(key, cx);
+        }
         // The agent may have changed files: show them as they are now.
         let touched = match &event {
             Event::Finished(..) => true,
@@ -1519,11 +1560,16 @@ impl Workspace {
         if self.preview.is_some()
             || !self.provider_enabled(chat.profile.name)
             || text.is_empty()
-            || chat.busy()
             || !matches!(chat.history, History::Ready)
-            || chat.connecting()
-            || chat.session.as_ref().is_some_and(Session::switching)
         {
+            return;
+        }
+        if chat.queues() {
+            self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.enqueue(text, window, cx);
+            return;
+        }
+        if chat.connecting() || chat.session.as_ref().is_some_and(Session::switching) {
             return;
         }
         self.open_menu = None;
@@ -1534,14 +1580,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let mut turn = Turn::new(text, cx);
-        turn.fresh_session = std::mem::take(&mut chat.fresh_on_send);
-        chat.turns.push(turn);
-        chat.updated_at = Some(bc_engine::store::now());
-        chat.scroll.update(cx, |s, cx| {
-            s.append(1, cx);
-            s.scroll_to_end(cx);
-        });
+        chat.begin(text, cx);
+        chat.scroll.update(cx, |s, cx| s.scroll_to_end(cx));
         self.input.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);

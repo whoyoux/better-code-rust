@@ -6,6 +6,14 @@
 //!
 //! `BC_UI_CHAT=1 BC_UI_ARGS=1` shows the card of a tool that has only arguments.
 //!
+//! `BC_UI_QUEUE` drives the message queue (CMP-07) through the real window and
+//! a test adapter (`scripts/tests/mock-acp.cjs` as Kilo Code in a disposable
+//! `BETTER_CODE_AGENTS_DIR`), never a real one: `busy` shows three messages
+//! waiting during a turn, `edit` one of them open, `paused` the queue after
+//! Stop, `done` after it was resumed and emptied. With `BC_UI_HISTORY=1` and
+//! the data directory of a `busy` run, `restored` shows what came back and
+//! `resumed` sends it. Optional `BC_UI_LIGHT=1`.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -269,10 +277,137 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 workspace.show(saved, window, cx);
             });
         }
+        if let Ok(step) = std::env::var("BC_UI_QUEUE") {
+            drive_queue(view, step, output, window, cx);
+            return;
+        }
         save_when_loaded(view, output, window, cx);
         window.refresh();
         cx.refresh_windows();
     });
+}
+
+fn drive_queue(
+    view: Entity<Workspace>,
+    step: String,
+    output: std::ffi::OsString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const WAITING: [&str; 3] = [
+        "Dopisz test dla pustej listy.",
+        "Uruchom cargo fmt i clippy, a potem popraw wszystkie ostrzeżenia, które się pojawią w całym projekcie.",
+        "Przygotuj opis zmian.",
+    ];
+    let light = std::env::var_os("BC_UI_LIGHT").is_some();
+    window
+        .spawn(cx, async move |cx| {
+            macro_rules! act {
+                ($f:expr) => {
+                    if let Err(error) = view.update_in(cx, $f) {
+                        fail(error);
+                    }
+                };
+            }
+            macro_rules! wait {
+                ($f:expr) => {
+                    while !view.read_with(cx, $f) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(20))
+                            .await;
+                    }
+                };
+            }
+            fn active(workspace: &Workspace) -> &Chat {
+                &workspace.chats[workspace.active]
+            }
+            act!(|ws, _, cx| {
+                ws.color_mode = if light {
+                    ColorMode::Light
+                } else {
+                    ColorMode::Dark
+                };
+                theme::apply(!light, cx);
+            });
+            if matches!(step.as_str(), "restored" | "resumed") {
+                wait!(|ws, _| matches!(active(ws).history, History::Ready));
+                act!(|ws, _, _| {
+                    let queue = &active(ws).queue.known;
+                    assert_eq!(queue.paused, Some(bc_engine::PauseReason::Restarted));
+                    assert!(queue.messages.iter().map(|m| &*m.text).eq(WAITING));
+                    assert!(active(ws).session.is_none());
+                });
+            } else {
+                act!(|ws, window, cx| {
+                    let Some(&kilo) = ws.profiles.iter().find(|p| p.name == "Kilo Code") else {
+                        fail("BC_UI_QUEUE needs the Kilo Code profile");
+                    };
+                    let chat = ws.active;
+                    ws.chats[chat].profile = kilo;
+                    ws.chats[chat].picks = Picks::default();
+                    ws.input.update(cx, |s, cx| {
+                        s.set_value("Remember the code word BURSZTYN", window, cx)
+                    });
+                    ws.send(window, cx);
+                });
+                wait!(|ws, _| !active(ws).busy());
+                // The test adapter answers this one only after Stop.
+                for text in ["Count from 1 to 100"].into_iter().chain(WAITING) {
+                    act!(|ws, window, cx| {
+                        ws.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                        ws.send(window, cx);
+                        assert!(ws.input.read(cx).value().is_empty());
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                }
+                wait!(|ws, _| active(ws).queue.known.messages.len() == WAITING.len());
+                act!(|ws, window, cx| {
+                    assert!(active(ws).busy());
+                    assert_eq!(active(ws).turns.len(), 2);
+                    ws.input
+                        .update(cx, |s, cx| s.set_value("Szkic", window, cx));
+                });
+            }
+            match step.as_str() {
+                "busy" | "restored" => {}
+                "edit" => act!(|ws, window, cx| {
+                    let message = active(ws).queue.known.messages[1].clone();
+                    ws.edit_queued(&message, window, cx);
+                }),
+                "paused" | "done" | "resumed" => {
+                    if step != "resumed" {
+                        act!(|ws, _, cx| {
+                            let chat = ws.active;
+                            ws.chats[chat].stop(cx);
+                        });
+                        wait!(|ws, _| !active(ws).busy());
+                        wait!(|ws, _| active(ws).queue.known.paused.is_some());
+                    }
+                    if step != "paused" {
+                        act!(|ws, _, cx| ws.resume_queue(cx));
+                        wait!(|ws, _| {
+                            !active(ws).busy() && active(ws).queue.known.messages.is_empty()
+                        });
+                        act!(|ws, _, _| {
+                            let turns = &active(ws).turns;
+                            let sent = turns[2..].iter().map(|t| &*t.question);
+                            assert!(sent.eq(WAITING));
+                            assert!(turns[2..].iter().all(|t| t.notice.is_none()));
+                        });
+                    }
+                }
+                _ => fail(format_args!("unknown BC_UI_QUEUE: {step}")),
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            if let Err(error) = cx.update(|window, cx| save_frame(output, window, cx)) {
+                fail(error);
+            }
+        })
+        .detach();
 }
 
 /// A background or occluded macOS window can receive no display callbacks.

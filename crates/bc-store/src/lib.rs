@@ -2,9 +2,9 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, Choice, ChoiceName, ColorMode, ModelCatalog, ModelPreference, Picks, Place, Setting,
-    StateStore, StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent,
-    ToolKind, ToolStatus,
+    Change, Choice, ChoiceName, ColorMode, ModelCatalog, ModelPreference, PauseReason, Picks,
+    Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, StateStore, StoredPermission,
+    StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
     store::{now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -18,7 +18,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 12;
+const SCHEMA: i32 = 13;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -160,6 +160,18 @@ CREATE TABLE quota_windows (
     PRIMARY KEY (profile, position)
 ) STRICT;
 "#,
+    // `id` becomes the id of the run. `queue_paused` holds the reason.
+    r#"
+CREATE TABLE queued_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads (id),
+    seq INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE (thread_id, seq)
+) STRICT;
+ALTER TABLE threads ADD COLUMN queue_paused TEXT;
+ALTER TABLE threads ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -217,7 +229,7 @@ fn parse_id(text: &str) -> rusqlite::Result<u128> {
 impl SqliteStore {
     /// Opens `<dir>/state.db`, creating or migrating it. Runs that were open
     /// when the previous instance stopped become `interrupted`: they are shown
-    /// as such and never sent again.
+    /// as such and never sent again. Queued messages wait for the user.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_locked(Self::lock(dir)?, false)
     }
@@ -384,6 +396,11 @@ fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
          WHERE status IN ('running', 'cancelling')",
         [now()],
     )?;
+    tx.execute(
+        "UPDATE threads SET queue_paused = ?1, queue_revision = queue_revision + 1
+         WHERE queue_paused IS NULL AND id IN (SELECT thread_id FROM queued_messages)",
+        [PauseReason::Restarted.name()],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -415,11 +432,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id, thread.profile, thread.title, thread.updated_at, project],
             )?;
             tx.execute(
-                "INSERT INTO runs (id, thread_id, seq, prompt, status, started_at)
-                 VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM runs WHERE thread_id = ?2),
-                         ?3, 'running', ?4)",
-                params![run, id, prompt, thread.updated_at],
+                "UPDATE threads SET queue_paused = NULL, queue_revision = queue_revision + 1
+                 WHERE id = ?1 AND queue_paused IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1)",
+                [&id],
             )?;
+            insert_run(tx, &run, &id, &prompt, thread.updated_at)?;
         }
         Change::Usage { run, usage } => {
             let id = id_text(run.0);
@@ -566,9 +584,136 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
                 params![id_text(thread.0), now()],
             )?;
+            pause_queue(tx, &id_text(thread.0), PauseReason::Archived)?;
         }
+        Change::PauseQueue(thread, reason) => pause_queue(tx, &id_text(thread.0), reason)?,
     }
     Ok(())
+}
+
+fn insert_run(tx: &Transaction, run: &str, thread: &str, prompt: &str, at: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO runs (id, thread_id, seq, prompt, status, started_at)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM runs WHERE thread_id = ?2),
+                 ?3, 'running', ?4)",
+        params![run, thread, prompt, at],
+    )?;
+    Ok(())
+}
+
+/// Keeps an earlier reason.
+fn pause_queue(tx: &Transaction, thread: &str, reason: PauseReason) -> Result<()> {
+    tx.execute(
+        "UPDATE threads SET queue_paused = ?2, queue_revision = queue_revision + 1
+         WHERE id = ?1 AND queue_paused IS NULL",
+        params![thread, reason.name()],
+    )?;
+    Ok(())
+}
+
+fn bump_queue(tx: &Transaction, thread: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE threads SET queue_revision = queue_revision + 1 WHERE id = ?1",
+        [thread],
+    )?;
+    Ok(())
+}
+
+fn read_queue(connection: &Connection, thread: &str) -> Result<Queue> {
+    let Some((paused, revision)) = connection
+        .query_row(
+            "SELECT queue_paused, queue_revision FROM threads WHERE id = ?1",
+            [thread],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(Queue::default());
+    };
+    let messages = connection
+        .prepare_cached("SELECT id, text FROM queued_messages WHERE thread_id = ?1 ORDER BY seq")?
+        .query_map([thread], |row| {
+            Ok(QueuedMessage {
+                id: RunId(parse_id(&row.get::<_, String>(0)?)?),
+                text: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Queue {
+        revision,
+        paused: paused.as_deref().map(PauseReason::parse),
+        messages,
+    })
+}
+
+fn change_queue(tx: &Transaction, thread: &str, change: QueueChange) -> Result<bool> {
+    let changed = match change {
+        QueueChange::Add(message) => tx.execute(
+            "INSERT INTO queued_messages (id, thread_id, seq, text)
+             SELECT ?1, id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM queued_messages
+                             WHERE thread_id = ?2), ?3
+             FROM threads WHERE id = ?2 AND archived_at IS NULL",
+            params![id_text(message.id.0), thread, message.text],
+        )?,
+        QueueChange::Edit(message) => tx.execute(
+            "UPDATE queued_messages SET text = ?3 WHERE id = ?1 AND thread_id = ?2",
+            params![id_text(message.id.0), thread, message.text],
+        )?,
+        QueueChange::Remove(id) => tx.execute(
+            "DELETE FROM queued_messages WHERE id = ?1 AND thread_id = ?2",
+            [&id_text(id.0), thread],
+        )?,
+        QueueChange::Pause(reason) => {
+            pause_queue(tx, thread, reason)?;
+            return Ok(true);
+        }
+        QueueChange::Resume => {
+            tx.execute(
+                "UPDATE threads SET queue_paused = NULL WHERE id = ?1",
+                [thread],
+            )?;
+            1
+        }
+    };
+    if changed == 1 {
+        bump_queue(tx, thread)?;
+    }
+    Ok(changed == 1)
+}
+
+/// Moves the first message from the queue to a running turn.
+fn start_queued(tx: &Transaction, thread: &str) -> Result<Option<QueuedMessage>> {
+    let queue = read_queue(tx, thread)?;
+    if !queue.live() {
+        return Ok(None);
+    }
+    let (archived, disabled): (bool, bool) = tx.query_row(
+        "SELECT archived_at IS NOT NULL, EXISTS (SELECT 1 FROM provider_settings
+             WHERE profile = threads.profile AND enabled = 0)
+         FROM threads WHERE id = ?1",
+        [thread],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if archived || disabled {
+        let reason = if archived {
+            PauseReason::Archived
+        } else {
+            PauseReason::ProviderDisabled
+        };
+        pause_queue(tx, thread, reason)?;
+        return Ok(None);
+    }
+    let Some(message) = queue.messages.into_iter().next() else {
+        return Ok(None);
+    };
+    let (id, at) = (id_text(message.id.0), now());
+    tx.execute("DELETE FROM queued_messages WHERE id = ?1", [&id])?;
+    insert_run(tx, &id, thread, &message.text, at)?;
+    tx.execute(
+        "UPDATE threads SET updated_at = ?2, queue_revision = queue_revision + 1 WHERE id = ?1",
+        params![thread, at],
+    )?;
+    Ok(Some(message))
 }
 
 /// Replaces one provider's catalog; others are not touched.
@@ -739,6 +884,39 @@ impl StateStore for SqliteStore {
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>> {
+        self.call(move |connection| read_queue(connection, &id_text(thread.0)))
+    }
+
+    fn change_queue(
+        &self,
+        thread: ThreadId,
+        change: QueueChange,
+    ) -> BoxFuture<'static, Result<QueueReply>> {
+        self.call(move |connection| {
+            let thread = id_text(thread.0);
+            let tx = connection.transaction()?;
+            let accepted = change_queue(&tx, &thread, change)?;
+            let queue = read_queue(&tx, &thread)?;
+            tx.commit()?;
+            Ok(QueueReply { accepted, queue })
+        })
+    }
+
+    fn start_queued(
+        &self,
+        thread: ThreadId,
+    ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>> {
+        self.call(move |connection| {
+            let thread = id_text(thread.0);
+            let tx = connection.transaction()?;
+            let message = start_queued(&tx, &thread)?;
+            let queue = read_queue(&tx, &thread)?;
+            tx.commit()?;
+            Ok((message, queue))
         })
     }
 

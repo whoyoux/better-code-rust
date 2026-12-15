@@ -184,6 +184,7 @@ impl Workspace {
         let mut activity = Activity::default();
         for chat in chats {
             activity.active_turns += usize::from(chat.busy());
+            activity.live_queues += usize::from(!chat.busy() && chat.queue_live());
             activity.pending_approvals += chat
                 .turns
                 .iter()
@@ -195,6 +196,8 @@ impl Workspace {
     }
 
     fn queue_on_quit(&mut self) {
+        // Messages that still wait stay in the database for the next start.
+        self.engine.stop_queues();
         // A deferred or impossible installation waits for the next exit.
         let _ = self
             .updates

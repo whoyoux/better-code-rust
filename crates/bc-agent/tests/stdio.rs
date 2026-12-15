@@ -8,9 +8,9 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    Change, EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Place, Process,
-    Profile, Ready, Session, SessionPlan, Setting, StateStore, StoredRun, ToolCall, ToolContent,
-    ToolKind, ToolStatus, Workdir, usage::Cost,
+    Change, EngineHandle, Event, Launcher, MemoryStore, PauseReason, PermissionRequest, Picks,
+    Place, Process, Profile, Queue, QueueReply, Ready, Session, SessionPlan, Setting, StateStore,
+    StoredRun, ToolCall, ToolContent, ToolKind, ToolStatus, Workdir, usage::Cost,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -35,6 +35,7 @@ impl Launcher for LocalPeer {
 }
 
 struct TestChat {
+    engine: EngineHandle,
     store: MemoryStore,
     thread: bc_core::ThreadId,
     session: Session,
@@ -52,15 +53,24 @@ impl TestChat {
     }
 
     fn planned(resume: Option<&str>, picks: Picks) -> Self {
+        let thread = EngineHandle::new_thread_id();
+        Self::open(MemoryStore::default(), thread, resume, picks)
+    }
+
+    /// A session for `thread` kept in `store`, as after a restart.
+    fn open(
+        store: MemoryStore,
+        thread: bc_core::ThreadId,
+        resume: Option<&str>,
+        picks: Picks,
+    ) -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
-        let store = MemoryStore::default();
         let engine = EngineHandle::new(
             Handle::current(),
             Arc::new(AcpDriver(launch)),
             Arc::new(store.clone()),
         );
-        let thread = EngineHandle::new_thread_id();
         let (session, events) = engine.connect(
             thread,
             Profile {
@@ -74,6 +84,7 @@ impl TestChat {
             },
         );
         Self {
+            engine,
             store,
             thread,
             session,
@@ -1479,4 +1490,312 @@ async fn claude_spend_that_restarts_after_a_resume_belongs_to_the_new_turn() {
         };
         assert_eq!(update.run.cost.map(|cost| cost.micros), expected);
     }
+}
+
+impl TestChat {
+    async fn enqueue(&mut self, text: &str) -> QueueReply {
+        let reply = self.engine.enqueue(self.thread, text.into()).await.unwrap();
+        self.session.check_queue();
+        reply
+    }
+
+    async fn queue(&self) -> Queue {
+        self.engine.queue(self.thread).await.unwrap()
+    }
+
+    /// The next turn comes from the queue and reaches the agent with `text`.
+    /// Returns its JSON-RPC id.
+    async fn dequeued(&mut self, text: &str) -> Value {
+        match self.event().await {
+            Event::Dequeued(message, _) => assert_eq!(message.text, text),
+            other => panic!("expected {text} from the queue, got {other:?}"),
+        }
+        self.prompted(text).await
+    }
+
+    async fn prompted(&mut self, text: &str) -> Value {
+        let prompt = self.read().await;
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], text);
+        assert!(matches!(self.event().await, Event::Started(_)));
+        prompt["id"].clone()
+    }
+
+    async fn paused(&mut self, reason: PauseReason) {
+        match self.event().await {
+            Event::Queue(queue) => assert_eq!(queue.paused, Some(reason)),
+            other => panic!("expected a paused queue, got {other:?}"),
+        }
+    }
+
+    async fn resume(&mut self) {
+        self.session.resume_queue().unwrap();
+        assert!(matches!(self.event().await, Event::Queue(queue) if queue.live()));
+    }
+
+    /// The agent gets nothing and the window hears nothing.
+    async fn silent(&mut self) {
+        let mut line = String::new();
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            _ = self.peer.read_line(&mut line) => panic!("unexpected {line:?}"),
+            event = self.events.recv() => panic!("unexpected {event:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn queued_messages_go_out_once_and_in_order() {
+    let mut chat = TestChat::new();
+    let mut prompt = start_turn(&mut chat).await;
+    for text in ["a", "b", "c", "d"] {
+        assert!(chat.enqueue(text).await.accepted);
+    }
+    assert!(
+        chat.engine
+            .enqueue(chat.thread, "  \n".into())
+            .await
+            .is_err()
+    );
+    let waiting = chat.queue().await.messages;
+    let edit = chat
+        .engine
+        .edit_queued(chat.thread, waiting[1].id, "b, changed".into());
+    assert!(edit.await.unwrap().accepted);
+    let remove = chat.engine.remove_queued(chat.thread, waiting[2].id);
+    assert!(remove.await.unwrap().accepted);
+    chat.silent().await;
+    for text in ["a", "b, changed", "d"] {
+        finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+        prompt = chat.dequeued(text).await;
+        assert!(chat.session.busy());
+    }
+    let late = chat
+        .engine
+        .edit_queued(chat.thread, waiting[3].id, "too late".into());
+    assert!(!late.await.unwrap().accepted);
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.silent().await;
+    let runs = chat.stored().await;
+    let prompts: Vec<_> = runs.iter().map(|run| &*run.prompt).collect();
+    assert_eq!(prompts, ["first", "a", "b, changed", "d"]);
+    assert!(
+        runs.iter()
+            .all(|run| run.status == RunStatus::Finished(AgentOutcome::Completed))
+    );
+}
+
+#[tokio::test]
+async fn a_message_added_just_after_the_turn_is_still_sent() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.enqueue("late").await;
+    chat.dequeued("late").await;
+}
+
+#[tokio::test]
+async fn stop_and_failures_pause_the_queue_until_it_is_resumed() {
+    for (reason, outcome, pause) in [
+        ("cancelled", AgentOutcome::Cancelled, PauseReason::Stopped),
+        ("refusal", AgentOutcome::Failed, PauseReason::Failed),
+        ("max_tokens", AgentOutcome::Failed, PauseReason::Failed),
+    ] {
+        let mut chat = TestChat::new();
+        let prompt = start_turn(&mut chat).await;
+        chat.enqueue("next").await;
+        finish_turn(&mut chat, &prompt, reason, outcome).await;
+        chat.paused(pause).await;
+        chat.enqueue("after").await;
+        chat.paused(pause).await;
+        chat.silent().await;
+        assert_eq!(chat.queue().await.messages.len(), 2);
+        chat.resume().await;
+        let prompt = chat.dequeued("next").await;
+        finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+        chat.dequeued("after").await;
+    }
+}
+
+#[tokio::test]
+async fn an_account_limit_pauses_the_queue() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    chat.send(json!({"jsonrpc":"2.0","id":prompt,
+        "error":{"code":-32003,"message":"You've hit your usage limit."}}))
+        .await;
+    assert!(matches!(chat.event().await, Event::Text(..)));
+    assert!(matches!(
+        chat.event().await,
+        Event::Finished(_, AgentOutcome::Failed)
+    ));
+    chat.paused(PauseReason::Failed).await;
+    chat.silent().await;
+}
+
+#[tokio::test]
+async fn stop_works_on_a_queued_turn_and_wins_over_a_completed_one() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    for text in ["a", "b", "c"] {
+        chat.enqueue(text).await;
+    }
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let prompt = chat.dequeued("a").await;
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    chat.paused(PauseReason::Stopped).await;
+    chat.resume().await;
+    let prompt = chat.dequeued("b").await;
+    // The agent finished although the user had stopped it.
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.paused(PauseReason::Stopped).await;
+    chat.silent().await;
+    assert_eq!(chat.queue().await.messages[0].text, "c");
+}
+
+#[tokio::test]
+async fn a_stop_that_comes_after_the_turn_holds_the_next_message() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    chat.send(json!({"jsonrpc":"2.0","id":prompt,"result":{"stopReason":"end_turn"}}))
+        .await;
+    // The window has not seen the end of the first turn yet.
+    let sent = chat.read().await;
+    assert_eq!(sent["params"]["prompt"][0]["text"], "next");
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    assert!(matches!(chat.event().await, Event::Finished(..)));
+    assert!(matches!(chat.event().await, Event::Dequeued(..)));
+}
+
+#[tokio::test]
+async fn a_lost_agent_leaves_the_queue_to_the_next_session() {
+    let mut chat = TestChat::new();
+    start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    let (store, thread) = (chat.store.clone(), chat.thread);
+    chat.peer = BufReader::new(tokio::io::duplex(1).0);
+    chat.paused(PauseReason::Disconnected).await;
+    assert!(matches!(chat.event().await, Event::Disconnected(_)));
+    assert!(chat.session.resume_queue().is_err());
+
+    let mut chat = TestChat::open(store, thread, None, Picks::default());
+    chat.paused(PauseReason::Disconnected).await;
+    chat.initialize().await;
+    chat.silent().await;
+    chat.resume().await;
+    chat.dequeued("next").await;
+    let runs = chat.stored().await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].status, RunStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn opening_a_session_never_sends_and_resume_waits_for_the_agent() {
+    let mut chat = TestChat::new();
+    start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    // The window and its pump are gone with the queue still running.
+    let (store, thread) = (chat.store.clone(), chat.thread);
+    drop(chat);
+    assert!(store.queue(thread).await.unwrap().live());
+    let mut chat = TestChat::open(store, thread, None, Picks::default());
+    chat.paused(PauseReason::Disconnected).await;
+    chat.resume().await;
+    chat.initialize().await;
+    chat.dequeued("next").await;
+    assert_eq!(chat.stored().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_write_keeps_the_message_from_the_agent() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let added = chat.engine.enqueue(chat.thread, "next".into()).await;
+    assert!(added.unwrap().accepted);
+    chat.store.fail_commits();
+    chat.session.check_queue();
+    assert!(
+        matches!(chat.event().await, Event::Disconnected(reason) if reason.contains("zapisać"))
+    );
+    let mut line = String::new();
+    let read = timeout(Duration::from_millis(100), chat.peer.read_line(&mut line)).await;
+    assert!(!matches!(read, Ok(Ok(n)) if n > 0), "agent got {line}");
+    assert_eq!(chat.queue().await.messages[0].text, "next");
+    assert_eq!(chat.stored().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_pending_permission_holds_the_queue() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    ask_permission(&mut chat, 90, "chat").await;
+    let request = requested(&mut chat).await;
+    chat.session.check_queue();
+    chat.silent().await;
+    assert!(request.answer("allow"));
+    assert_eq!(chat.read().await["id"], 90);
+    assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    chat.silent().await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.dequeued("next").await;
+}
+
+#[tokio::test]
+async fn queues_of_two_threads_do_not_affect_each_other() {
+    let mut one = TestChat::new();
+    let thread = EngineHandle::new_thread_id();
+    let mut two = TestChat::open(one.store.clone(), thread, None, Picks::default());
+    let first = start_turn(&mut one).await;
+    let second = start_turn(&mut two).await;
+    one.enqueue("for one").await;
+    two.enqueue("for two").await;
+    finish_turn(&mut one, &first, "cancelled", AgentOutcome::Cancelled).await;
+    one.paused(PauseReason::Stopped).await;
+    two.silent().await;
+    finish_turn(&mut two, &second, "end_turn", AgentOutcome::Completed).await;
+    two.dequeued("for two").await;
+    one.silent().await;
+    assert_eq!(one.queue().await.messages[0].text, "for one");
+}
+
+#[tokio::test]
+async fn quitting_sends_nothing_more() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.enqueue("next").await;
+    chat.engine.stop_queues();
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.silent().await;
+    assert_eq!(chat.queue().await.messages[0].text, "next");
+}
+
+#[tokio::test]
+async fn a_queued_message_uses_the_settings_chosen_before_it_is_sent() {
+    let mut chat = TestChat::new();
+    chat.start_session(model_config("fast", "high")).await;
+    assert!(matches!(chat.event().await, Event::Ready(_)));
+    chat.session.send("first".into()).unwrap();
+    let prompt = chat.prompted("first").await;
+    chat.enqueue("next").await;
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    chat.paused(PauseReason::Stopped).await;
+    chat.session.set(Setting::Model, "deep".into()).unwrap();
+    chat.session.resume_queue().unwrap();
+    let change = chat.read().await;
+    assert_eq!(change["method"], "session/set_config_option");
+    assert_eq!(change["params"]["value"], "deep");
+    chat.send(json!({"jsonrpc":"2.0","id":change["id"],
+        "result":{"configOptions":model_config("deep", "high")}}))
+        .await;
+    let sent = chat.read().await;
+    assert_eq!(sent["params"]["prompt"][0]["text"], "next");
 }
