@@ -32,7 +32,7 @@ się na „Zalogowano”, a „Wyloguj” usunął tylko próbne dane. Logowania
 ## Znalezione i poprawione błędy
 
 1. **Instalacja adaptera z aplikacji nigdy nie działała** (`3417fbe`). Przycisk od razu
-   kończył się komunikatem „Anulowano instalację”. Błąd jest też w wydanych wersjach.
+   kończył się komunikatem „Anulowano instalację”. Błąd mają wydania od `v0.2.0` do `v0.3.0`.
 2. **„Anuluj” nie przerywał logowania Codex** (`707a53a`). Adapter czekał dalej do
    10 minut, więc otwarta strona mogła jeszcze zalogować. Teraz proces i port znikają.
 3. **Logowanie w terminalu pomijało własny katalog konta** (`2e80b84`). Gdy aplikacja
