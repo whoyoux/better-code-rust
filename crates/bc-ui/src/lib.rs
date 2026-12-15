@@ -2,6 +2,7 @@ mod activity;
 mod assets;
 mod attachments;
 mod code;
+mod desktop;
 mod diff;
 mod editor;
 mod failure;
@@ -16,6 +17,7 @@ mod queue;
 mod settings;
 mod theme;
 mod timeline;
+pub use desktop::{DesktopOffer, DesktopShortcut};
 pub use language::SaveLanguage;
 pub use theme::{ImportedTheme, Reloaded, ThemeFiles};
 mod unsaved;
@@ -79,6 +81,8 @@ pub struct Startup {
     pub save_language: Option<SaveLanguage>,
     /// The folder Settings → General opens.
     pub log_dir: Option<PathBuf>,
+    /// The shortcut on the Windows desktop; `None` hides the option.
+    pub desktop: Option<DesktopOffer>,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
@@ -174,7 +178,14 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                         }
                     });
                 }
+                let ask_desktop = startup.desktop.as_ref().is_some_and(|offer| offer.ask);
                 let view = cx.new(|cx| Workspace::new(engine, profiles, startup, window, cx));
+                if ask_desktop {
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        view.update(cx, |this, cx| this.ask_desktop_shortcut(window, cx));
+                    });
+                }
                 unsaved::guard(&view, window, cx);
                 #[cfg(feature = "visual-test")]
                 visual::capture(&view, window, cx);
@@ -1031,6 +1042,7 @@ impl Workspace {
                 startup.theme_files,
                 startup.save_language,
                 startup.log_dir,
+                startup.desktop.map(|offer| offer.shortcut),
                 window,
                 cx,
             ),

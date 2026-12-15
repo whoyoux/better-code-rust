@@ -31,6 +31,10 @@
 //! `BC_UI_SETTINGS=1 BC_UI_PAGE=general` shows the language and the logs
 //! (DIA-01); `BC_UI_OPEN_LOGS=1` also opens the folder as its button does.
 //!
+//! `BC_UI_DESKTOP=ask|on|fail` offers a desktop shortcut that only pretends
+//! (DSK-03o): the question, or the option for `BC_UI_PAGE=general`. `keys`
+//! answers the question with Enter, Tab and Escape first.
+//!
 //! `BC_UI_THEME=<file>` loads a VS Code theme (SET-09) before any of the other
 //! modes, and `builtin.<name>` chooses a bundled one; a light one needs `BC_UI_LIGHT=1`. It stays in the data directory, so
 //! a second run without it shows the window after a restart.
@@ -64,6 +68,7 @@ use super::*;
 use std::time::Duration;
 
 mod code;
+mod desktop;
 mod edge;
 mod edit;
 mod long;
@@ -112,6 +117,13 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 fail(format_args!("unknown language: {code}"));
             };
             view.update(cx, |workspace, cx| workspace.set_language(lang, window, cx));
+        }
+        if let Ok(mode) = std::env::var("BC_UI_DESKTOP") {
+            if mode == "keys" {
+                desktop::keys(view, output, window, cx);
+                return;
+            }
+            desktop::offer(&mode, &view, window, cx);
         }
         if let Some(id) = std::env::var("BC_UI_THEME")
             .ok()

@@ -75,6 +75,7 @@ pub(crate) struct Settings {
     pub(crate) log_dir: Option<PathBuf>,
     /// Why the log folder did not open.
     pub(crate) log_notice: Option<String>,
+    pub(crate) desktop: crate::desktop::DesktopUi,
     /// Problems from the last save or reload.
     pub(crate) theme_problems: Vec<String>,
     /// The theme loaded from VS Code a moment ago.
@@ -89,6 +90,7 @@ impl Settings {
         themes: Option<Arc<dyn ThemeFiles>>,
         save_language: Option<SaveLanguage>,
         log_dir: Option<PathBuf>,
+        desktop: Option<Arc<dyn crate::DesktopShortcut>>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
@@ -126,6 +128,10 @@ impl Settings {
             language: LanguageUi::new(save_language, window, cx),
             log_dir,
             log_notice: None,
+            desktop: crate::desktop::DesktopUi {
+                shortcut: desktop,
+                notice: None,
+            },
             theme_problems: Vec::new(),
             theme_loaded: None,
             theme_task: None,

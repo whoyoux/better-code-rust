@@ -6,6 +6,7 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::process::Stdio;
 
 pub mod attachments;
+pub mod desktop_shortcut;
 pub mod files;
 pub mod git;
 #[cfg(any(target_os = "macos", test))]

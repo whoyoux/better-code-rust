@@ -442,4 +442,18 @@ messages! {
         en: "the path must name a regular file",
         pl: "ścieżka musi wskazywać zwykły plik",
     }
+
+    // desktop_shortcut.rs
+    no_start_menu_shortcut => {
+        en: "The Better Code shortcut is missing in the Start menu, and the one on the desktop is its copy. Run the installer again to restore it.",
+        pl: "W menu Start nie ma skrótu Better Code, a skrót na pulpicie jest jego kopią. Uruchom instalator ponownie, żeby go przywrócić.",
+    }
+    desktop_name_taken(name) => {
+        en: "The desktop already has another file named {name}.",
+        pl: "Na pulpicie jest już inny plik o nazwie {name}.",
+    }
+    not_our_shortcut => {
+        en: "the file is not a Better Code shortcut",
+        pl: "plik nie jest skrótem Better Code",
+    }
 }

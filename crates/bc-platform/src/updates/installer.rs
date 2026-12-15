@@ -208,20 +208,25 @@ mod velopack_installer {
     /// Velopack's start-up hooks (install, update, uninstall). They may exit
     /// the process, so this runs before GPUI. Updates are never applied here:
     /// only [`VelopackInstaller`] decides when, after checking the files.
-    pub(crate) fn run_hooks() {
+    /// Says whether the installer started the application for the first time.
+    pub(crate) fn run_hooks() -> bool {
         #[cfg(windows)]
         let app = velopack::VelopackApp::build();
         #[cfg(unix)]
         let app = {
             let Ok(config) = unix::installation() else {
-                return;
+                return false;
             };
             if unix::prepare_cache(&config).is_err() {
-                return;
+                return false;
             }
             velopack::VelopackApp::build().set_locator(config)
         };
-        app.set_auto_apply_on_startup(false).run();
+        let mut first = false;
+        app.set_auto_apply_on_startup(false)
+            .on_first_run(|_| first = true)
+            .run();
+        first
     }
 
     /// Only a Velopack installation has the matching updater and metadata.

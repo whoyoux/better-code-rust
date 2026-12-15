@@ -97,6 +97,13 @@ jobs:
       - name: Verify the macOS update after exit
         if: runner.os == 'macOS'
         run: bash scripts/tests/velopack-macos.sh
+      - name: Verify the desktop shortcut through install, update and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked -p bc-platform --example desktop_shortcut
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./scripts/tests/desktop-shortcut.ps1 -Tool target/debug/examples/desktop_shortcut.exe
       - name: Verify the AppImage update after exit
         if: runner.os == 'Linux'
         run: bash scripts/tests/velopack-linux.sh

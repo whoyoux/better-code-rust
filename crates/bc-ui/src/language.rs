@@ -9,6 +9,7 @@ use gpui_kit::component::{
     Icon, IndexPath, Sizable as _,
     button::Button,
     select::{Select, SelectEvent, SelectState},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
@@ -160,6 +161,18 @@ impl Workspace {
                     .into_any_element(),
             ))
             .children(notice(&ui.notice))
+            .when_some(self.settings.desktop.shortcut.as_ref(), |s, shortcut| {
+                s.child(card(
+                    t::desktop_shortcut(),
+                    t::desktop_shortcut_hint(),
+                    Switch::new("desktop-shortcut")
+                        .small()
+                        .checked(shortcut.exists())
+                        .on_click(cx.listener(|this, on, _, cx| this.set_desktop_shortcut(*on, cx)))
+                        .into_any_element(),
+                ))
+            })
+            .children(notice(&self.settings.desktop.notice))
             .when(self.settings.log_dir.is_some(), |s| {
                 s.child(card(
                     t::logs(),

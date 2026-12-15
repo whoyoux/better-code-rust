@@ -75,10 +75,13 @@ pub fn is_packaged_build() -> bool {
 
 /// Run Velopack's install, update and uninstall hooks. Call it first in
 /// `main`, before GPUI: a hook may exit the process. Elsewhere and outside
-/// a Velopack installation it returns at once.
-pub fn run_installer_hooks() {
+/// a Velopack installation it returns at once. `true` when the installer has
+/// just started the application for the first time.
+pub fn run_installer_hooks() -> bool {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    installer::run_hooks();
+    return installer::run_hooks();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    false
 }
 
 /// How this copy was installed: `velopack` from the Velopack setup, else

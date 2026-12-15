@@ -8,13 +8,14 @@ use bc_store::SqliteStore;
 use std::{path::PathBuf, sync::Arc};
 use tracing::{error, info, warn};
 
+mod desktop;
 mod themes;
 mod update_mode;
 
 fn main() -> anyhow::Result<()> {
     // Velopack's install and uninstall hooks may exit here, before any window
     // and before the log creates its folder.
-    bc_platform::updates::run_installer_hooks();
+    let first_run = bc_platform::updates::run_installer_hooks();
     let log_dir = bc_platform::logs_dir().ok();
     let logs = log_dir.clone().map(bc_app::logs::start);
     info!(
@@ -23,7 +24,7 @@ fn main() -> anyhow::Result<()> {
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH
     );
-    let result = run(log_dir, logs.clone());
+    let result = run(log_dir, logs.clone(), first_run);
     match &result {
         Ok(()) => info!(event = "app.stopped"),
         Err(error) => error!(event = "app.failed", kind = class(error)),
@@ -60,7 +61,7 @@ fn class(error: &anyhow::Error) -> &'static str {
     }
 }
 
-fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
+fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow::Result<()> {
     bc_i18n::set_lang(bc_platform::saved_language());
     let runtime = tokio::runtime::Runtime::new()?;
     // Keep a concrete owner for the shutdown barrier. A fallback window
@@ -206,6 +207,9 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
             themes::save_language(&dir, lang).map_err(|error| format!("{error:#}"))
         }) as bc_ui::SaveLanguage
     });
+    let desktop = config
+        .as_deref()
+        .and_then(|dir| desktop::offer(dir, first_run));
     let updates = bc_ui::AppUpdates {
         updates: coordinator.clone(),
         version,
@@ -244,6 +248,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
             theme_files,
             save_language,
             log_dir,
+            desktop,
             threads,
             warning,
             default_model,

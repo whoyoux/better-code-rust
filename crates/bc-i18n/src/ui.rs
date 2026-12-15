@@ -20,6 +20,29 @@ messages! {
         en: "Times, operations and error types for troubleshooting. Messages, API keys and tokens are not written to the logs.",
         pl: "Czasy, operacje i rodzaje błędów do szukania przyczyn problemów. Wiadomości, klucze API i tokeny nie są zapisywane w logach.",
     }
+    desktop_shortcut => { en: "Shortcut on the desktop", pl: "Skrót na pulpicie" }
+    desktop_shortcut_hint => {
+        en: "Starts Better Code from the Windows desktop. It stays after updates and goes away when you uninstall the application.",
+        pl: "Uruchamia Better Code z pulpitu Windows. Zostaje po aktualizacjach i znika po odinstalowaniu aplikacji.",
+    }
+    desktop_shortcut_question => {
+        en: "Add a shortcut to the desktop?",
+        pl: "Dodać skrót na pulpicie?",
+    }
+    desktop_shortcut_later => {
+        en: "You can change this later in Settings → General.",
+        pl: "Możesz to później zmienić w Ustawieniach → Ogólne.",
+    }
+    desktop_shortcut_add => { en: "Add", pl: "Dodaj" }
+    desktop_shortcut_decline => { en: "No, thanks", pl: "Nie, dziękuję" }
+    desktop_shortcut_failed(error) => {
+        en: "The desktop shortcut was not changed: {error}",
+        pl: "Nie udało się zmienić skrótu na pulpicie: {error}",
+    }
+    desktop_answer_not_saved(error) => {
+        en: "The answer was not saved, so the question may come back: {error}",
+        pl: "Nie zapisano odpowiedzi, więc pytanie może wrócić: {error}",
+    }
     open_log_folder => { en: "Open folder", pl: "Otwórz folder" }
     log_folder_unavailable(error) => {
         en: "The log folder could not be opened: {error}",
