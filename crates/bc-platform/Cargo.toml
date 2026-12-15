@@ -32,6 +32,8 @@ semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
+# DSK-03j: a safe MessageBoxW for the launcher. Keep common-controls-v6 off.
+rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 # Only FileSource is used. Network access goes through the signed download path.

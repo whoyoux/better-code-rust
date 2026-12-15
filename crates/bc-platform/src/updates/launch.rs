@@ -22,7 +22,31 @@ pub fn start_windows_ui<G>(version: &str, lock: impl Fn(&Path) -> Result<G>) -> 
         version,
         lock,
         super::begin_startup,
+        show_failure,
     )
+}
+
+/// MessageBoxW from user32.dll, which every Windows session has loaded.
+/// Without rfd's common-controls-v6 the launcher needs no other library.
+#[cfg(windows)]
+fn show_failure(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Better Code")
+        .set_description(message)
+        .show();
+}
+
+/// `starts` counts the failure just recorded. From two, [`supervise`]
+/// restores the previous version instead of starting the UI.
+pub(super) fn failure_message(version: &str, starts: u64) -> String {
+    if starts >= 2 {
+        format!(
+            "Wersja {version} znowu się nie uruchomiła. Następne uruchomienie Better Code przywróci poprzednią wersję."
+        )
+    } else {
+        format!("Wersja {version} nie uruchomiła się. Uruchom Better Code ponownie.")
+    }
 }
 
 pub(super) fn ui_command(exe: &Path, args: &[OsString]) -> Result<Option<Command>> {
@@ -61,6 +85,7 @@ pub(super) fn supervise<G>(
     version: &str,
     lock: impl Fn(&Path) -> Result<G>,
     begin: impl Fn(&Path, &str) -> Result<StartupAction>,
+    notify: impl FnOnce(&str),
 ) -> Result<()> {
     // Only the UI can report repair errors, clean up a completed rollback
     // or finish a promotion. Never start the UI while holding state.lock.
@@ -105,10 +130,24 @@ pub(super) fn supervise<G>(
     };
     // A concurrent instance or an ordinary crash after main may already
     // have advanced this exact attempt. Never charge the same start twice.
-    if let Ok(_guard) = lock(data)
+    let recorded = if let Ok(_guard) = lock(data)
         && unchanged()
     {
-        begin(data, version)?;
+        // Without a confirmation, begin only finished an earlier promotion.
+        matches!(
+            begin(data, version)?,
+            StartupAction::Continue {
+                confirmation: Some(_),
+                ..
+            }
+        )
+    } else {
+        false
+    };
+    // The attempt is on disk and state.lock is free, so the user may start
+    // the app again while this message is still open.
+    if recorded {
+        notify(&failure_message(version, starts + 1));
     }
     bail!(failure)
 }

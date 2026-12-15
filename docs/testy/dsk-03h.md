@@ -7,6 +7,9 @@ kończy pracę. Podczas próby N+1 obserwuje proces do pierwszej zmiany znacznik
 DSK-03f. Jeśli nie uda się utworzyć procesu lub proces zakończy się błędem bez
 zmiany znacznika, program pod blokadą `state.lock` ponownie sprawdza znacznik
 i zapisuje jedną próbę. Trzeci start korzysta z weryfikacji i powrotu DSK-03f.
+Po zapisaniu próby i zwolnieniu `state.lock` pokazuje komunikat (DSK-03j):
+po pierwszym błędzie prosi o ponowne uruchomienie, po drugim zapowiada powrót
+do poprzedniej wersji przy następnym uruchomieniu.
 Zawieszenie procesu, awaria samego programu startowego i brak biblioteki
 wymaganej przez oba programy pozostają poza zakresem.
 

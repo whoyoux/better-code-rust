@@ -1,6 +1,6 @@
 use super::*;
-use crate::updates::launch::{supervise, ui_command};
-use std::{ffi::OsString, process::Command};
+use crate::updates::launch::{failure_message, supervise, ui_command};
+use std::{cell::RefCell, ffi::OsString, process::Command};
 
 #[test]
 fn launcher_handles_fast_hooks_and_forwards_other_arguments_to_its_sibling() {
@@ -33,6 +33,21 @@ fn starts(data: &Path) -> u64 {
         .unwrap()
 }
 
+fn silent(message: &str) {
+    panic!("unexpected message: {message}");
+}
+
+#[test]
+fn failure_message_announces_the_rollback_only_before_the_third_start() {
+    let first = failure_message("0.4.0", 1);
+    assert_eq!(
+        first,
+        "Wersja 0.4.0 nie uruchomiła się. Uruchom Better Code ponownie."
+    );
+    let second = failure_message("0.4.0", 2);
+    assert!(second.contains("0.4.0") && second.contains("przywróci poprzednią wersję"));
+}
+
 fn lock(data: &Path) -> anyhow::Result<fs::File> {
     let guard = fs::File::create(data.join("state.lock"))?;
     guard.try_lock()?;
@@ -44,17 +59,22 @@ async fn launcher_counts_spawn_and_loader_failures_then_restores_offline_once() 
     let fixture = Fixture::new().await;
     let mut expected = staged_recovery(&fixture).await;
     let data = fixture.dir.path().join("data");
-    let run = |cmd: &mut Command| {
-        supervise(cmd, Some(&data), "0.4.0", lock, |data, _| {
-            assert!(lock(data).is_err());
-            recovery::begin(data, &expected, |checked| {
-                assert_eq!(checked.verified.version(), &Version::new(0, 3, 0));
-                assert_eq!(fs::read(&checked.package)?, package_bytes());
-                assert_eq!(fs::read(data.join("state.db"))?, b"last completed turn");
-                Ok(())
-            })
+    let shown = RefCell::new(Vec::new());
+    let notify = |message: &str| {
+        // Already recorded, and a new start could take the lock.
+        drop(lock(&data).unwrap());
+        shown.borrow_mut().push((starts(&data), message.to_owned()));
+    };
+    let begin = |data: &Path, _: &str| {
+        assert!(lock(data).is_err());
+        recovery::begin(data, &expected, |checked| {
+            assert_eq!(checked.verified.version(), &Version::new(0, 3, 0));
+            assert_eq!(fs::read(&checked.package)?, package_bytes());
+            assert_eq!(fs::read(data.join("state.db"))?, b"last completed turn");
+            Ok(())
         })
     };
+    let run = |cmd: &mut Command| supervise(cmd, Some(&data), "0.4.0", lock, begin, notify);
     let mut missing = Command::new(data.join("missing.exe"));
     assert!(run(&mut missing).is_err());
     assert_eq!(starts(&data), 1);
@@ -67,10 +87,25 @@ async fn launcher_counts_spawn_and_loader_failures_then_restores_offline_once() 
     assert!(run(&mut broken).is_err());
     assert_eq!(starts(&data), 2);
     run(&mut missing).unwrap();
+    // One message per recorded failure, none for the rollback itself.
+    assert_eq!(
+        *shown.borrow(),
+        [1, 2].map(|starts| (starts, failure_message("0.4.0", starts)))
+    );
     assert!(recovery::blocked(&expected.directory, &expected.installed).unwrap());
     expected.installed = Version::new(0, 3, 0);
     // Restored N consumes the warning itself, even with starts == 2.
-    assert!(supervise(&mut missing, Some(&data), "0.3.0", lock, |_, _| panic!()).is_err());
+    assert!(
+        supervise(
+            &mut missing,
+            Some(&data),
+            "0.3.0",
+            lock,
+            |_, _| panic!(),
+            silent
+        )
+        .is_err()
+    );
     assert!(matches!(
         recovery::begin(&data, &expected, |_| panic!()).unwrap(),
         StartupAction::Continue {
@@ -88,7 +123,17 @@ async fn launcher_never_counts_a_busy_or_already_recorded_attempt() {
     let data = fixture.dir.path().join("data");
     let mut missing = Command::new(data.join("missing.exe"));
     let busy = lock(&data).unwrap();
-    assert!(supervise(&mut missing, Some(&data), "0.4.0", lock, |_, _| panic!()).is_err());
+    assert!(
+        supervise(
+            &mut missing,
+            Some(&data),
+            "0.4.0",
+            lock,
+            |_, _| panic!(),
+            silent
+        )
+        .is_err()
+    );
     assert_eq!(starts(&data), 0);
     drop(busy);
     // Simulate the UI's own marker write just before we acquire the lock.
@@ -97,7 +142,17 @@ async fn launcher_never_counts_a_busy_or_already_recorded_attempt() {
         drop(trial(data, &expected));
         Ok(guard)
     };
-    assert!(supervise(&mut missing, Some(&data), "0.4.0", raced, |_, _| panic!()).is_err());
+    assert!(
+        supervise(
+            &mut missing,
+            Some(&data),
+            "0.4.0",
+            raced,
+            |_, _| panic!(),
+            silent
+        )
+        .is_err()
+    );
     assert_eq!(starts(&data), 1);
 }
 
@@ -111,9 +166,14 @@ async fn launcher_refuses_rollback_after_history_changes() {
     fs::write(data.join("state.db"), b"newer history").unwrap();
     let mut missing = Command::new(data.join("missing.exe"));
     assert!(
-        supervise(&mut missing, Some(&data), "0.4.0", lock, |data, _| {
-            recovery::begin(data, &expected, |_| panic!())
-        })
+        supervise(
+            &mut missing,
+            Some(&data),
+            "0.4.0",
+            lock,
+            |data, _| { recovery::begin(data, &expected, |_| panic!()) },
+            silent
+        )
         .is_err()
     );
     assert_eq!(fs::read(data.join("state.db")).unwrap(), b"newer history");
@@ -122,4 +182,32 @@ async fn launcher_refuses_rollback_after_history_changes() {
         b"last completed turn"
     );
     assert!(!recovery::blocked(&expected.directory, &expected.installed).unwrap());
+}
+
+#[tokio::test]
+async fn launcher_stays_silent_without_a_failure_it_recorded_itself() {
+    let fixture = Fixture::new().await;
+    let expected = staged_recovery(&fixture).await;
+    let data = fixture.dir.path().join("data");
+    let mut missing = Command::new(data.join("missing.exe"));
+    let begin = |data: &Path, _: &str| recovery::begin(data, &expected, |_| panic!());
+    // An ordinary start has no pending upgrade.
+    assert!(supervise(&mut missing, None, "0.4.0", lock, begin, silent).is_err());
+    // A clean exit is not a failure.
+    let mut ok = Command::new(std::env::current_exe().unwrap());
+    ok.arg("--list").stdout(std::process::Stdio::null());
+    supervise(&mut ok, Some(&data), "0.4.0", lock, begin, silent).unwrap();
+    assert_eq!(starts(&data), 0);
+    // Finishing an interrupted promotion records no attempt.
+    let finished = |_: &Path, _: &str| {
+        Ok(StartupAction::Continue {
+            confirmation: None,
+            warning: None,
+        })
+    };
+    assert!(supervise(&mut missing, Some(&data), "0.4.0", lock, finished, silent).is_err());
+    // Nor does a marker that could not be written.
+    let failed = |_: &Path, _: &str| anyhow::bail!("disk full");
+    assert!(supervise(&mut missing, Some(&data), "0.4.0", lock, failed, silent).is_err());
+    assert_eq!(starts(&data), 0);
 }
