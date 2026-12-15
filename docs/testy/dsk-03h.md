@@ -81,3 +81,49 @@ uruchomienie przywróci poprzednią wersję. `starts` rośnie dopiero po zamkni�
   restart systemu przed jego zamknięciem, ręczne sprawdzenie aktualizacji po blokadzie,
   zawieszenie procesu, awaria programu startowego, Authenticode i SmartScreen
   oraz pełna optymalizacja.
+
+## Komunikat po nieudanym starcie (DSK-03j), Windows, 15 grudnia 2026 r. · `21c5a6d`
+
+Zwykłe konto, Windows 11 Pro (10.0.26300, x64), Rust 1.100.1, `vpk` i crate Velopack 1.2.161.
+Próbę prowadził Claude Opus 5.5 w osobnym wątku na PC. Przygotowanie jak w próbie DSK-03h:
+kopia z `git archive`, N = 0.3.0, N+1 = 0.3.1, opt-level 0, osobny pakiet i skrót
+„Better Code DSK-03j”, jednorazowy klucz, serwer na 127.0.0.1, wydzielone katalogi, atrapa ACP.
+Program startowy, odzyskiwanie i instalator bez zmian. Tylko UI N+1 importuje brakującą
+`dsk03j_missing_5e2a.dll`.
+
+### Wyniki komunikatu
+
+| Krok | Wynik |
+|---|---|
+| `Setup.exe`, zwykły start N, aktualizacja, deinstalacja | Zaliczone. Brak komunikatu programu startowego. |
+| Instalacja N+1 po zamknięciu okna | Zaliczone. 0.3.1, `starts` = 0, brak WAL i SHM. |
+| Start 1, otwarte okno systemowe o DLL | Zaliczone. Brak komunikatu Better Code, `starts` = 0. |
+| Start 1, po zamknięciu okna systemowego | Zaliczone. UI kończy się kodem `0xC0000135`. Okno „Better Code”: „Wersja 0.3.1 nie uruchomiła się. Uruchom Better Code ponownie.” |
+| Start 2 | Zaliczone. Ta sama kolejność, `starts` = 1 do zamknięcia okna systemowego. Okno „Better Code”: „Wersja 0.3.1 znowu się nie uruchomiła. Następne uruchomienie Better Code przywróci poprzednią wersję.” |
+| Stan przy otwartym komunikacie 1 i 2 | Zaliczone. `starts` = 1 i 2, wyłączna blokada `state.lock` do przejęcia, suma `state.db` bez zmian. |
+| Pierwszy plan | Komunikat 2 był na pierwszym planie, gdy skrót uruchomiło kliknięcie w aktywnym oknie. Komunikat 1 nie był: skrót uruchomił skrypt w tle. |
+| Start 3 bez serwera, komunikat 2 wciąż otwarty | Zaliczone. Update.exe przywrócił 0.3.0, okno N pojawiło się po około 2 s. Brak nowego komunikatu programu startowego. |
+| Otwarty komunikat 2 podczas powrotu | Update.exe sam zakończył program startowy ze startu 2, więc komunikat zniknął. |
+| Ostrzeżenie w N | Zaliczone: „Wersja 0.3.1 nie uruchomiła się. Przywrócono 0.3.0 i zablokowano wadliwą aktualizację.” |
+| Historia i integralność | Zaliczone. Obie tury widoczne w oknie, `integrity_check` = `ok`, brak naruszeń kluczy obcych, suma `state.db` jak przed aktualizacją. |
+| Blokada 0.3.1 po włączeniu serwera | Zaliczone. N odczytała tylko `releases/latest`, nic nie pobrała i po zamknięciu pozostała 0.3.0. |
+| Deinstalacja i sprzątanie | Zaliczone. Usunięto kopię testową i pliki próby, dane zwykłej instalacji bez zmian. We wspólnym `velopack.log` zostały wpisy instalatora testowego. |
+
+### Importy programu startowego
+
+`dumpbin /imports` pokazuje te same 19 bibliotek co w programie zbudowanym z `8a3b6dc`
+z tymi samymi opcjami. Nowych DLL nie ma, `comctl32` nie doszła. Doszła funkcja
+`MessageBoxW` z importowanej już wcześniej `user32.dll`.
+
+Wszystkie poza `vcruntime140.dll` należą do Windows. Ta pochodzi z Visual C++
+Redistributable i była importowana już w `8a3b6dc`. Importuje ją też UI, więc bez niej
+nie wystartuje żaden z programów i nie będzie komunikatu ani powrotu do N (zadanie DSK-03k).
+
+### Ograniczenia próby komunikatu
+
+- Jeden pełny przebieg. Pierwszą parę pakietów przebudowano z powodu błędu w zmianie testowej.
+- Okno systemowe o DLL zamykał `WM_CLOSE` ze skryptu. Po ręcznym kliknięciu OK pierwszy
+  plan może zachować się inaczej. Skrót uruchamiał skrypt, nie Eksplorator.
+- Niesprawdzone: start 2 przy otwartym komunikacie 1, start 3 po zamknięciu komunikatu 2,
+  deinstalacja przy otwartym komunikacie, system bez Visual C++ Redistributable,
+  pełna optymalizacja, Authenticode i SmartScreen.
