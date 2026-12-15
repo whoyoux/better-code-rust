@@ -127,3 +127,30 @@ nie wystartuje żaden z programów i nie będzie komunikatu ani powrotu do N (za
 - Niesprawdzone: start 2 przy otwartym komunikacie 1, start 3 po zamknięciu komunikatu 2,
   deinstalacja przy otwartym komunikacie, system bez Visual C++ Redistributable,
   pełna optymalizacja, Authenticode i SmartScreen.
+
+## Start bez Visual C++ Redistributable (DSK-03k), Windows, 15 grudnia 2026 r. · `641749c`
+
+**Wynik częściowy.** Programy w paczkach nie wymagają Visual C++ Redistributable według
+tabel importów, a program z ZIP-a nie ładuje jego bibliotek. Startu na czystym Windows
+nie sprawdzono, bo na PC nie ma Windows Sandbox.
+
+Windows 11 Pro 26H2 (26300.10251), Ryzen 7 9800X3D, GeForce RTX 5070 Ti. System ma
+zainstalowany Redistributable. Paczka 0.3.0 z CI (przebieg 49510781641, ta sama rewizja),
+wydzielone katalogi danych i adapterów, `PATH` tylko z katalogami Windows, bez kont
+i promptów. Próbę prowadził Claude Opus 5.5 w osobnym wątku na PC.
+
+| Sprawdzenie | Wynik |
+|---|---|
+| Sumy SHA-256 plików artefaktu | Zaliczone. |
+| Importy zwykłe i opóźnione: `Setup.exe`, Update.exe, program startowy, UI z pakietu i z ZIP-a, program pomocniczy Velopack | Zaliczone. Brak bibliotek Redistributable. Paczki nie zawierają DLL. |
+| Start `better-code.exe` z ZIP-a | Zaliczone. Pełny interfejs, bez okna błędu, proces działał po 16 s, zamknięcie z kodem 0. |
+| Załadowane moduły (85) | Zaliczone. Brak `vcruntime*` i `msvcp140*`. Biblioteki CRT tylko z Windows: `ucrtbase`, `msvcp_win`, `msvcrt`. |
+| Zwykła instalacja i jej dane | Bez zmian. |
+| Start na Windows bez Redistributable | **Niesprawdzone.** |
+| Instalacja przez `Setup.exe`, start przez program startowy, deinstalacja | **Niesprawdzone.** Instalator z CI ma ten sam identyfikator co zwykła instalacja na tym PC. |
+
+Moduły odczytano raz, na ekranie startowym. Nie sprawdzono bibliotek ładowanych później
+ani składników agentów. W piaskownicy osobnym problemem może być brak sterownika GPU.
+
+Próbę na czystym systemie odblokuje włączenie „Piaskownicy systemu Windows” w funkcjach
+systemu (uprawnienia administratora i restart) albo maszyna wirtualna z czystym Windows.
