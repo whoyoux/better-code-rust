@@ -217,10 +217,10 @@ wydanie stabilne z podpisanym `update-v1.json` (klucz w sekrecie
 wydania aplikacja proponuje jako aktualizacje. Tag z przyrostkiem, na przykład
 `v0.3.0-rc.1`, daje wersję testową (pre-release) bez manifestu.
 
-**Aktualizacje.** W stabilnym wydaniu `v0.3.0` automatyczną podmianę obsługuje
-tylko instalacja przez Setup.exe. Na macOS i Linuksie pierwszą stabilną wersję
-z obsługą Velopack trzeba będzie zainstalować ręcznie. Paczki testowe z Actions
-nie są źródłem aktualizacji.
+**Aktualizacje.** Od `v0.3.1` automatyczną podmianę obsługują instalacja przez
+Setup.exe, aplikacja macOS i AppImage. Wydanie `v0.3.0` obsługuje ją tylko po
+instalacji przez Setup.exe, więc na macOS i Linuksie `v0.3.1` trzeba zainstalować
+ręcznie. Paczki testowe z Actions nie są źródłem aktualizacji.
 
 W Ustawieniach → Aktualizacje można zmienić domyślny tryb automatyczny.
 Przed instalacją Better Code sprawdza podpis Ed25519 manifestu, indeks, wersję
