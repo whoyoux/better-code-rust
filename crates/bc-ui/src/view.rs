@@ -930,17 +930,17 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let key = chat.key;
         let view = cx.weak_entity();
-        MessageScroller::new(("turns", key), chat.scroll.clone(), move |ix, _, cx| {
+        let turns = MessageScroller::new(("turns", key), chat.scroll.clone(), move |ix, _, cx| {
             let Some(view) = view.upgrade() else {
                 return div().into_any_element();
             };
             let Some(chat) = view.read(cx).chats.iter().find(|c| c.key == key) else {
                 return div().into_any_element();
             };
-            let Some(turn) = chat.turns.get(ix) else {
-                return div().into_any_element();
-            };
             let p = palette(cx).clone();
+            let Some(turn) = chat.turns.get(ix) else {
+                return unread_turn(chat, ix, view.downgrade(), &p);
+            };
             let plain = turn.plain.clone();
             let spend = view.read(cx).spend_visible(chat);
             let last = ix + 1 == chat.turns.len();
@@ -1074,8 +1074,31 @@ impl Workspace {
                 .into_any_element()
         })
         .with_jump_button_label(t::jump_down())
-        .size_full()
-        .into_any_element()
+        .size_full();
+        // A new width makes the list forget the heights of all turns, also the
+        // assumed ones: give those back, or the scrollbar covers only a few.
+        let (width, scroll) = (chat.width.clone(), chat.scroll.clone());
+        let resized = canvas(
+            move |bounds, window, cx| {
+                let before = width.replace(bounds.size.width);
+                if before != bounds.size.width && before > px(0.) {
+                    window.defer(cx, move |_, cx| {
+                        scroll.update(cx, |s, cx| {
+                            let state = std::mem::replace(s, MessageScrollerState::new(0, cx));
+                            *s = state.with_uniform_item_height(px(TURN_HEIGHT));
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .size_full()
+            .child(resized.absolute().size_full())
+            .child(turns)
+            .into_any_element()
     }
 
     /// Shown above the composer when the chat's provider is switched off.
@@ -1138,6 +1161,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_files(cx);
+        self.read_around(cx);
         let files = self
             .files
             .clone()
@@ -1265,6 +1289,43 @@ impl Render for Workspace {
                     .children(files),
             )
     }
+}
+
+/// Takes the place of a saved turn until it is read.
+fn unread_turn(chat: &Chat, turn: usize, view: WeakEntity<Workspace>, p: &Palette) -> AnyElement {
+    let key = chat.key;
+    let failure = chat.turns.failure(turn).map(str::to_owned);
+    div()
+        .w_full()
+        .h(px(TURN_HEIGHT))
+        .flex()
+        .justify_center()
+        .child(
+            h_flex()
+                .w_full()
+                .max_w(px(COLUMN))
+                .px_6()
+                .gap_3()
+                .justify_center()
+                .text_sm()
+                .text_color(p.text_muted)
+                .child(match &failure {
+                    Some(error) => error.clone(),
+                    None => t::loading_chat().to_owned(),
+                })
+                .when(failure.is_some(), |s| {
+                    s.child(
+                        Button::new(("read-again", turn))
+                            .outline()
+                            .small()
+                            .label(t::read_again())
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.read_again(key, turn, cx));
+                            }),
+                    )
+                }),
+        )
+        .into_any_element()
 }
 
 /// The model a choice stands for. Claude lists its account default as "Default

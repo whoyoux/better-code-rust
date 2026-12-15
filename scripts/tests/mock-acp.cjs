@@ -27,7 +27,7 @@ const quota = () => ({ pools: [{ poolId: "mock", meters: [
   { meterId: "short", window: "PT5H", usedPercent: 68, resetsAt: "2030-01-02T18:45:00Z" },
   { meterId: "week", window: "P7D", usedPercent: 34, resetsAt: "2030-01-05T07:30:00Z" },
 ] }] });
-let sessionId, word, pending, turns = 0;
+let sessionId, word, pending, asked, turns = 0;
 // Every session by id, so that each chat can be resumed after a restart.
 const sessions = () => existsSync(memory) ? JSON.parse(readFileSync(memory, "utf8")) : {};
 const save = () => writeFileSync(memory, JSON.stringify({ ...sessions(), [sessionId]: { word, turns } }));
@@ -36,7 +36,8 @@ const note = (event, text) => appendFileSync(join(process.env.BETTER_CODE_DATA_D
   JSON.stringify({ event, text, pid: process.pid }) + "\n");
 createInterface({ input: process.stdin }).on("line", line => {
   if (!line.trim()) return;
-  const { id, method, params } = JSON.parse(line);
+  const { id, method, params, result } = JSON.parse(line);
+  if (!method) return asked?.(result);
   switch (method) {
     case "initialize":
       return reply(id, { protocolVersion: 1, agentCapabilities: {
@@ -103,6 +104,28 @@ createInterface({ input: process.stdin }).on("line", line => {
         say("thought", "Both tests pass, so nothing else depends on the old result.");
         say("message", "Fixed: `add` now returns the sum.");
         return reply(id, { stopReason: "end_turn" });
+      }
+      // "Stream" answers for about two seconds, then asks before it finishes.
+      if (prompt.startsWith("Stream")) {
+        say("thought", "The answer will be long.");
+        tell("tool_call", { toolCallId: "s1", title: "cargo test", kind: "execute", status: "completed" });
+        let part = 0;
+        const timer = setInterval(() => {
+          say("message", `Paragraph ${++part} of the answer, written while the user reads something else.\n\n`);
+          if (part < 200) return;
+          clearInterval(timer);
+          asked = answer => {
+            asked = undefined;
+            note("answer", answer.outcome.optionId);
+            say("message", "The end.");
+            reply(id, { stopReason: "end_turn" });
+          };
+          send({ id: "ask", method: "session/request_permission", params: {
+            sessionId, toolCall: { toolCallId: "s2", title: "cargo fmt", kind: "execute", status: "pending" },
+            options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+          } });
+        }, 10);
+        return;
       }
       turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);

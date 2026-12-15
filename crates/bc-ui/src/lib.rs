@@ -12,6 +12,7 @@ mod menus;
 mod queue;
 mod settings;
 mod theme;
+mod timeline;
 pub use language::SaveLanguage;
 pub use theme::{Reloaded, ThemeFiles};
 mod updates;
@@ -41,6 +42,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
+use timeline::{TURN_HEIGHT, Timeline};
 
 actions!(
     better_code,
@@ -192,6 +194,8 @@ struct Turn {
     fresh_session: bool,
     /// Long outputs and diffs the user opened in full.
     shown_whole: HashSet<usize>,
+    /// The user opened or folded something in it.
+    touched: bool,
 }
 
 /// A stretch of the answer, from byte `start` to the next part.
@@ -289,6 +293,7 @@ impl Turn {
             notice: None,
             fresh_session: false,
             shown_whole: HashSet::new(),
+            touched: false,
         }
     }
 
@@ -347,6 +352,7 @@ impl Turn {
             permissions,
             fresh_session: false,
             shown_whole: HashSet::new(),
+            touched: false,
         }
     }
 
@@ -448,7 +454,7 @@ struct Chat {
     fresh_on_send: bool,
     /// Last activity, for the sidebar.
     updated_at: Option<bc_engine::Millis>,
-    /// Title from the database until the turns are loaded.
+    /// Title from the database of a chat from an earlier run.
     saved_title: Option<String>,
     history: History,
     profile: Profile,
@@ -462,11 +468,13 @@ struct Chat {
     queued_model: Option<ModelPreference>,
     setting_error: Option<String>,
     session: Option<Session>,
-    turns: Vec<Turn>,
+    turns: Timeline,
     draft: String,
     tray: attachments::Tray,
     queue: queue::ChatQueue,
     scroll: Entity<MessageScrollerState>,
+    /// Width of the conversation in the last frame.
+    width: std::rc::Rc<std::cell::Cell<Pixels>>,
     listener: Option<Task<()>>,
     error: Option<String>,
 }
@@ -490,11 +498,14 @@ impl Chat {
             queued_model: None,
             setting_error: None,
             session: None,
-            turns: Vec::new(),
+            turns: Timeline::default(),
             draft: String::new(),
             tray: Default::default(),
             queue: Default::default(),
-            scroll: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            scroll: cx.new(|cx| {
+                MessageScrollerState::new(0, cx).with_uniform_item_height(px(TURN_HEIGHT))
+            }),
+            width: Default::default(),
             listener: None,
             error: None,
         }
@@ -531,7 +542,7 @@ impl Chat {
         if let Some(title) = &self.saved_title {
             return title.clone();
         }
-        self.turns.first().map_or_else(
+        self.turns.get(0).map_or_else(
             || t::new_chat().into(),
             |turn| {
                 let line = turn.question.lines().next();
@@ -1014,46 +1025,6 @@ impl Workspace {
             color_mode: startup.color_mode,
             _subscriptions: [subscription, search_subscription, appearance_subscription],
         }
-    }
-
-    /// Reads the saved turns of the chat at `index` once.
-    fn load(&mut self, index: usize, cx: &mut Context<Self>) {
-        let chat = &mut self.chats[index];
-        if !matches!(chat.history, History::NotLoaded) {
-            return;
-        }
-        let (key, request) = (chat.key, self.engine.history(chat.thread));
-        let queue = self.engine.queue(chat.thread);
-        chat.history = History::Loading(cx.spawn(async move |this, cx| {
-            let result = match (request.await, queue.await) {
-                (Ok(runs), Ok(queue)) => Ok((runs, queue)),
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) else {
-                    return;
-                };
-                match result {
-                    Ok((runs, queue)) => {
-                        chat.queue.update(queue, cx);
-                        let mut turns: Vec<Turn> =
-                            runs.into_iter().map(|run| Turn::stored(run, cx)).collect();
-                        // Anything sent in this window before loading finished comes after.
-                        turns.append(&mut chat.turns);
-                        chat.turns = turns;
-                        chat.saved_title = None;
-                        chat.history = History::Ready;
-                        let count = chat.turns.len();
-                        chat.scroll.update(cx, |s, cx| {
-                            s.reset(count, cx);
-                            s.scroll_to_end(cx);
-                        });
-                    }
-                    Err(error) => chat.history = History::Failed(t::chat_not_loaded(&error)),
-                }
-                cx.notify();
-            });
-        }));
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

@@ -145,6 +145,7 @@ fn change(
         if let Some(chat) = this.chats.iter_mut().find(|c| c.key == key)
             && let Some(changed) = chat.turns.get_mut(turn)
         {
+            changed.touched = true;
             apply(changed, cx);
             chat.scroll
                 .update(cx, |s, cx| s.remeasure_items(turn..turn + 1, cx));

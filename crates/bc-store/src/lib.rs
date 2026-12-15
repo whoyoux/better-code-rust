@@ -6,7 +6,7 @@ use bc_engine::{
     PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, Source,
     StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall,
     ToolContent, ToolKind, ToolStatus,
-    store::{now, parse_status, status_name},
+    store::{HistoryPage, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
 use bc_i18n::store as t;
@@ -1204,18 +1204,45 @@ impl StateStore for SqliteStore {
         })
     }
 
-    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+    fn history_page(
+        &self,
+        thread: ThreadId,
+        span: Span,
+    ) -> BoxFuture<'static, Result<HistoryPage>> {
         self.call(move |connection| {
+            let thread = id_text(thread.0);
+            // The index alone answers this.
+            let total: i64 = connection
+                .prepare_cached("SELECT COUNT(*) FROM runs WHERE thread_id = ?1")?
+                .query_row([&thread], |row| row.get(0))?;
+            let (first, count) = span.resolve(total as usize);
+            let spent = match span {
+                Span::Latest(_) => connection
+                    .prepare_cached(
+                        "SELECT SUM(cost_micros), currency FROM runs
+                         WHERE thread_id = ?1 AND cost_micros IS NOT NULL AND currency IS NOT NULL
+                         GROUP BY currency ORDER BY currency",
+                    )?
+                    .query_map([&thread], |row| {
+                        Ok(Cost {
+                            micros: row.get(0)?,
+                            currency: row.get(1)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?,
+                Span::From { .. } => Vec::new(),
+            };
             let mut runs = connection.prepare_cached(
                 "SELECT id, prompt, answer, status, cost_micros, currency, total_tokens, input_tokens,
-                 output_tokens, cache_read, cache_write, thought_tokens FROM runs WHERE thread_id = ?1 ORDER BY seq",
+                 output_tokens, cache_read, cache_write, thought_tokens FROM runs WHERE thread_id = ?1 ORDER BY seq
+                 LIMIT ?2 OFFSET ?3",
             )?;
             let mut permissions = connection.prepare_cached(
                 "SELECT id, title, choice, allowed, position, ord FROM permissions
                  WHERE run_id = ?1 ORDER BY id",
             )?;
             let rows = runs
-                .query_map([id_text(thread.0)], |row| {
+                .query_map(params![thread, count as i64, first as i64], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1266,7 +1293,11 @@ impl StateStore for SqliteStore {
                     thoughts: thoughts(connection, &id)?,
                 });
             }
-            Ok(history)
+            Ok(HistoryPage {
+                first,
+                runs: history,
+                spent,
+            })
         })
     }
 }

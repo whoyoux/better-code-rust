@@ -225,11 +225,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        let mut totals = std::collections::BTreeMap::<&str, i64>::new();
-        for cost in chat.turns.iter().filter_map(|t| t.usage.cost.as_ref()) {
-            let total = totals.entry(&cost.currency).or_default();
-            *total = total.saturating_add(cost.micros);
-        }
+        let totals = chat.turns.spent();
         if !totals.is_empty() && self.spend_visible(chat) {
             let sum = totals
                 .into_iter()

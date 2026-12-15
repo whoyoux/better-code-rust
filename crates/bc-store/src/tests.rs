@@ -1234,3 +1234,69 @@ fn version_14_keeps_its_messages_and_takes_attachments() {
         .any(|name| name.starts_with("state-v14-"));
     assert!(backup);
 }
+
+#[test]
+fn long_threads_are_read_in_pages_with_their_numbers_and_total_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let cost = |micros, currency: &str| RunUsage {
+        cost: Some(Cost {
+            micros,
+            currency: currency.into(),
+        }),
+        tokens: None,
+    };
+    for run in 0..250u128 {
+        let mut changes = vec![
+            start(1, run + 1, &format!("Question {run}"), run as i64),
+            // Another thread in between must not shift the numbers.
+            start(2, run + 1_001, "Elsewhere", run as i64),
+            Change::Tool {
+                run: RunId(run + 1),
+                call: ToolCall {
+                    id: "t".into(),
+                    kind: ToolKind::Execute,
+                    status: ToolStatus::Done,
+                    title: format!("Tool {run}"),
+                    content: Vec::new(),
+                },
+            },
+        ];
+        if run % 2 == 0 {
+            changes.push(Change::Usage {
+                run: RunId(run + 1),
+                usage: cost(10, if run < 100 { "USD" } else { "EUR" }),
+            });
+        }
+        block(store.commit(changes)).unwrap();
+    }
+    let page = |span| block(store.history_page(ThreadId(1), span)).unwrap();
+    let latest = page(Span::Latest(32));
+    assert_eq!((latest.first, latest.runs.len()), (218, 32));
+    assert_eq!(latest.runs[31].prompt, "Question 249");
+    let spent: Vec<_> = latest
+        .spent
+        .iter()
+        .map(|c| (c.micros, &*c.currency))
+        .collect();
+    assert_eq!(spent, [(750, "EUR"), (500, "USD")]);
+
+    let middle = page(Span::From {
+        first: 64,
+        count: 32,
+    });
+    assert_eq!((middle.first, middle.runs.len()), (64, 32));
+    assert!(middle.spent.is_empty());
+    for (number, run) in (64..).zip(&middle.runs) {
+        assert_eq!(run.prompt, format!("Question {number}"));
+        assert_eq!(run.tools[0].call.title, format!("Tool {number}"));
+    }
+    // Past either end, a short thread and an unknown one.
+    let from = |first| Span::From { first, count: 32 };
+    assert_eq!(page(from(240)).runs.len(), 10);
+    assert!(page(from(900)).runs.is_empty());
+    assert_eq!(page(Span::Latest(1_000)).runs.len(), 250);
+    let unknown = block(store.history_page(ThreadId(9), Span::Latest(32))).unwrap();
+    assert_eq!(unknown, HistoryPage::default());
+    assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 250);
+}

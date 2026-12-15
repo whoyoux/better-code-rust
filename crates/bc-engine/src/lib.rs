@@ -517,8 +517,12 @@ impl EngineHandle {
         self.on_runtime(self.store.threads())
     }
 
-    pub fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
-        self.on_runtime(self.store.history(thread))
+    pub fn history_page(
+        &self,
+        thread: ThreadId,
+        span: store::Span,
+    ) -> BoxFuture<'static, Result<store::HistoryPage>> {
+        self.on_runtime(self.store.history_page(thread, span))
     }
 
     pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {

@@ -609,6 +609,11 @@ messages! {
         pl: "{provider} jest wyłączony. Historia tej rozmowy zostaje, ale nowych wiadomości nie wyślesz, dopóki go nie włączysz.",
     }
     open_settings => { en: "Open settings", pl: "Otwórz ustawienia" }
+    turns_missing => {
+        en: "Some messages are missing from the database.",
+        pl: "W bazie brakuje części wiadomości.",
+    }
+    read_again => { en: "Try again", pl: "Spróbuj ponownie" }
     loading_chat => { en: "Loading the chat…", pl: "Wczytywanie rozmowy…" }
     resuming_queue => { en: "Resuming the queue", pl: "Wznowienie kolejki" }
     next_message => { en: "The next message", pl: "Następna wiadomość" }

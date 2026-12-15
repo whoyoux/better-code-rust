@@ -48,6 +48,8 @@
 use super::*;
 use std::time::Duration;
 
+mod long;
+
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
 /// including window creation, drawing and shutdown, independently of GPUI.
 pub(super) fn start_watchdog() {
@@ -323,6 +325,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             drive_thoughts(view, step, output, window, cx);
             return;
         }
+        if std::env::var_os("BC_UI_LONG").is_some() {
+            long::drive(view, output, window, cx);
+            return;
+        }
         save_when_loaded(view, output, window, cx);
         window.refresh();
         cx.refresh_windows();
@@ -450,9 +456,9 @@ fn drive_queue(
                         });
                         act!(|ws, _, _| {
                             let turns = &active(ws).turns;
-                            let sent = turns[2..].iter().map(|t| &*t.question);
+                            let sent = turns.iter().skip(2).map(|t| &*t.question);
                             assert!(sent.eq(WAITING));
-                            assert!(turns[2..].iter().all(|t| t.notice.is_none()));
+                            assert!(turns.iter().skip(2).all(|t| t.notice.is_none()));
                         });
                     }
                 }
@@ -575,7 +581,10 @@ fn drive_attachments(
                         wait!(|ws, _| !active(ws).busy());
                         act!(|ws, _, _| {
                             assert!(active(ws).tray.empty());
-                            assert_eq!(active(ws).turns[0].attachments.len(), count);
+                            assert_eq!(
+                                active(ws).turns.get(0).expect("a turn").attachments.len(),
+                                count
+                            );
                         });
                     }
                     "queue" | "edit" => {
@@ -663,7 +672,7 @@ fn drive_thoughts(
             }
             view.update(cx, |ws, cx| {
                 let chat = ws.active;
-                let turn = &mut ws.chats[chat].turns[0];
+                let turn = ws.chats[chat].turns.get_mut(0).expect("a turn");
                 if step != "thinking" {
                     let order = [
                         Piece::Thought(0),

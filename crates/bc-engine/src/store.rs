@@ -131,6 +131,36 @@ pub struct StoredRun {
     pub thoughts: Vec<StoredThought>,
 }
 
+/// Which runs of a thread to read. Runs are numbered from 0, oldest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// The last `count` runs, with the totals of the whole thread.
+    Latest(usize),
+    /// At most `count` runs from number `first`.
+    From { first: usize, count: usize },
+}
+
+impl Span {
+    /// The first run and how many to read from a thread with `total` runs.
+    pub fn resolve(self, total: usize) -> (usize, usize) {
+        match self {
+            Self::Latest(count) => (total.saturating_sub(count), count.min(total)),
+            Self::From { first, count } => (first, count.min(total.saturating_sub(first))),
+        }
+    }
+}
+
+/// A stretch of a thread's runs, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryPage {
+    /// The number of the first run here.
+    pub first: usize,
+    pub runs: Vec<StoredRun>,
+    /// What all runs of the thread cost, one entry per currency. Only with
+    /// [`Span::Latest`].
+    pub spent: Vec<Cost>,
+}
+
 /// One state change. A batch commits atomically.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -225,8 +255,14 @@ pub trait StateStore: Send + Sync {
     fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>>;
     /// Threads that are not archived, most recent first.
     fn threads(&self) -> BoxFuture<'static, Result<Vec<ThreadInfo>>>;
-    /// All runs of a thread, oldest first.
-    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
+    /// Reads part of a thread; an unknown thread is empty.
+    fn history_page(&self, thread: ThreadId, span: Span)
+    -> BoxFuture<'static, Result<HistoryPage>>;
+    /// All runs of a thread, oldest first. For tests: the window reads pages.
+    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+        let page = self.history_page(thread, Span::Latest(usize::MAX));
+        Box::pin(async move { Ok(page.await?.runs) })
+    }
     /// The thread's waiting messages; empty for an unknown thread.
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>>;
     /// Every queue with messages of the threads that are not archived.
@@ -679,16 +715,40 @@ impl StateStore for MemoryStore {
         Box::pin(async move { Ok(state.lock().unwrap().names.clone()) })
     }
 
-    fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>> {
+    fn history_page(
+        &self,
+        thread: ThreadId,
+        span: Span,
+    ) -> BoxFuture<'static, Result<HistoryPage>> {
         let state = self.state.clone();
         Box::pin(async move {
             let memory = state.lock().unwrap();
-            Ok(memory
-                .runs
-                .iter()
-                .filter(|(t, _)| *t == thread)
-                .map(|(_, r)| r.clone())
-                .collect())
+            let runs = memory.runs.iter().filter(|(t, _)| *t == thread);
+            let runs: Vec<_> = runs.map(|(_, run)| run).collect();
+            let (first, count) = span.resolve(runs.len());
+            let mut spent = std::collections::BTreeMap::<&str, i64>::new();
+            if matches!(span, Span::Latest(_)) {
+                for cost in runs.iter().filter_map(|run| run.usage.cost.as_ref()) {
+                    *spent.entry(&cost.currency).or_default() += cost.micros;
+                }
+            }
+            Ok(HistoryPage {
+                first,
+                runs: runs
+                    .iter()
+                    .skip(first)
+                    .take(count)
+                    .copied()
+                    .cloned()
+                    .collect(),
+                spent: spent
+                    .into_iter()
+                    .map(|(currency, micros)| Cost {
+                        micros,
+                        currency: currency.into(),
+                    })
+                    .collect(),
+            })
         })
     }
 }
