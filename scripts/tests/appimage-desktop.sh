@@ -160,15 +160,38 @@ scenario=rollback
 install_update
 step="two failed starts of 1.4.1"
 hash=$(sha256sum <"$data/state.db")
-mkdir "$data/update-trial.db"
+message='^Better Code · błąd uruchomienia$'
 for start in 1 2; do
-  launch
-  if timeout 60 tail --pid="$app" -f /dev/null && wait "$app"; then fail "start $start succeeded"; fi
+  if ((start == 1)); then
+    # The trial database cannot be opened: fails before GPUI starts.
+    mkdir "$data/update-trial.db"
+    launch
+  else
+    # The original changes during the trial: fails after the first frame.
+    rmdir "$data/update-trial.db"
+    launch
+    until [[ -f $data/update-trial.db ]]; do kill -0 "$app"; done
+    touch "$data/state.db-journal"
+  fi
+  until_ok 60 xdotool search --onlyvisible --name "$message"
+  sleep 1
+  no_window || fail "the application is still open behind the message"
+  shot "failed-$start"
+  if ((start == 1)); then
+    flock -n "$data/state.lock" true || fail "the database is still locked"
+    xdotool key Return
+  else
+    wmctrl -c 'błąd uruchomienia'
+  fi
+  code=0
+  timeout 20 tail --pid="$app" -f /dev/null || fail "the message did not close"
+  wait "$app" || code=$?
+  [[ $code = 1 ]] || fail "start $start exited with $code"
   [[ $(attempt starts) = "$start" ]] || fail "starts is $(attempt starts), expected $start"
   [[ $(sha256sum <"$data/state.db") = "$hash" ]] || fail "database changed"
   cmp "$new" "$image"
 done
-rmdir "$data/update-trial.db"
+rm "$data/state.db-journal"
 step="offline return to 1.4.0"
 launch
 wait "$app" || fail "the third start exited with $?"

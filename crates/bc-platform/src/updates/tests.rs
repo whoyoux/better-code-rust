@@ -904,9 +904,14 @@ async fn two_failed_starts_restore_the_signed_package_offline_and_block_it_from_
     let fixture = Fixture::new().await;
     let mut expected = staged_recovery(&fixture).await;
     let data = fixture.dir.path().join("data");
+    let failed = |version| recovery::failed_start(&data, version);
+    assert_eq!(failed("0.4.0"), None);
     drop(trial(&data, &expected));
+    assert_eq!(failed("0.4.0"), Some(recovery::failure_message("0.4.0", 1)));
+    assert_eq!(failed("0.3.0"), None);
     fs::write(data.join("update-trial.db"), b"incompatible migration").unwrap();
     drop(trial(&data, &expected));
+    assert_eq!(failed("0.4.0"), Some(recovery::failure_message("0.4.0", 2)));
     let mut launched = false;
     let action = recovery::begin(&data, &expected, |checked| {
         assert_eq!(checked.verified.version(), &Version::new(0, 3, 0));

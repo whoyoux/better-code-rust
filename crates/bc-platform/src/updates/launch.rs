@@ -1,6 +1,6 @@
 //! Windows Velopack entry point. The UI can fail in the PE loader, before
 //! Rust gets a chance to enter main. Only watch an outstanding upgrade.
-use super::{StartupAction, installer};
+use super::{StartupAction, installer, recovery::failure_message};
 use anyhow::{Result, bail, ensure};
 use std::{ffi::OsString, path::Path, process::Command, time::Duration};
 
@@ -35,18 +35,6 @@ fn show_failure(message: &str) {
         .set_title("Better Code")
         .set_description(message)
         .show();
-}
-
-/// `starts` counts the failure just recorded. From two, [`supervise`]
-/// restores the previous version instead of starting the UI.
-pub(super) fn failure_message(version: &str, starts: u64) -> String {
-    if starts >= 2 {
-        format!(
-            "Wersja {version} znowu się nie uruchomiła. Następne uruchomienie Better Code przywróci poprzednią wersję."
-        )
-    } else {
-        format!("Wersja {version} nie uruchomiła się. Uruchom Better Code ponownie.")
-    }
 }
 
 pub(super) fn ui_command(exe: &Path, args: &[OsString]) -> Result<Option<Command>> {

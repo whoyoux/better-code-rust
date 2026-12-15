@@ -1,6 +1,8 @@
 mod activity;
 mod assets;
 mod diff;
+mod failure;
+pub use failure::{StartupFailure, show_failure};
 mod files;
 mod fonts;
 mod identity;
@@ -44,6 +46,10 @@ actions!(
 /// Production B3 icon shared by the title bar and the Linux window.
 const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
 
+/// The new version could not be confirmed. Only the message remains.
+struct TrialFailed;
+impl Global for TrialFailed {}
+
 /// What the application found on disk before opening the window.
 pub struct Startup {
     pub themes: bc_theme::ThemeStore,
@@ -62,7 +68,7 @@ pub struct Startup {
     /// The update coordinator and the mode setting (DSK-03).
     pub updates: AppUpdates,
     /// Commit a trial migration after GPUI draws the first frame.
-    pub confirm_startup: Option<Box<dyn FnOnce() -> Result<(), String>>>,
+    pub confirm_startup: Option<Box<dyn FnOnce() -> Result<(), StartupFailure>>>,
     /// Cocoa terminates the process without returning from Application::run.
     #[cfg(target_os = "macos")]
     pub on_terminate: Option<Box<dyn FnOnce()>>,
@@ -107,7 +113,8 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 menus::install(cx);
             }
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                // After a failed trial the message window is still opening.
+                if cx.windows().is_empty() && !cx.has_global::<TrialFailed>() {
                     cx.quit();
                 }
             })
@@ -132,11 +139,12 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 // GPUI draws the initial frame synchronously inside open_window.
                 // Its deferred effects run before the next input event.
                 if let Some(confirm) = startup.confirm_startup.take() {
-                    window.defer(cx, move |_, _| {
-                        if let Err(error) = confirm() {
-                            eprintln!("Nie udało się potwierdzić aktualizacji: {error}");
+                    window.defer(cx, move |window, cx| {
+                        if let Err(failure) = confirm() {
                             // Never admit writes to an unconfirmed database.
-                            std::process::exit(1);
+                            cx.set_global(TrialFailed);
+                            window.remove_window();
+                            failure::open(failure, cx);
                         }
                     });
                 }

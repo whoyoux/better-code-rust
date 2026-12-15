@@ -9,6 +9,27 @@ mod themes;
 mod update_mode;
 
 fn main() -> anyhow::Result<()> {
+    let Err(error) = run() else {
+        return Ok(());
+    };
+    // `run` has released the database, so the user can start again at once.
+    match trial_failure(&error) {
+        Some(failure) => bc_ui::show_failure(failure),
+        None => Err(error),
+    }
+}
+
+/// The message for an error that ended the trial start of an update.
+fn trial_failure(error: &anyhow::Error) -> Option<bc_ui::StartupFailure> {
+    let data = bc_platform::data_dir().ok()?;
+    let message = bc_platform::updates::failed_start(&data, env!("CARGO_PKG_VERSION"))?;
+    Some(bc_ui::StartupFailure {
+        message,
+        detail: format!("{error:#}"),
+    })
+}
+
+fn run() -> anyhow::Result<()> {
     // Velopack's install and uninstall hooks may exit here, before any window.
     bc_platform::updates::run_installer_hooks();
     let runtime = tokio::runtime::Runtime::new()?;
@@ -98,8 +119,17 @@ fn main() -> anyhow::Result<()> {
         Box::new(move || {
             pending
                 .confirm(|| sqlite.confirm_update())
-                .map_err(|error| format!("{error:#}"))
-        }) as Box<dyn FnOnce() -> Result<(), String>>
+                .map_err(|error| {
+                    let mut failure =
+                        trial_failure(&error).unwrap_or_else(|| bc_ui::StartupFailure {
+                            message: "Nie udało się potwierdzić aktualizacji.".into(),
+                            detail: format!("{error:#}"),
+                        });
+                    // This process still holds the database.
+                    failure.message += " Najpierw zamknij to okno.";
+                    failure
+                })
+        }) as Box<dyn FnOnce() -> Result<(), bc_ui::StartupFailure>>
     });
     let themes = bc_platform::config_dir()
         .and_then(|dir| themes::load(&dir))

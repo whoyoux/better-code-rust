@@ -4,6 +4,8 @@ name: Linux update trial
 
 on:
   workflow_dispatch:
+  push:
+    branches: ["integracja/dsk-03m"]
 
 permissions:
   contents: read

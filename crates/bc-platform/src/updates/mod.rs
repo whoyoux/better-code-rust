@@ -39,7 +39,7 @@ pub use launch::start_windows_ui;
     allow(dead_code)
 )]
 mod recovery;
-pub use recovery::{Confirmation, StartupAction, begin_startup};
+pub use recovery::{Confirmation, StartupAction, begin_startup, failed_start};
 #[cfg(test)]
 mod tests;
 

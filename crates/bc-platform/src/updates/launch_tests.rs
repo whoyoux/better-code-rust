@@ -1,5 +1,8 @@
 use super::*;
-use crate::updates::launch::{failure_message, supervise, ui_command};
+use crate::updates::{
+    launch::{supervise, ui_command},
+    recovery::failure_message,
+};
 use std::{cell::RefCell, ffi::OsString, process::Command};
 
 #[test]

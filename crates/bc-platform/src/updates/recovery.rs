@@ -246,6 +246,32 @@ pub(super) fn blocked(directory: &Path, version: &Version) -> std::io::Result<bo
         .try_exists()
 }
 
+/// `starts` counts the failure just recorded. From two, the next
+/// start restores the previous version.
+pub(super) fn failure_message(version: &str, starts: u64) -> String {
+    if starts >= 2 {
+        format!(
+            "Wersja {version} znowu się nie uruchomiła. Następne uruchomienie Better Code przywróci poprzednią wersję."
+        )
+    } else {
+        format!("Wersja {version} nie uruchomiła się. Uruchom Better Code ponownie.")
+    }
+}
+
+/// What to tell the user when this process ends with an error: `Some` only
+/// while `version` is on trial and its start has been counted.
+pub fn failed_start(data: &Path, version: &str) -> Option<String> {
+    let bytes = installer::read_file(&data.join("recovery/attempt.json"), 4096).ok()?;
+    let attempt: Value = serde_json::from_slice(&bytes).ok()?;
+    let starts = attempt["starts"].as_u64().filter(|starts| *starts > 0)?;
+    if attempt["to"].as_str()? != version {
+        return None;
+    }
+    // The new database is already in place: the next start keeps it.
+    let promoted = attempt["promoting"] == true && !data.join("update-trial.db").exists();
+    Some(failure_message(version, if promoted { 1 } else { starts }))
+}
+
 /// Called before SQLite is opened, with the exclusive store lock held.
 pub fn begin_startup(data: &Path, version: &str) -> Result<StartupAction> {
     if !data.join("recovery/attempt.json").try_exists()? {
