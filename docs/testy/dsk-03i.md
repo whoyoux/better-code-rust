@@ -58,5 +58,24 @@ pozostają bez zmian.
 - Przycisku „Uruchom ponownie teraz” nie kliknięto. Restart po instalacji sprawdził tylko powrót do 1.4.0.
 - Awarię wywołała przeszkoda przy bazie. Wadliwego programu, który nie dochodzi do
   `main`, nie sprawdzono. Na Linuksie nie ma osobnego programu startowego jak na Windows.
-- Przy nieudanym starcie błąd trafia tylko na standardowe wyjście błędów. Kto uruchamia
-  aplikację z pulpitu, nie zobaczy nic (DSK-03m).
+
+## DSK-03m · komunikat po nieudanym starcie, `edb29b9`
+
+Wcześniej błąd próbnego startu trafiał tylko na standardowe wyjście błędów.
+Teraz pokazuje go [małe okno](../../crates/bc-ui/src/failure.rs) z przyczyną
+i informacją, czy następny start przywróci poprzednią wersję. Zamyka je przycisk,
+Enter, Esc lub zamknięcie okna, a program kończy się kodem 1.
+
+- **Linux x86_64** ([przebieg](https://github.com/whoyoux/better-code-rust/actions/runs/49539503709)):
+  cała próba z tego raportu z dwiema awariami. Pierwsza występuje przed startem GPUI
+  (baza próbna nie daje się otworzyć), a `state.lock` jest wolny już przy otwartym
+  komunikacie. Druga występuje po pierwszej klatce (oryginał bazy zmienił się w trakcie próby).
+  Licznik 1 i 2, oba komunikaty, potem powrót offline do 1.4.0.
+- **macOS 27.2 arm64:** te same dwie awarie w lokalnej paczce `.app` z układem Velopack,
+  atrapą `UpdateMac` i ręcznie przygotowanym `attempt.json`. Oba komunikaty, baza bez zmian,
+  zwykły start po usunięciu przeszkody. Samego powrotu nie powtarzano.
+- **Windows:** błędy przed `main` nadal pokazuje program startowy (DSK-03j). Późniejsze
+  pokaże to samo okno, sprawdzone tylko kompilacją i testami w CI.
+
+Nagłe zamknięcie nowej wersji (panika, sygnał) przed pierwszą klatką nadal
+nie pokazuje komunikatu. Licznik i powrót wtedy działają.
