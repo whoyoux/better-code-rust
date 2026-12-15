@@ -8,6 +8,7 @@ use super::*;
 use crate::theme::{Palette, palette};
 use bc_engine::updates::{Activity, ApplyOutcome, DeferReason};
 use bc_engine::{UpdateMode, UpdatePhase, UpdateState, Updates};
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -46,23 +47,20 @@ pub(crate) struct UpdatesUi {
     _quit: Subscription,
 }
 
-const MODES: [(UpdateMode, &str, &str); 3] = [
-    (
-        UpdateMode::Automatic,
-        "Automatycznie",
-        "Sprawdza co godzinę, pobiera w tle i instaluje przy wyjściu.",
-    ),
-    (
-        UpdateMode::NotifyOnly,
-        "Tylko powiadamiaj",
-        "Sprawdza co godzinę i czeka, aż pobierzesz nową wersję.",
-    ),
-    (
-        UpdateMode::Manual,
-        "Ręcznie",
-        "Sprawdza tylko po kliknięciu „Sprawdź teraz”.",
-    ),
+const MODES: [UpdateMode; 3] = [
+    UpdateMode::Automatic,
+    UpdateMode::NotifyOnly,
+    UpdateMode::Manual,
 ];
+
+/// The name of a mode and what it does.
+fn mode_text(mode: UpdateMode) -> (&'static str, &'static str) {
+    match mode {
+        UpdateMode::Automatic => (t::mode_automatic(), t::mode_automatic_detail()),
+        UpdateMode::NotifyOnly => (t::mode_notify(), t::mode_notify_detail()),
+        UpdateMode::Manual => (t::mode_manual(), t::mode_manual_detail()),
+    }
+}
 
 impl UpdatesUi {
     pub(crate) fn new(setup: AppUpdates, cx: &mut Context<Workspace>) -> Self {
@@ -123,17 +121,17 @@ fn ago(at: SystemTime) -> String {
         .as_secs()
         / 60;
     match minutes {
-        0 => "przed chwilą".into(),
-        1..60 => format!("{minutes} min temu"),
-        60..1440 => format!("{} godz. temu", minutes / 60),
-        _ => format!("{} dni temu", minutes / 1440),
+        0 => t::just_now().into(),
+        1..60 => t::minutes_ago(&minutes),
+        60..1440 => t::hours_ago(&minutes / 60),
+        _ => t::days_ago(minutes / 1440),
     }
 }
 
 fn retry_label(retry_in: Option<Duration>) -> String {
     match retry_in {
-        Some(wait) if wait.as_secs() < 120 => " Ponowna próba za chwilę.".into(),
-        Some(wait) => format!(" Ponowna próba za {} min.", wait.as_secs().div_ceil(60)),
+        Some(wait) if wait.as_secs() < 120 => t::retry_soon().into(),
+        Some(wait) => t::retry_in(&wait.as_secs().div_ceil(60)),
         None => String::new(),
     }
 }
@@ -142,30 +140,21 @@ fn retry_label(retry_in: Option<Duration>) -> String {
 fn describe(state: &UpdateState, can_install: bool) -> String {
     match &state.phase {
         UpdatePhase::Disabled(reason) => reason.to_string(),
-        UpdatePhase::Idle if state.last_checked.is_some() => "Masz najnowszą wersję.".into(),
-        UpdatePhase::Idle => "Jeszcze nie sprawdzono.".into(),
-        UpdatePhase::Checking => "Sprawdzanie…".into(),
-        UpdatePhase::Available(update) => format!("Dostępna wersja {}.", update.version),
-        UpdatePhase::Downloading { update, received } => format!(
-            "Pobieranie wersji {}: {}%.",
-            update.version,
-            percent(*received, update.size)
-        ),
-        UpdatePhase::Verifying(update) => format!("Sprawdzanie podpisu wersji {}…", update.version),
-        UpdatePhase::Ready(ready) if can_install => format!(
-            "Wersja {} gotowa. Zainstaluje się przy wyjściu.",
-            ready.summary.version
-        ),
-        UpdatePhase::Ready(ready) => format!(
-            "Wersja {} pobrana i sprawdzona. Ta instalacja nie aktualizuje się sama: \
-             zainstaluj paczkę z {}.",
-            ready.summary.version,
-            ready.package.display()
-        ),
-        UpdatePhase::Applying { update, restart } => format!(
-            "Wersja {} instaluje się po zamknięciu{}.",
-            update.summary.version,
-            if *restart { " i uruchomi ponownie" } else { "" }
+        UpdatePhase::Idle if state.last_checked.is_some() => t::up_to_date().into(),
+        UpdatePhase::Idle => t::never_checked().into(),
+        UpdatePhase::Checking => t::checking().into(),
+        UpdatePhase::Available(update) => t::version_available(&update.version),
+        UpdatePhase::Downloading { update, received } => {
+            t::version_downloading(&update.version, &percent(*received, update.size))
+        }
+        UpdatePhase::Verifying(update) => t::version_verifying(&update.version),
+        UpdatePhase::Ready(ready) if can_install => t::version_ready(&ready.summary.version),
+        UpdatePhase::Ready(ready) => {
+            t::version_downloaded(&ready.summary.version, &ready.package.display())
+        }
+        UpdatePhase::Applying { update, restart } => t::version_applying(
+            &update.summary.version,
+            &if *restart { t::and_restarts() } else { "" },
         ),
         UpdatePhase::Failed { error, retry_in } => {
             let mut text = error.to_string();
@@ -252,7 +241,7 @@ impl Workspace {
             .save_mode
             .as_ref()
             .and_then(|save| save(mode).err())
-            .map(|error| format!("Nie udało się zapisać trybu: {error}"));
+            .map(|error| t::mode_not_saved(&error));
         cx.notify();
     }
 
@@ -270,38 +259,36 @@ impl Workspace {
         let state = ui.state();
         let can_install = ui.updates.can_install();
         let (icon, title, detail) = match &state.phase {
-            UpdatePhase::Available(update) => (
-                Glyph::Download,
-                format!("Dostępna wersja {}", update.version),
-                None,
-            ),
+            UpdatePhase::Available(update) => {
+                (Glyph::Download, t::pill_available(&update.version), None)
+            }
             UpdatePhase::Downloading { update, received } => (
                 Glyph::LoaderCircle,
-                format!("Pobieranie {}", update.version),
+                t::pill_downloading(&update.version),
                 Some(format!("{}%", percent(*received, update.size))),
             ),
             UpdatePhase::Verifying(update) => (
                 Glyph::LoaderCircle,
-                format!("Sprawdzanie {}", update.version),
+                t::pill_verifying(&update.version),
                 None,
             ),
             UpdatePhase::Ready(ready) if ui.at_exit || !can_install => (
                 Glyph::CircleCheck,
-                format!("Wersja {} gotowa", ready.summary.version),
+                t::pill_ready(&ready.summary.version),
                 Some(if can_install {
-                    "Przy wyjściu".into()
+                    t::on_exit().into()
                 } else {
-                    "Pobrana".into()
+                    t::downloaded().into()
                 }),
             ),
             UpdatePhase::Ready(ready) => (
                 Glyph::CircleCheck,
-                format!("Wersja {} gotowa", ready.summary.version),
+                t::pill_ready(&ready.summary.version),
                 None,
             ),
             UpdatePhase::Applying { update, .. } => (
                 Glyph::LoaderCircle,
-                format!("Instalowanie {}", update.summary.version),
+                t::pill_installing(&update.summary.version),
                 None,
             ),
             _ => return None,
@@ -360,7 +347,7 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.warning_foreground)
                         .child(Icon::new(Glyph::CircleAlert).xsmall())
-                        .child("Uruchomię ponownie, gdy agent skończy."),
+                        .child(t::restart_waits()),
                 )
                 .children(
                     reasons
@@ -371,7 +358,7 @@ impl Workspace {
                     h_flex().child(
                         size(Button::new(id("update-cancel-restart")))
                             .ghost()
-                            .label("Anuluj ponowne uruchomienie")
+                            .label(t::cancel_restart())
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_restart(cx))),
                     ),
                 )
@@ -383,14 +370,14 @@ impl Workspace {
             .child(
                 size(Button::new(id("update-restart")))
                     .primary()
-                    .label("Uruchom ponownie teraz")
+                    .label(t::restart_now())
                     .on_click(cx.listener(|this, _, _, cx| this.restart_now(cx))),
             )
             .when(!self.updates.at_exit, |s| {
                 s.child(
                     size(Button::new(id("update-at-exit")))
                         .ghost()
-                        .label("Przy wyjściu")
+                        .label(t::on_exit())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.updates.at_exit = true;
                             cx.notify();
@@ -435,15 +422,15 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .bg(p.card)
-            .child(row("Zainstalowana wersja", ui.version.to_owned()))
+            .child(row(t::installed_version(), ui.version.to_owned()))
             .child(row(
-                "Ostatnie sprawdzenie",
-                state.last_checked.map_or_else(|| "jeszcze nie".into(), ago),
+                t::last_check(),
+                state.last_checked.map_or_else(|| t::not_yet().into(), ago),
             ))
-            .child(row("Stan", describe(&state, can_install)))
+            .child(row(t::state(), describe(&state, can_install)))
             .when(!state.deferred.is_empty() && ui.restart.is_none(), |s| {
                 s.child(row(
-                    "Czeka na",
+                    t::waiting_for(),
                     state
                         .deferred
                         .iter()
@@ -461,7 +448,7 @@ impl Workspace {
                             .small()
                             .outline()
                             .icon(Icon::new(Glyph::RefreshCw))
-                            .label("Sprawdź teraz")
+                            .label(t::check_now())
                             .loading(matches!(state.phase, UpdatePhase::Checking))
                             .disabled(disabled || busy)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -476,7 +463,7 @@ impl Workspace {
                                 .small()
                                 .primary()
                                 .icon(Icon::new(Glyph::Download))
-                                .label("Pobierz")
+                                .label(t::download())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.updates.updates.download();
                                     cx.notify();
@@ -494,8 +481,10 @@ impl Workspace {
                     .map(|notice| div().text_xs().text_color(p.error_foreground).child(notice)),
             );
         let current = state.mode;
-        let modes = h_flex().gap_1().children(MODES.into_iter().enumerate().map(
-            |(i, (mode, label, _))| {
+        let modes = h_flex()
+            .gap_1()
+            .children(MODES.into_iter().enumerate().map(|(i, mode)| {
+                let (label, _) = mode_text(mode);
                 let selected = mode == current;
                 Button::new(("update-mode", i))
                     .small()
@@ -504,12 +493,8 @@ impl Workspace {
                     .when(!selected, |b| b.ghost())
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_update_mode(mode, cx)))
-            },
-        ));
-        let explanation = MODES
-            .iter()
-            .find(|(mode, ..)| *mode == current)
-            .map_or("", |(_, _, text)| *text);
+            }));
+        let (_, explanation) = mode_text(current);
         v_flex()
             .w_full()
             .gap_4()
@@ -520,13 +505,14 @@ impl Workspace {
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Aktualizacje"),
+                            .child(t::updates()),
                     )
-                    .child(div().text_sm().text_color(p.text_muted).child(
-                        "Nowe wersje z GitHub Releases. Każda paczka ma podpis sprawdzany \
-                         przed instalacją. Instalacja odbywa się po zamknięciu aplikacji, \
-                         gdy żaden agent nie pracuje.",
-                    )),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child(t::updates_intro()),
+                    ),
             )
             .child(status)
             .child(
@@ -537,7 +523,7 @@ impl Workspace {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.secondary_label)
-                            .child("Tryb"),
+                            .child(t::mode()),
                     )
                     .child(modes)
                     .child(div().text_xs().text_color(p.text_muted).child(explanation)),
@@ -554,7 +540,7 @@ impl Workspace {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.secondary_label)
-                                    .child(format!("Co nowego w {}", update.version)),
+                                    .child(t::whats_new(&update.version)),
                             )
                             .child(
                                 div()
@@ -582,7 +568,7 @@ fn preview(setup: AppUpdates) -> AppUpdates {
     struct Refuse;
     impl bc_engine::updates::UpdateInstaller for Refuse {
         fn apply(&self, _: &ReadyUpdate, _: bool) -> Result<(), bc_engine::UpdateError> {
-            Err(UpdateError::Verification("podgląd".into()))
+            Err(UpdateError::Verification("preview".into()))
         }
     }
     let Ok(kind) = std::env::var("BC_UI_UPDATE") else {
@@ -592,8 +578,7 @@ fn preview(setup: AppUpdates) -> AppUpdates {
         version: "0.2.2".into(),
         tag: "v0.2.2".into(),
         size: 24 * 1024 * 1024,
-        notes: "Aktualizacje instalują się po zamknięciu aplikacji.\nPoprawki w panelu plików."
-            .into(),
+        notes: "Updates install after the application closes.\nFixes in the file panel.".into(),
     };
     let ready = ReadyUpdate {
         summary: summary.clone(),
@@ -609,7 +594,7 @@ fn preview(setup: AppUpdates) -> AppUpdates {
         "ready" | "waiting" => UpdatePhase::Ready(ready),
         "available" => UpdatePhase::Available(summary),
         "failed" => UpdatePhase::Failed {
-            error: UpdateError::Network("brak połączenia z serwerem".into()),
+            error: UpdateError::Network("no connection to the server".into()),
             retry_in: Some(Duration::from_secs(8 * 60)),
         },
         _ => UpdatePhase::Disabled(DisabledReason::NoTrustedKey),
@@ -673,9 +658,11 @@ mod tests {
         };
         assert_eq!(
             describe(&state(downloading), true),
-            "Pobieranie wersji 0.3.0: 25%."
+            "Downloading version 0.3.0: 25%."
         );
-        assert!(describe(&state(UpdatePhase::Ready(ready.clone())), true).contains("przy wyjściu"));
+        assert!(
+            describe(&state(UpdatePhase::Ready(ready.clone())), true).contains("when you quit")
+        );
         assert!(describe(&state(UpdatePhase::Ready(ready.clone())), false).contains("p.nupkg"));
         assert!(
             describe(
@@ -685,13 +672,13 @@ mod tests {
                 }),
                 true
             )
-            .contains("uruchomi ponownie")
+            .contains("restarts")
         );
         let failed = UpdatePhase::Failed {
             error: UpdateError::Network("offline".into()),
             retry_in: Some(Duration::from_secs(600)),
         };
-        assert!(describe(&state(failed), true).ends_with("za 10 min."));
+        assert!(describe(&state(failed), true).ends_with("in 10 min."));
         assert_eq!(
             describe(
                 &state(UpdatePhase::Disabled(DisabledReason::DevelopmentBuild)),

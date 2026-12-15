@@ -27,6 +27,7 @@ use bc_engine::{
     PermissionRequest, Picks, Place, Profile, Session, SessionOptions, SessionPlan, Setting,
     StoredRun, ThreadInfo, ToolCall, Workdir,
 };
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     TitleBar,
     input::{InputEvent, InputState, TextareaState},
@@ -180,7 +181,8 @@ struct Turn {
     plain: String,
     tools: Vec<Used>,
     permissions: Vec<Asked>,
-    notice: Option<String>,
+    /// A function, so that it follows the language.
+    notice: Option<fn() -> &'static str>,
     /// First turn of a new agent session in a thread that already has turns.
     fresh_session: bool,
     /// Long outputs and diffs the user opened in full.
@@ -262,21 +264,13 @@ impl Asked {
     }
 }
 
-fn outcome_notice(status: RunStatus, empty: bool) -> Option<String> {
+fn outcome_notice(status: RunStatus, empty: bool) -> Option<fn() -> &'static str> {
     match status {
-        RunStatus::Finished(AgentOutcome::Completed) if empty => {
-            Some("Agent zakończył turę bez tekstu.".into())
-        }
+        RunStatus::Finished(AgentOutcome::Completed) if empty => Some(t::finished_without_text),
         RunStatus::Finished(AgentOutcome::Completed) => None,
-        RunStatus::Finished(AgentOutcome::Cancelled) => Some("Zatrzymano.".into()),
-        RunStatus::Finished(AgentOutcome::Failed) => {
-            Some("Agent przerwał odpowiedź lub osiągnął limit.".into())
-        }
-        RunStatus::Running | RunStatus::Cancelling | RunStatus::Interrupted => Some(
-            "Przerwano: agent lub aplikacja zakończyli pracę przed końcem odpowiedzi. \
-             Wiadomość nie zostanie wysłana ponownie."
-                .into(),
-        ),
+        RunStatus::Finished(AgentOutcome::Cancelled) => Some(t::stopped),
+        RunStatus::Finished(AgentOutcome::Failed) => Some(t::agent_failed),
+        RunStatus::Running | RunStatus::Cancelling | RunStatus::Interrupted => Some(t::interrupted),
     }
 }
 
@@ -508,7 +502,7 @@ impl Chat {
             return title.clone();
         }
         self.turns.first().map_or_else(
-            || "Nowa rozmowa".into(),
+            || t::new_chat().into(),
             |turn| {
                 turn.question
                     .lines()
@@ -571,26 +565,26 @@ impl Chat {
 
     fn status(&self) -> &'static str {
         let Some(session) = &self.session else {
-            return "Sesja tymczasowa";
+            return t::temporary_session();
         };
         if self.error.is_some() {
-            return "Rozłączono";
+            return t::disconnected();
         }
         if !session.ready() {
-            return "Łączenie…";
+            return t::connecting();
         }
         if session
             .current()
             .is_some_and(|r| r.status == RunStatus::Cancelling)
         {
-            return "Zatrzymywanie…";
+            return t::stopping();
         }
         if self.waiting_for_user() {
-            "Czeka na Twoją decyzję"
+            t::waiting_for_you()
         } else if self.busy() {
-            "Odpowiada…"
+            t::answering()
         } else {
-            "Połączono z adapterem"
+            t::connected()
         }
     }
 
@@ -630,7 +624,7 @@ impl Chat {
             if !session.busy()
                 && let Some(turn) = self.turns.last_mut()
             {
-                turn.notice = Some("Zatrzymano przed wysłaniem.".into());
+                turn.notice = Some(t::stopped_before_sending);
                 self.scroll.update(cx, |s, cx| s.remeasure(cx));
             }
         }
@@ -725,10 +719,7 @@ impl Chat {
                     })
                     .collect();
                 if !lost.is_empty() {
-                    self.setting_error = Some(format!(
-                        "Agent nie oferuje już wcześniejszego wyboru. Teraz: {}.",
-                        lost.join(", ")
-                    ));
+                    self.setting_error = Some(t::choice_gone(&lost.join(", ")));
                 }
                 take_options(&mut self.picks, &mut self.options, info.options.clone());
                 self.context = self.context.filter(|_| info.resumed);
@@ -1022,10 +1013,7 @@ impl Workspace {
                             s.scroll_to_end(cx);
                         });
                     }
-                    Err(error) => {
-                        chat.history =
-                            History::Failed(format!("Nie udało się wczytać rozmowy: {error:#}"))
-                    }
+                    Err(error) => chat.history = History::Failed(t::chat_not_loaded(&error)),
                 }
                 cx.notify();
             });
@@ -1183,7 +1171,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if let Err(error) = save.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.warning = Some(format!("Nie udało się zapisać motywu: {error:#}"));
+                    this.warning = Some(t::theme_not_saved(&error));
                     cx.notify();
                 });
             }
@@ -1214,7 +1202,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if let Err(error) = save.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.warning = Some(format!("Nie udało się zapisać modelu: {error:#}"));
+                    this.warning = Some(t::model_not_saved(&error));
                     cx.notify();
                 });
             }
@@ -1339,7 +1327,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Wybierz folder projektu".into()),
+            prompt: Some(t::choose_project_folder().into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -1623,11 +1611,7 @@ impl Workspace {
                     }
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.receive(
-                        key,
-                        Event::Disconnected("Utracono połączenie z agentem.".into()),
-                        cx,
-                    );
+                    this.receive(key, Event::Disconnected(t::connection_lost().into()), cx);
                     cx.notify();
                 });
             }));
@@ -1677,26 +1661,26 @@ fn saved_list(models: Vec<bc_engine::Choice>) -> Choices {
     }
 }
 
-/// Compact age for the sidebar: "teraz", "5 min", "3 h", "2 d", "3 tyg.",
-/// "5 mies.", "2 l.".
+/// Compact age for the sidebar: "now", "5 min", "3 h", "2 d", "3 wk",
+/// "5 mo", "2 y".
 fn ago(at: bc_engine::Millis) -> String {
     let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
     match minutes {
-        0 => "teraz".into(),
-        1..60 => format!("{minutes} min"),
+        0 => t::age_now().into(),
+        1..60 => t::age_minutes(&minutes),
         60..1440 => format!("{} h", minutes / 60),
         1440..10080 => format!("{} d", minutes / 1440),
-        10080..43200 => format!("{} tyg.", minutes / 10080),
-        43200..525600 => format!("{} mies.", minutes / 43200),
-        _ => format!("{} l.", minutes / 525600),
+        10080..43200 => t::age_weeks(&minutes / 10080),
+        43200..525600 => t::age_months(&minutes / 43200),
+        _ => t::age_years((minutes / 525600) as u64),
     }
 }
 
 fn setting_label(setting: Setting) -> &'static str {
     match setting {
-        Setting::Mode => "tryb",
-        Setting::Model => "model",
-        Setting::Effort => "wysiłek",
+        Setting::Mode => t::mode_name(),
+        Setting::Model => t::model_name(),
+        Setting::Effort => t::effort_name(),
     }
 }
 

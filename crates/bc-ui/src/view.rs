@@ -5,6 +5,7 @@ use crate::activity::{permission_card, tool_row};
 use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
 use crate::queue::held_mark;
 use crate::theme::{Palette, palette};
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -84,7 +85,7 @@ impl Workspace {
                 .map(|(messages, _)| messages)
                 .sum();
             let name = project.as_ref().map_or_else(
-                || "Rozmowy".to_owned(),
+                || t::chats().to_owned(),
                 |path| {
                     path.file_name().map_or_else(
                         || path.display().to_string(),
@@ -128,7 +129,7 @@ impl Workspace {
                         .child(mark)
                         .child(div().flex_1().min_w_0().truncate().child(name))
                         .when(collapsed && held > 0, |s| {
-                            let hint = "Wstrzymane wiadomości w kolejkach rozmów.".to_owned();
+                            let hint = t::held_messages().to_owned();
                             s.child(held_mark(("held-group", index), held, hint, &p))
                         })
                         .when(collapsed, |s| {
@@ -165,15 +166,9 @@ impl Workspace {
                 })
         };
         let (theme_icon, theme_hint) = match self.color_mode {
-            ColorMode::System => (
-                Glyph::Monitor,
-                "Motyw systemowy. Kliknij, żeby włączyć jasny.",
-            ),
-            ColorMode::Light => (Glyph::Sun, "Motyw jasny. Kliknij, żeby włączyć ciemny."),
-            ColorMode::Dark => (
-                Glyph::Moon,
-                "Motyw ciemny. Kliknij, żeby wrócić do systemowego.",
-            ),
+            ColorMode::System => (Glyph::Monitor, t::system_theme()),
+            ColorMode::Light => (Glyph::Sun, t::light_theme()),
+            ColorMode::Dark => (Glyph::Moon, t::dark_theme()),
         };
         v_flex()
             .w(px(SIDEBAR))
@@ -187,14 +182,14 @@ impl Workspace {
             .pb_2()
             .gap_px()
             .child(
-                action_row("new", Glyph::SquarePen, "Nowa rozmowa", new_hint, &p)
+                action_row("new", Glyph::SquarePen, t::new_chat(), new_hint, &p)
                     .on_click(cx.listener(|this, _, w, cx| this.new_chat(w, cx))),
             )
             .child(
                 action_row(
                     "open-folder",
                     Glyph::FolderOpen,
-                    "Otwórz folder…",
+                    t::menu_open_folder(),
                     open_hint,
                     &p,
                 )
@@ -215,10 +210,16 @@ impl Workspace {
                 h_flex()
                     .gap_1()
                     .child(
-                        action_row("settings", Glyph::Settings, "Ustawienia", settings_hint, &p)
-                            .flex_1()
-                            .when(self.settings_open, |s| s.bg(p.row_selected))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(None, cx))),
+                        action_row(
+                            "settings",
+                            Glyph::Settings,
+                            t::settings(),
+                            settings_hint,
+                            &p,
+                        )
+                        .flex_1()
+                        .when(self.settings_open, |s| s.bg(p.row_selected))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(None, cx))),
                     )
                     .child(
                         Button::new("theme")
@@ -265,7 +266,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
             .when_some(chat.held(), |s, (count, reason)| {
-                let hint = format!("Kolejka wstrzymana. {reason}");
+                let hint = t::queue_paused_reason(&reason);
                 s.child(held_mark(("held", chat.key), count, hint, p))
             })
             .child(
@@ -301,7 +302,7 @@ impl Workspace {
                                         .ghost()
                                         .xsmall()
                                         .icon(Icon::new(Glyph::Archive))
-                                        .tooltip("Archiwizuj rozmowę")
+                                        .tooltip(t::archive_chat())
                                         .on_click(cx.listener(move |this, _, w, cx| {
                                             cx.stop_propagation();
                                             this.close(i, w, cx);
@@ -361,7 +362,7 @@ impl Workspace {
                         (Some(path), Some(name)) => self.project_mark(path, &name, 18., cx),
                         _ => Icon::new(Glyph::MessageSquare).small().into_any_element(),
                     })
-                    .child(chat.folder_name().unwrap_or_else(|| "Bez projektu".into())),
+                    .child(chat.folder_name().unwrap_or_else(|| t::no_project().into())),
             )
             .child(div().text_color(p.secondary_label).child("/"))
             .child(
@@ -410,9 +411,9 @@ impl Workspace {
                     .icon(Icon::new(Glyph::FolderTree))
                     .selected(self.files_open)
                     .tooltip(if cfg!(target_os = "macos") {
-                        "Pliki (⌘⇧E)"
+                        t::files_mac()
                     } else {
-                        "Pliki (Ctrl+Shift+E)"
+                        t::files_ctrl()
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
             )
@@ -448,7 +449,7 @@ impl Workspace {
                 div()
                     .max_w(px(180.))
                     .truncate()
-                    .child(chat.folder_name().unwrap_or_else(|| "Bez projektu".into())),
+                    .child(chat.folder_name().unwrap_or_else(|| t::no_project().into())),
             );
         let settings: Vec<AnyElement> = [Setting::Model, Setting::Effort, Setting::Mode]
             .into_iter()
@@ -524,7 +525,7 @@ impl Workspace {
                                 Button::new("enqueue")
                                     .outline()
                                     .small()
-                                    .label("Dodaj do kolejki")
+                                    .label(t::add_to_queue())
                                     .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
                             )
                         })
@@ -605,11 +606,11 @@ impl Workspace {
             (Some(id), Some(list)) => short_name(list, list.name_of(id)).to_owned(),
             (Some(id), None) => self.saved_name(setting, id).unwrap_or_else(|| id.clone()),
             (None, _) => match setting {
-                Setting::Mode => "Tryb agenta".into(),
+                Setting::Mode => t::agent_mode().into(),
                 // The agent names its model once a session opens; the logo
                 // already says whose it is.
-                Setting::Model => "Wybierz model".into(),
-                Setting::Effort => "Wysiłek".into(),
+                Setting::Model => t::choose_model().into(),
+                Setting::Effort => t::effort().into(),
             },
         };
         let switching = chat.session.as_ref().is_some_and(Session::switching);
@@ -639,7 +640,7 @@ impl Workspace {
                             .max_w(px(if model { 200. } else { 124. }))
                             .truncate()
                             .child(if switching && !model {
-                                "Zmiana…".into()
+                                t::changing().into()
                             } else {
                                 label
                             }),
@@ -648,13 +649,13 @@ impl Workspace {
             )
             .disabled(!editable)
             .tooltip(match (setting, &list, editable) {
-                (_, _, false) => "Ustawienie można zmienić między turami.",
-                (Setting::Mode, ..) => "Tryb pracy agenta",
-                (Setting::Model, ..) => "Wybierz dostawcę i model",
+                (_, _, false) => t::between_turns(),
+                (Setting::Mode, ..) => t::agent_mode_hint(),
+                (Setting::Model, ..) => t::choose_provider_model(),
                 (Setting::Effort, ..) if current.as_deref() == Some("default") => {
-                    "Wysiłek rozumowania dobiera agent i nie podaje poziomu"
+                    t::effort_by_agent()
                 }
-                (Setting::Effort, ..) => "Wysiłek rozumowania",
+                (Setting::Effort, ..) => t::reasoning_effort(),
             });
         if !editable {
             return Some(trigger.into_any_element());
@@ -672,15 +673,13 @@ impl Workspace {
         let search = (model && list.as_ref().is_some_and(|l| l.choices.len() > 8))
             .then(|| self.model_search.clone());
         let unavailable = if catalog.connecting() {
-            format!("Pobieranie modeli · {agent_name}…")
+            t::loading_models(&agent_name)
         } else if let Some(error) = &catalog.error {
-            format!(
-                "Nie udało się połączyć z {agent_name}. Kliknij dostawcę, żeby spróbować ponownie. {error}"
-            )
+            t::provider_unreachable(&agent_name, &error)
         } else if model {
-            format!("{agent_name} nie udostępnia listy modeli dla tej sesji.")
+            t::no_model_list(&agent_name)
         } else {
-            format!("Pobieranie ustawień · {agent_name}…")
+            t::loading_settings(&agent_name)
         };
         // The saved list stays usable when the agent cannot be reached.
         let offline = catalog
@@ -739,7 +738,7 @@ impl Workspace {
                                     .pb_1()
                                     .text_xs()
                                     .text_color(p.text_muted)
-                                    .child("Wybór modelu rozpocznie nową rozmowę w tym projekcie."),
+                                    .child(t::model_starts_chat()),
                             )
                         });
                     }
@@ -863,7 +862,7 @@ impl Workspace {
                                 .pb_1()
                                 .text_xs()
                                 .text_color(p.secondary_label)
-                                .child("Tryby tego agenta. Zgody na narzędzia nadal pyta agent."),
+                                .child(t::modes_hint()),
                         )
                     })
                     .when_some(search.as_ref(), |s, search| {
@@ -901,7 +900,7 @@ impl Workspace {
                                         .py_2()
                                         .text_sm()
                                         .text_color(p.text_muted)
-                                        .child("Brak pasujących modeli."),
+                                        .child(t::no_models()),
                                 )
                             }),
                     )
@@ -991,9 +990,7 @@ impl Workspace {
                                     .text_xs()
                                     .text_color(p.secondary_label)
                                     .child(Icon::new(Glyph::Info).xsmall())
-                                    .child(
-                                        "Nowa sesja agenta: nie zna wcześniejszych wiadomości z tej rozmowy.",
-                                    ),
+                                    .child(t::fresh_session()),
                             )
                         })
                         .children(shown)
@@ -1007,40 +1004,47 @@ impl Workspace {
                                     .child(chat.status()),
                             )
                         })
-                        .when_some(turn.notice.clone(), |s, text| {
+                        .when_some(turn.notice.map(|text| text()), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })
-                        .when(finished && (!plain.is_empty() || usage::reported(turn, spend)), |s| {
-                            s.child(
-                                h_flex()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(p.secondary_label)
-                                    .child(agent_mark(chat.profile.name, 12., &p))
-                                    .child(
-                                        div()
-                                            .mr_0p5()
-                                            .child(agent_label(chat.profile.name).to_owned()),
-                                    )
-                                    .children(usage::reply(turn, ix, spend))
-                                    .when(!plain.is_empty(), |s| s.child(
-                                        Button::new(("copy", ix))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(Icon::new(Glyph::Copy))
-                                            .tooltip("Kopiuj odpowiedź")
-                                            .on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    plain.clone(),
-                                                ))
-                                            }),
-                                    )),
-                            )
-                        }),
+                        .when(
+                            finished && (!plain.is_empty() || usage::reported(turn, spend)),
+                            |s| {
+                                s.child(
+                                    h_flex()
+                                        .gap_1()
+                                        .text_xs()
+                                        .text_color(p.secondary_label)
+                                        .child(agent_mark(chat.profile.name, 12., &p))
+                                        .child(
+                                            div()
+                                                .mr_0p5()
+                                                .child(agent_label(chat.profile.name).to_owned()),
+                                        )
+                                        .children(usage::reply(turn, ix, spend))
+                                        .when(!plain.is_empty(), |s| {
+                                            s.child(
+                                                Button::new(("copy", ix))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(Icon::new(Glyph::Copy))
+                                                    .tooltip(t::copy_answer())
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                plain.clone(),
+                                                            ),
+                                                        )
+                                                    }),
+                                            )
+                                        }),
+                                )
+                            },
+                        ),
                 )
                 .into_any_element()
         })
-        .with_jump_button_label("Na dół")
+        .with_jump_button_label(t::jump_down())
         .size_full()
         .into_any_element()
     }
@@ -1072,18 +1076,14 @@ impl Workspace {
                         .min_w_0()
                         .text_sm()
                         .text_color(p.text)
-                        .child(format!(
-                            "{} jest wyłączony. Historia tej rozmowy zostaje, ale nowych \
-                             wiadomości nie wyślesz, dopóki go nie włączysz.",
-                            agent_label(profile.name)
-                        )),
+                        .child(t::provider_disabled(&agent_label(profile.name))),
                 )
                 .child(
                     Button::new("disabled-settings")
                         .outline()
                         .small()
                         .icon(Icon::new(Glyph::Settings))
-                        .label("Otwórz ustawienia")
+                        .label(t::open_settings())
                         .on_click(cx.listener(move |this, _, _, cx| this.open_settings(index, cx))),
                 ),
         )
@@ -1117,7 +1117,7 @@ impl Render for Workspace {
         let chat = &self.chats[self.active];
         let empty = !chat.started();
         let loading = match &chat.history {
-            History::NotLoaded | History::Loading(_) => Some("Wczytywanie rozmowy…".to_owned()),
+            History::NotLoaded | History::Loading(_) => Some(t::loading_chat().to_owned()),
             History::Failed(error) => Some(error.clone()),
             History::Ready => None,
         };
@@ -1126,16 +1126,16 @@ impl Render for Workspace {
             .clone()
             .map(|error| {
                 let next = if chat.queues() {
-                    "Wznowienie kolejki"
+                    t::resuming_queue()
                 } else {
-                    "Następna wiadomość"
+                    t::next_message()
                 };
-                format!("{error} {next} uruchomi nową sesję agenta.")
+                t::starts_session(&error, &next)
             })
             .or_else(|| chat.setting_error.clone());
         let intro = match chat.folder_name() {
-            Some(folder) => format!("Agent będzie pracował w folderze {folder}."),
-            None => "Kliknij logo pod wiadomością, żeby wybrać dostawcę i model.".to_owned(),
+            Some(folder) => t::works_in_folder(&folder),
+            None => t::pick_hint().to_owned(),
         };
         v_flex()
             .size_full()
@@ -1185,7 +1185,7 @@ impl Render for Workspace {
                                                 .mb_1()
                                                 .text_size(px(26.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Od czego zaczynamy?"),
+                                                .child(t::welcome()),
                                         )
                                         .child(
                                             div()

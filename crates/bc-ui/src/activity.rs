@@ -4,6 +4,7 @@ use super::*;
 use crate::diff::{Mark, diff};
 use crate::theme::{Palette, palette};
 use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -196,7 +197,7 @@ fn contents(blocks: &[Block], id: usize, limit: usize, p: &Palette, cx: &App) ->
                             .text_color(p.secondary_label)
                             .child(div().min_w_0().child(path))
                             .when(block.new_file, |s| {
-                                s.child(div().flex_shrink_0().child("nowy plik"))
+                                s.child(div().flex_shrink_0().child(t::new_file()))
                             }),
                     )
                 })
@@ -337,7 +338,7 @@ fn show_all(
         Button::new(("show-all", id))
             .ghost()
             .xsmall()
-            .label(format!("Pokaż całość (linie: {total})"))
+            .label(t::show_whole(&total))
             .on_click(move |_, _, cx| {
                 change(&view, spot, cx, |turn| {
                     turn.shown_whole.insert(id);
@@ -362,7 +363,7 @@ pub(crate) fn permission_card(
         let (icon, color, label) = match &asked.choice {
             Some((label, true)) => (Glyph::CircleCheck, p.success_foreground, label.clone()),
             Some((label, false)) => (Glyph::Ban, p.text_muted, label.clone()),
-            None => (Glyph::Ban, p.text_muted, "Anulowano".to_owned()),
+            None => (Glyph::Ban, p.text_muted, t::cancelled().to_owned()),
         };
         return h_flex()
             .w_full()
@@ -420,7 +421,7 @@ pub(crate) fn permission_card(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.warning_foreground)
                 .child(Icon::new(Glyph::CircleAlert).small())
-                .child("Agent prosi o zgodę"),
+                .child(t::agent_asks()),
         )
         .child(
             div()
@@ -452,7 +453,7 @@ pub(crate) fn permission_card(
                         .gap_1()
                         .text_xs()
                         .font_family(mono.clone())
-                        .child(div().text_color(p.secondary_label).child("Argumenty"))
+                        .child(div().text_color(p.secondary_label).child(t::arguments()))
                         .child(
                             div()
                                 .w_full()

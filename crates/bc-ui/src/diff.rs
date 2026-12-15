@@ -1,5 +1,6 @@
 //! A small line diff for the changes an agent proposes or makes.
 
+use bc_i18n::ui as t;
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 3;
 /// Above this many line pairs the changed block is shown as removed, then added.
@@ -70,7 +71,7 @@ pub(crate) fn diff(old: Option<&str>, new: &str) -> Diff {
 }
 
 fn gap(lines: usize) -> (Mark, String) {
-    (Mark::Gap, format!("⋯ bez zmian: {lines}"))
+    (Mark::Gap, t::unchanged_lines(&lines))
 }
 
 /// Longest common subsequence of the part that differs at both ends.

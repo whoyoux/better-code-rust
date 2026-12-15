@@ -19,4 +19,614 @@ messages! {
     key_placeholder => { en: "Type or paste an API key", pl: "Wpisz lub wklej klucz API" }
     write_message => { en: "Write a message…", pl: "Napisz wiadomość…" }
     search_model => { en: "Search models…", pl: "Szukaj modelu…" }
+
+    // activity.rs
+    new_file => { en: "new file", pl: "nowy plik" }
+    show_whole(total) => { en: "Show all (lines: {total})", pl: "Pokaż całość (linie: {total})" }
+    cancelled => { en: "Cancelled", pl: "Anulowano" }
+    agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
+    arguments => { en: "Arguments", pl: "Argumenty" }
+
+    // diff.rs
+    unchanged_lines(lines) => { en: "⋯ unchanged: {lines}", pl: "⋯ bez zmian: {lines}" }
+
+    // failure.rs
+    startup_error_title => {
+        en: "Better Code · startup error",
+        pl: "Better Code · błąd uruchomienia",
+    }
+    close => { en: "Close", pl: "Zamknij" }
+
+    // files.rs
+    binary_file => {
+        en: "Binary file, or text not encoded as UTF-8.",
+        pl: "Plik binarny albo w kodowaniu innym niż UTF-8.",
+    }
+    file_too_large => { en: "The file is larger than 2 MB.", pl: "Plik jest większy niż 2 MB." }
+    loading => { en: "Loading…", pl: "Wczytywanie…" }
+    no_agent_files => {
+        en: "The agent has not created any files yet.",
+        pl: "Agent nie utworzył jeszcze żadnych plików.",
+    }
+    empty_folder => { en: "The folder is empty.", pl: "Folder jest pusty." }
+    back_to_files => { en: "Back to the file list", pl: "Wróć do listy plików" }
+    empty_file => { en: "The file is empty.", pl: "Plik jest pusty." }
+    chat_files => { en: "Chat files", pl: "Pliki rozmowy" }
+    refresh => { en: "Refresh", pl: "Odśwież" }
+
+    // identity.rs
+    about_claude => {
+        en: "Runs the Claude Code installed on this computer",
+        pl: "Uruchamia lokalnie zainstalowany Claude Code",
+    }
+    about_codex => {
+        en: "Runs OpenAI's Codex installed on this computer",
+        pl: "Uruchamia lokalnie zainstalowany Codex od OpenAI",
+    }
+    about_kilo => {
+        en: "Runs the Kilo Code CLI installed on this computer",
+        pl: "Uruchamia lokalnie zainstalowany Kilo Code CLI",
+    }
+    about_acp => {
+        en: "An ACP agent that runs on this computer",
+        pl: "Agent ACP uruchamiany lokalnie",
+    }
+    terms_anthropic => { en: "Anthropic terms", pl: "Warunki Anthropic" }
+    terms_claude_code => {
+        en: "Claude Code: legal and compliance",
+        pl: "Claude Code: zasady prawne i zgodność",
+    }
+    terms_openai => { en: "OpenAI terms", pl: "Warunki OpenAI" }
+    terms_kilo => { en: "Kilo Code terms", pl: "Warunki Kilo Code" }
+
+    // lib.rs
+    finished_without_text => {
+        en: "The agent finished its turn without any text.",
+        pl: "Agent zakończył turę bez tekstu.",
+    }
+    stopped => { en: "Stopped.", pl: "Zatrzymano." }
+    agent_failed => {
+        en: "The agent stopped its answer or reached a limit.",
+        pl: "Agent przerwał odpowiedź lub osiągnął limit.",
+    }
+    interrupted => {
+        en: "Interrupted: the agent or the application quit before the end of the answer. The message will not be sent again.",
+        pl: "Przerwano: agent lub aplikacja zakończyli pracę przed końcem odpowiedzi. Wiadomość nie zostanie wysłana ponownie.",
+    }
+    new_chat => { en: "New chat", pl: "Nowa rozmowa" }
+    temporary_session => { en: "Temporary session", pl: "Sesja tymczasowa" }
+    disconnected => { en: "Disconnected", pl: "Rozłączono" }
+    connecting => { en: "Connecting…", pl: "Łączenie…" }
+    stopping => { en: "Stopping…", pl: "Zatrzymywanie…" }
+    waiting_for_you => { en: "Waiting for your decision", pl: "Czeka na Twoją decyzję" }
+    answering => { en: "Answering…", pl: "Odpowiada…" }
+    connected => { en: "Connected to the adapter", pl: "Połączono z adapterem" }
+    stopped_before_sending => { en: "Stopped before sending.", pl: "Zatrzymano przed wysłaniem." }
+    choice_gone(now) => {
+        en: "The agent no longer offers the earlier choice. Now: {now}.",
+        pl: "Agent nie oferuje już wcześniejszego wyboru. Teraz: {now}.",
+    }
+    chat_not_loaded(error) => {
+        en: "The chat could not be loaded: {error:#}",
+        pl: "Nie udało się wczytać rozmowy: {error:#}",
+    }
+    theme_not_saved(error) => {
+        en: "The theme was not saved: {error:#}",
+        pl: "Nie udało się zapisać motywu: {error:#}",
+    }
+    model_not_saved(error) => {
+        en: "The model was not saved: {error:#}",
+        pl: "Nie udało się zapisać modelu: {error:#}",
+    }
+    choose_project_folder => { en: "Choose a project folder", pl: "Wybierz folder projektu" }
+    connection_lost => {
+        en: "Lost connection to the agent.",
+        pl: "Utracono połączenie z agentem.",
+    }
+    age_minutes(minutes) => { en: "{minutes} min", pl: "{minutes} min" }
+    age_weeks(weeks) => { en: "{weeks} wk", pl: "{weeks} tyg." }
+    age_months(months) => { en: "{months} mo", pl: "{months} mies." }
+    effort_name => { en: "effort", pl: "wysiłek" }
+
+    // menus.rs
+    menu_settings => { en: "Settings…", pl: "Ustawienia…" }
+    menu_hide => { en: "Hide Better Code", pl: "Ukryj Better Code" }
+    menu_hide_others => { en: "Hide Others", pl: "Ukryj pozostałe" }
+    menu_show_all => { en: "Show All", pl: "Pokaż wszystkie" }
+    menu_quit => { en: "Quit Better Code", pl: "Zakończ Better Code" }
+    menu_file => { en: "File", pl: "Plik" }
+    menu_open_folder => { en: "Open Folder…", pl: "Otwórz folder…" }
+    menu_close_window => { en: "Close Window", pl: "Zamknij okno" }
+    menu_edit => { en: "Edit", pl: "Edycja" }
+    menu_undo => { en: "Undo", pl: "Cofnij" }
+    menu_redo => { en: "Redo", pl: "Przywróć" }
+    menu_cut => { en: "Cut", pl: "Wytnij" }
+    menu_copy => { en: "Copy", pl: "Kopiuj" }
+    menu_paste => { en: "Paste", pl: "Wklej" }
+    menu_select_all => { en: "Select All", pl: "Zaznacz wszystko" }
+    menu_window => { en: "Window", pl: "Okno" }
+    menu_minimize => { en: "Minimize", pl: "Minimalizuj" }
+    menu_zoom => { en: "Zoom", pl: "Powiększ" }
+
+    // queue.rs
+    already_sent => {
+        en: "This message was already sent or removed.",
+        pl: "Ta wiadomość została już wysłana lub usunięta.",
+    }
+    chat_not_saved_yet => {
+        en: "The chat is not saved yet.",
+        pl: "Rozmowa nie jest jeszcze zapisana.",
+    }
+    not_queued(reason) => {
+        en: "The message was not added to the queue. {reason}",
+        pl: "Nie dodano wiadomości do kolejki. {reason}",
+    }
+    queue_not_saved(error) => {
+        en: "The change to the queue was not saved: {error:#}",
+        pl: "Nie udało się zapisać zmiany w kolejce: {error:#}",
+    }
+    queue_count(count) => { en: "Queue: {count}", pl: "Kolejka: {count}" }
+    resuming => { en: "Resuming…", pl: "Wznawianie…" }
+    queue_paused(reason) => { en: "Paused. {reason}", pl: "Wstrzymana. {reason}" }
+    queue_next => {
+        en: "The next one is sent when the answer ends.",
+        pl: "Następna wyśle się po zakończeniu odpowiedzi.",
+    }
+    resume => { en: "Resume", pl: "Wznów" }
+    edit => { en: "Edit", pl: "Zmień" }
+    remove_from_queue => { en: "Remove from the queue", pl: "Usuń z kolejki" }
+    edit_not_saved(sent) => {
+        en: "{sent} The change was not saved.",
+        pl: "{sent} Zmiana nie została zapisana.",
+    }
+    discard_change => { en: "Discard change", pl: "Odrzuć zmianę" }
+    cancel => { en: "Cancel", pl: "Anuluj" }
+    move_to_composer => { en: "Move to the message field", pl: "Przenieś do pola wiadomości" }
+    save => { en: "Save", pl: "Zapisz" }
+
+    // settings.rs
+    not_affiliated => {
+        en: "Better Code is not affiliated with Anthropic, OpenAI or Kilo Code. Prompts go directly to the provider you choose, under its terms.",
+        pl: "Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają bezpośrednio do wybranego dostawcy na jego warunkach.",
+    }
+    providers => { en: "Providers", pl: "Dostawcy" }
+    appearance => { en: "Appearance", pl: "Wygląd" }
+    updates => { en: "Updates", pl: "Aktualizacje" }
+    checking => { en: "Checking…", pl: "Sprawdzanie…" }
+    checking_detail => {
+        en: "Checking Node.js, the adapter and the sign-in.",
+        pl: "Sprawdzam Node.js, adapter i logowanie.",
+    }
+    provider_off => { en: "Off", pl: "Wyłączony" }
+    provider_off_detail => {
+        en: "Not offered in the model menu and starts no new chats.",
+        pl: "Nie pojawia się w wyborze modelu i nie zaczyna nowych rozmów.",
+    }
+    node_too_old(node, version) => {
+        en: "Node.js {node}+ is missing (found {version})",
+        pl: "Brak Node.js {node}+ (znaleziono {version})",
+    }
+    node_too_old_detail(node) => {
+        en: "Install Node.js {node} or newer and check again.",
+        pl: "Zainstaluj Node.js {node} lub nowszy i sprawdź ponownie.",
+    }
+    node_missing(node) => { en: "Node.js {node}+ is missing", pl: "Brak Node.js {node}+" }
+    node_missing_detail(node) => {
+        en: "Node.js was not found. Install version {node} or newer and check again.",
+        pl: "Nie znaleziono Node.js. Zainstaluj wersję {node} lub nowszą i sprawdź ponownie.",
+    }
+    not_installed => { en: "Not installed", pl: "Nie zainstalowano" }
+    not_installed_detail => {
+        en: "The adapter is not installed in the application's folder.",
+        pl: "Adapter nie jest zainstalowany w katalogu aplikacji.",
+    }
+    not_signed_in => { en: "Not signed in", pl: "Niezalogowany" }
+    sign_in_or_key => {
+        en: "Enter an API key or sign in with the provider's tool.",
+        pl: "Podaj klucz API lub zaloguj się narzędziem dostawcy.",
+    }
+    sign_in_with_tool => {
+        en: "Sign in with the provider's tool.",
+        pl: "Zaloguj się narzędziem dostawcy.",
+    }
+    needs_attention => { en: "Needs attention", pl: "Wymaga uwagi" }
+    key_saved => { en: "Key saved", pl: "Klucz zapisany" }
+    api_key => { en: "API key", pl: "Klucz API" }
+    ready => { en: "Ready", pl: "Gotowy" }
+    signed_in => { en: "Signed in", pl: "Zalogowano" }
+    checked_now => { en: "Checked just now", pl: "Sprawdzono przed chwilą" }
+    checked_minutes(minutes) => {
+        en: "Checked {minutes} min ago",
+        pl: "Sprawdzono {minutes} min temu",
+    }
+    checked_hours(hours) => { en: "Checked {hours} h ago", pl: "Sprawdzono {hours} godz. temu" }
+    checked_yesterday => { en: "Checked yesterday", pl: "Sprawdzono wczoraj" }
+    check_failed(error) => {
+        en: "The status could not be checked: {error:#}",
+        pl: "Nie udało się sprawdzić stanu: {error:#}",
+    }
+    setting_not_saved(error) => {
+        en: "The setting was not saved: {error:#}",
+        pl: "Nie udało się zapisać ustawienia: {error:#}",
+    }
+    installed_checking => {
+        en: "Installed. Checking the status…",
+        pl: "Zainstalowano. Sprawdzam stan…",
+    }
+    install_cancelled => { en: "Installation cancelled.", pl: "Instalację anulowano." }
+    finish_sign_in => {
+        en: "Finish signing in using the terminal window, then click “Check again”.",
+        pl: "Dokończ logowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
+    }
+    no_terminal_sign_in => {
+        en: "The terminal could not be opened. Run this command yourself, then click “Check again”.",
+        pl: "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, potem kliknij „Sprawdź ponownie”.",
+    }
+    signed_in_checking => {
+        en: "Signed in. Checking the status…",
+        pl: "Zalogowano. Sprawdzam stan…",
+    }
+    signed_out => { en: "Signed out.", pl: "Wylogowano." }
+    finish_sign_out => {
+        en: "Finish signing out using the terminal window, then click “Check again”.",
+        pl: "Dokończ wylogowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
+    }
+    back_to_chat => { en: "Back to the chat", pl: "Wróć do rozmowy" }
+    settings => { en: "Settings", pl: "Ustawienia" }
+    providers_intro => {
+        en: "Turn on a provider, install its adapter and choose how to sign in.",
+        pl: "Włącz dostawcę, zainstaluj adapter i wybierz sposób logowania.",
+    }
+    theme_choice_not_saved(error) => {
+        en: "The choice was not saved in settings.json: {error}",
+        pl: "Nie zapisano wyboru w settings.json: {error}",
+    }
+    appearance_intro => {
+        en: "Themes for dark and light mode. The choice applies at once; the theme of the other mode applies when you switch the color mode. Your own themes are JSON files in the themes folder of the configuration folder.",
+        pl: "Motyw dla trybu ciemnego i jasnego. Wybór działa od razu. Drugi tryb zastosuje się po przełączeniu trybu kolorów. Własne motywy to pliki JSON w folderze themes w katalogu konfiguracji.",
+    }
+    reload => { en: "Reload", pl: "Wczytaj ponownie" }
+    themes_problem => {
+        en: "Some of it could not be loaded. The previous colors were kept.",
+        pl: "Nie wszystko udało się wczytać. Zachowano poprzednie kolory.",
+    }
+    dark_mode => { en: "Dark mode", pl: "Tryb ciemny" }
+    light_mode => { en: "Light mode", pl: "Tryb jasny" }
+    builtin_theme(id) => { en: "{id} · built in", pl: "{id} · wbudowany" }
+    turn_provider_off => { en: "Turn the provider off", pl: "Wyłącz dostawcę" }
+    turn_provider_on => { en: "Turn the provider on", pl: "Włącz dostawcę" }
+    download_node => { en: "Download Node.js from nodejs.org", pl: "Pobierz Node.js z nodejs.org" }
+    turn_on_to_check => {
+        en: "Turn it on with the switch in the list to check the installation and sign-in.",
+        pl: "Włącz go przełącznikiem na liście, aby sprawdzić instalację i logowanie.",
+    }
+    check_again => { en: "Check again", pl: "Sprawdź ponownie" }
+    full_check => {
+        en: "Full check: opens a trial session without a prompt",
+        pl: "Pełne sprawdzenie: otwiera próbną sesję bez promptu",
+    }
+    install_question(label) => {
+        en: "Install the {label} adapter?",
+        pl: "Zainstalować adapter {label}?",
+    }
+    install_explained => {
+        en: "Better Code will run this command in a temporary folder. If it succeeds, the adapter moves to the target folder. Nothing is added to the global npm packages.",
+        pl: "Better Code uruchomi to polecenie w folderze tymczasowym. Po udanej instalacji przeniesie adapter do folderu docelowego. Nic nie trafia do globalnych pakietów npm.",
+    }
+    target_folder => { en: "Target folder:", pl: "Folder docelowy:" }
+    provider_terms_apply => {
+        en: "The adapter and the agent are subject to the provider's terms:",
+        pl: "Adapter i agent działają na warunkach dostawcy:",
+    }
+    install => { en: "Install", pl: "Zainstaluj" }
+    installing => {
+        en: "Installing… npm is downloading the pinned package versions.",
+        pl: "Instalowanie… npm pobiera przypięte wersje pakietów.",
+    }
+    reinstall => { en: "Reinstall", pl: "Zainstaluj ponownie" }
+    shows_command => {
+        en: "Shows the command before running it",
+        pl: "Pokaże polecenie przed uruchomieniem",
+    }
+    reinstall_hint => {
+        en: "Repairs a broken installation with the pinned adapter version.",
+        pl: "Naprawia uszkodzoną instalację przypiętą wersją adaptera.",
+    }
+    installation => { en: "Installation", pl: "Instalacja" }
+    adapter_not_installed => { en: "not installed", pl: "nie zainstalowano" }
+    old_installation => {
+        en: "An older, shared installation (agents/v1). Reinstalling moves the provider to its own folder.",
+        pl: "Starsza, wspólna instalacja (agents/v1). Ponowna instalacja przeniesie dostawcę do jego własnego folderu.",
+    }
+    kilo_key_hint => {
+        en: "Enter a Kilo Gateway key. A saved Kilo sign-in takes precedence. While a key is saved, Kilo ignores the project's configuration.",
+        pl: "Wpisz klucz Kilo Gateway. Zapisane logowanie Kilo ma pierwszeństwo. Gdy klucz jest zapisany, Kilo pomija konfigurację projektu.",
+    }
+    delete_key_question(label) => {
+        en: "Delete the API key for {label} from the system credential store?",
+        pl: "Usunąć klucz API dla {label} z systemowego magazynu kluczy?",
+    }
+    delete_key => { en: "Delete key", pl: "Usuń klucz" }
+    delete => { en: "Delete", pl: "Usuń" }
+    saving_changes => { en: "Saving changes…", pl: "Zapisywanie zmian…" }
+    no_key => { en: "No key", pl: "Brak klucza" }
+    key_storage => {
+        en: " · System credential store. Changes apply to new connections.",
+        pl: " · Systemowy magazyn kluczy. Zmiany dotyczą nowych połączeń.",
+    }
+    kilo_use_key => {
+        en: "To use the key instead of the account, sign out in a terminal with kilo auth logout.",
+        pl: "Aby użyć klucza zamiast konta, wyloguj się w terminalu poleceniem kilo auth logout.",
+    }
+    key_in_use => {
+        en: "The adapter will use the API key for new connections. To go back to signing in with an account, delete the key.",
+        pl: "Adapter użyje klucza API przy nowym połączeniu. Aby wrócić do logowania przez konto, usuń klucz.",
+    }
+    sign_in_section => { en: "Sign-in", pl: "Logowanie" }
+    signed_in_hint => {
+        en: "Signed in. The provider's tool keeps the sign-in data, not Better Code.",
+        pl: "Zalogowano. Dane logowania przechowuje narzędzie dostawcy, nie Better Code.",
+    }
+    sign_in_hint => {
+        en: "The provider's tool signs you in, its own way. Better Code does not see your sign-in data.",
+        pl: "Logowanie wykonuje narzędzie dostawcy, jego własnym przepływem. Better Code nie widzi Twoich danych logowania.",
+    }
+    sign_in_question(method) => { en: "Sign in: {method}?", pl: "Zalogować: {method}?" }
+    opens_terminal => {
+        en: "A terminal window will open with this command of the provider:",
+        pl: "Otworzy się okno terminala z tym poleceniem dostawcy:",
+    }
+    open_terminal => { en: "Open terminal", pl: "Otwórz terminal" }
+    finish_in_browser(label) => {
+        en: "Finish signing in using the browser that {label} opened…",
+        pl: "Dokończ logowanie w przeglądarce, którą otworzył {label}…",
+    }
+    opening_terminal => { en: "Opening the terminal…", pl: "Otwieranie terminala…" }
+    sign_out_question(label) => {
+        en: "Sign out of {label} on this computer?",
+        pl: "Wylogować {label} na tym komputerze?",
+    }
+    sign_out_explained => {
+        en: "Your chats stay. New messages will need you to sign in again.",
+        pl: "Rozmowy zostaną. Nowe wiadomości będą wymagały ponownego logowania.",
+    }
+    sign_out => { en: "Sign out", pl: "Wyloguj" }
+    signing_out => { en: "Signing out…", pl: "Wylogowywanie…" }
+    sign_in_terminal => { en: "Sign in via terminal", pl: "Zaloguj w terminalu" }
+    sign_in => { en: "Sign in", pl: "Zaloguj" }
+    sign_out_with_tool => {
+        en: "You sign out with the provider's tool.",
+        pl: "Wylogujesz się narzędziem dostawcy.",
+    }
+    copy_command => { en: "Copy command", pl: "Kopiuj polecenie" }
+
+    // updates.rs
+    mode_automatic => { en: "Automatic", pl: "Automatycznie" }
+    mode_automatic_detail => {
+        en: "Checks every hour, downloads in the background and installs when you quit.",
+        pl: "Sprawdza co godzinę, pobiera w tle i instaluje przy wyjściu.",
+    }
+    mode_notify => { en: "Only notify", pl: "Tylko powiadamiaj" }
+    mode_notify_detail => {
+        en: "Checks every hour and waits for you to download a new version.",
+        pl: "Sprawdza co godzinę i czeka, aż pobierzesz nową wersję.",
+    }
+    mode_manual => { en: "Manual", pl: "Ręcznie" }
+    mode_manual_detail => {
+        en: "Checks only when you click “Check now”.",
+        pl: "Sprawdza tylko po kliknięciu „Sprawdź teraz”.",
+    }
+    just_now => { en: "just now", pl: "przed chwilą" }
+    minutes_ago(minutes) => { en: "{minutes} min ago", pl: "{minutes} min temu" }
+    hours_ago(hours) => { en: "{hours} h ago", pl: "{hours} godz. temu" }
+    retry_soon => { en: " Trying again shortly.", pl: " Ponowna próba za chwilę." }
+    retry_in(minutes) => {
+        en: " Trying again in {minutes} min.",
+        pl: " Ponowna próba za {minutes} min.",
+    }
+    up_to_date => { en: "You have the latest version.", pl: "Masz najnowszą wersję." }
+    never_checked => { en: "Not checked yet.", pl: "Jeszcze nie sprawdzono." }
+    version_available(version) => {
+        en: "Version {version} is available.",
+        pl: "Dostępna wersja {version}.",
+    }
+    version_downloading(version, percent) => {
+        en: "Downloading version {version}: {percent}%.",
+        pl: "Pobieranie wersji {version}: {percent}%.",
+    }
+    version_verifying(version) => {
+        en: "Checking the signature of version {version}…",
+        pl: "Sprawdzanie podpisu wersji {version}…",
+    }
+    version_ready(version) => {
+        en: "Version {version} is ready. It installs when you quit.",
+        pl: "Wersja {version} gotowa. Zainstaluje się przy wyjściu.",
+    }
+    version_downloaded(version, path) => {
+        en: "Version {version} is downloaded and verified. This installation does not update itself: install the package from {path}.",
+        pl: "Wersja {version} pobrana i sprawdzona. Ta instalacja nie aktualizuje się sama: zainstaluj paczkę z {path}.",
+    }
+    version_applying(version, restart) => {
+        en: "Version {version} installs after closing{restart}.",
+        pl: "Wersja {version} instaluje się po zamknięciu{restart}.",
+    }
+    and_restarts => { en: " and restarts", pl: " i uruchomi ponownie" }
+    mode_not_saved(error) => {
+        en: "The mode was not saved: {error}",
+        pl: "Nie udało się zapisać trybu: {error}",
+    }
+    pill_available(version) => {
+        en: "Version {version} available",
+        pl: "Dostępna wersja {version}",
+    }
+    pill_downloading(version) => { en: "Downloading {version}", pl: "Pobieranie {version}" }
+    pill_verifying(version) => { en: "Verifying {version}", pl: "Sprawdzanie {version}" }
+    pill_ready(version) => { en: "Version {version} ready", pl: "Wersja {version} gotowa" }
+    on_exit => { en: "On quit", pl: "Przy wyjściu" }
+    downloaded => { en: "Downloaded", pl: "Pobrana" }
+    pill_installing(version) => { en: "Installing {version}", pl: "Instalowanie {version}" }
+    restart_waits => {
+        en: "It will restart when the agent finishes.",
+        pl: "Uruchomię ponownie, gdy agent skończy.",
+    }
+    cancel_restart => { en: "Cancel restart", pl: "Anuluj ponowne uruchomienie" }
+    restart_now => { en: "Restart now", pl: "Uruchom ponownie teraz" }
+    installed_version => { en: "Installed version", pl: "Zainstalowana wersja" }
+    last_check => { en: "Last check", pl: "Ostatnie sprawdzenie" }
+    not_yet => { en: "not yet", pl: "jeszcze nie" }
+    state => { en: "Status", pl: "Stan" }
+    waiting_for => { en: "Waiting for", pl: "Czeka na" }
+    check_now => { en: "Check now", pl: "Sprawdź teraz" }
+    download => { en: "Download", pl: "Pobierz" }
+    updates_intro => {
+        en: "New versions from GitHub Releases. The signature of every package is checked before it is installed. Installation runs after you close the application, when no agent is working.",
+        pl: "Nowe wersje z GitHub Releases. Każda paczka ma podpis sprawdzany przed instalacją. Instalacja odbywa się po zamknięciu aplikacji, gdy żaden agent nie pracuje.",
+    }
+    mode => { en: "Mode", pl: "Tryb" }
+    whats_new(version) => { en: "What's new in {version}", pl: "Co nowego w {version}" }
+
+    // usage.rs
+    answer_cost(amount) => { en: "Cost of the answer  {amount}", pl: "Koszt odpowiedzi  {amount}" }
+    tokens_short(count) => { en: "{count} tok.", pl: "{count} tok." }
+    tokens(input, output) => {
+        en: "Tokens  {input} in · {output} out",
+        pl: "Tokeny  {input} wejście · {output} wyjście",
+    }
+    cache_read => { en: "Read from cache", pl: "Odczyt z pamięci podręcznej" }
+    cache_write => { en: "Written to cache", pl: "Zapis do pamięci podręcznej" }
+    reasoning => { en: "Reasoning", pl: "Rozumowanie" }
+    limit => { en: "Limit", pl: "Limit" }
+    resets(date, zone) => { en: "  ·  resets {date} {zone}", pl: "  ·  reset {date} {zone}" }
+    limits_used(provider) => {
+        en: "{provider} · limits used",
+        pl: "{provider} · wykorzystanie limitów",
+    }
+    context(used, size) => {
+        en: "Context  {used} of {size} tokens",
+        pl: "Kontekst  {used} z {size} tokenów",
+    }
+    chat_cost => {
+        en: "Total of the costs reported in this chat",
+        pl: "Suma zgłoszonych kosztów rozmowy",
+    }
+
+    // view.rs
+    chats => { en: "Chats", pl: "Rozmowy" }
+    held_messages => {
+        en: "Paused messages in chat queues.",
+        pl: "Wstrzymane wiadomości w kolejkach rozmów.",
+    }
+    system_theme => {
+        en: "System theme. Click to switch to light.",
+        pl: "Motyw systemowy. Kliknij, żeby włączyć jasny.",
+    }
+    light_theme => {
+        en: "Light theme. Click to switch to dark.",
+        pl: "Motyw jasny. Kliknij, żeby włączyć ciemny.",
+    }
+    dark_theme => {
+        en: "Dark theme. Click to go back to the system theme.",
+        pl: "Motyw ciemny. Kliknij, żeby wrócić do systemowego.",
+    }
+    queue_paused_reason(reason) => {
+        en: "Queue paused. {reason}",
+        pl: "Kolejka wstrzymana. {reason}",
+    }
+    archive_chat => { en: "Archive chat", pl: "Archiwizuj rozmowę" }
+    no_project => { en: "No project", pl: "Bez projektu" }
+    files_mac => { en: "Files (⌘⇧E)", pl: "Pliki (⌘⇧E)" }
+    files_ctrl => { en: "Files (Ctrl+Shift+E)", pl: "Pliki (Ctrl+Shift+E)" }
+    add_to_queue => { en: "Add to queue", pl: "Dodaj do kolejki" }
+    agent_mode => { en: "Agent mode", pl: "Tryb agenta" }
+    choose_model => { en: "Choose a model", pl: "Wybierz model" }
+    effort => { en: "Effort", pl: "Wysiłek" }
+    changing => { en: "Changing…", pl: "Zmiana…" }
+    between_turns => {
+        en: "This setting can be changed between turns.",
+        pl: "Ustawienie można zmienić między turami.",
+    }
+    agent_mode_hint => { en: "How the agent works", pl: "Tryb pracy agenta" }
+    choose_provider_model => { en: "Choose a provider and model", pl: "Wybierz dostawcę i model" }
+    effort_by_agent => {
+        en: "The agent picks the reasoning effort and does not say which",
+        pl: "Wysiłek rozumowania dobiera agent i nie podaje poziomu",
+    }
+    reasoning_effort => { en: "Reasoning effort", pl: "Wysiłek rozumowania" }
+    loading_models(agent_name) => {
+        en: "Loading models · {agent_name}…",
+        pl: "Pobieranie modeli · {agent_name}…",
+    }
+    provider_unreachable(agent_name, error) => {
+        en: "Could not connect to {agent_name}. Click the provider to try again. {error}",
+        pl: "Nie udało się połączyć z {agent_name}. Kliknij dostawcę, żeby spróbować ponownie. {error}",
+    }
+    no_model_list(agent_name) => {
+        en: "{agent_name} offers no list of models for this session.",
+        pl: "{agent_name} nie udostępnia listy modeli dla tej sesji.",
+    }
+    loading_settings(agent_name) => {
+        en: "Loading settings · {agent_name}…",
+        pl: "Pobieranie ustawień · {agent_name}…",
+    }
+    model_starts_chat => {
+        en: "Choosing a model starts a new chat in this project.",
+        pl: "Wybór modelu rozpocznie nową rozmowę w tym projekcie.",
+    }
+    modes_hint => {
+        en: "The modes of this agent. The agent still asks before using tools.",
+        pl: "Tryby tego agenta. Zgody na narzędzia nadal pyta agent.",
+    }
+    no_models => { en: "No matching models.", pl: "Brak pasujących modeli." }
+    fresh_session => {
+        en: "New agent session: it does not know the earlier messages of this chat.",
+        pl: "Nowa sesja agenta: nie zna wcześniejszych wiadomości z tej rozmowy.",
+    }
+    copy_answer => { en: "Copy answer", pl: "Kopiuj odpowiedź" }
+    jump_down => { en: "Jump to latest", pl: "Na dół" }
+    provider_disabled(provider) => {
+        en: "{provider} is turned off. The history of this chat stays, but you cannot send new messages until you turn it on.",
+        pl: "{provider} jest wyłączony. Historia tej rozmowy zostaje, ale nowych wiadomości nie wyślesz, dopóki go nie włączysz.",
+    }
+    open_settings => { en: "Open settings", pl: "Otwórz ustawienia" }
+    loading_chat => { en: "Loading the chat…", pl: "Wczytywanie rozmowy…" }
+    resuming_queue => { en: "Resuming the queue", pl: "Wznowienie kolejki" }
+    next_message => { en: "The next message", pl: "Następna wiadomość" }
+    starts_session(error, next) => {
+        en: "{error} {next} will start a new agent session.",
+        pl: "{error} {next} uruchomi nową sesję agenta.",
+    }
+    works_in_folder(folder) => {
+        en: "The agent will work in the folder {folder}.",
+        pl: "Agent będzie pracował w folderze {folder}.",
+    }
+    pick_hint => {
+        en: "Click the logo below the message to choose a provider and model.",
+        pl: "Kliknij logo pod wiadomością, żeby wybrać dostawcę i model.",
+    }
+    welcome => { en: "Where do we start?", pl: "Od czego zaczynamy?" }
+
+    // Ages and periods
+    age_now => { en: "now", pl: "teraz" }
+    age_years(years) => plural {
+        en: ["{years} y", "{years} y"],
+        pl: ["{years} r.", "{years} l.", "{years} l."],
+    }
+    period_hours(hours) => { en: "{hours} h", pl: "{hours} godz." }
+    period_days(days) => plural {
+        en: ["{days} day", "{days} days"],
+        pl: ["{days} dzień", "{days} dni", "{days} dni"],
+    }
+    period_years(years) => { en: "{years} y", pl: "{years} r." }
+    days_ago(days) => plural {
+        en: ["{days} day ago", "{days} days ago"],
+        pl: ["{days} dzień temu", "{days} dni temu", "{days} dni temu"],
+    }
+    checked_days(days) => plural {
+        en: ["Checked {days} day ago", "Checked {days} days ago"],
+        pl: ["Sprawdzono {days} dzień temu", "Sprawdzono {days} dni temu", "Sprawdzono {days} dni temu"],
+    }
+    mode_name => { en: "mode", pl: "tryb" }
+    model_name => { en: "model", pl: "model" }
+    theme_dark => { en: "Dark", pl: "Ciemny" }
+    theme_light => { en: "Light", pl: "Jasny" }
 }

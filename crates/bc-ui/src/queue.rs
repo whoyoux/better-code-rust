@@ -4,6 +4,7 @@ use super::*;
 use crate::theme::{Palette, palette};
 use bc_core::RunId;
 use bc_engine::{PauseReason, Queue, QueueReply, QueuedMessage};
+use bc_i18n::ui as t;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
@@ -16,8 +17,6 @@ use gpui_kit::{
     },
     prelude::FluentBuilder as _,
 };
-
-const SENT: &str = "Ta wiadomość została już wysłana lub usunięta.";
 
 #[derive(Default)]
 pub(super) struct ChatQueue {
@@ -138,12 +137,12 @@ impl Workspace {
                         if let Some(session) = &chat.session {
                             session.check_queue();
                         }
-                        (!accepted).then(|| "Rozmowa nie jest jeszcze zapisana.".to_owned())
+                        (!accepted).then(|| t::chat_not_saved_yet().to_owned())
                     }
                     Err(error) => Some(format!("{error:#}")),
                 };
                 if let Some(reason) = failed {
-                    chat.queue.note = Some(format!("Nie dodano wiadomości do kolejki. {reason}"));
+                    chat.queue.note = Some(t::not_queued(&reason));
                     this.give_back(key, text, window, cx);
                 }
                 cx.notify();
@@ -240,13 +239,10 @@ impl Workspace {
                             }
                         } else if edited.is_none() {
                             // A refused edit stays open and says so itself.
-                            chat.queue.note = Some(SENT.into());
+                            chat.queue.note = Some(t::already_sent().into());
                         }
                     }
-                    Err(error) => {
-                        chat.queue.note =
-                            Some(format!("Nie udało się zapisać zmiany w kolejce: {error:#}"))
-                    }
+                    Err(error) => chat.queue.note = Some(t::queue_not_saved(&error)),
                 }
                 cx.notify();
             });
@@ -339,7 +335,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child(format!("Kolejka: {}", messages.len())),
+                    .child(t::queue_count(&messages.len())),
             )
             .child(
                 div()
@@ -352,9 +348,9 @@ impl Workspace {
                         p.text_muted
                     })
                     .child(match paused {
-                        Some(_) if queue.resuming => "Wznawianie…".to_owned(),
-                        Some(reason) => format!("Wstrzymana. {reason}"),
-                        None => "Następna wyśle się po zakończeniu odpowiedzi.".into(),
+                        Some(_) if queue.resuming => t::resuming().to_owned(),
+                        Some(reason) => t::queue_paused(&reason),
+                        None => t::queue_next().into(),
                     }),
             )
             .when(paused.is_some(), |s| {
@@ -362,7 +358,7 @@ impl Workspace {
                     Button::new("resume-queue")
                         .outline()
                         .xsmall()
-                        .label("Wznów")
+                        .label(t::resume())
                         .disabled(queue.resuming || !self.provider_enabled(chat.profile.name))
                         .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                 )
@@ -420,7 +416,7 @@ impl Workspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(Glyph::X))
-                                            .tooltip("Zamknij")
+                                            .tooltip(t::close())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.chats[this.active].queue.note = None;
                                                 cx.notify();
@@ -475,7 +471,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Glyph::SquarePen))
-                    .tooltip("Zmień")
+                    .tooltip(t::edit())
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.edit_queued(&editable, w, cx)),
                     ),
@@ -485,7 +481,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Glyph::Trash))
-                    .tooltip("Usuń z kolejki")
+                    .tooltip(t::remove_from_queue())
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx))),
             )
             .into_any_element()
@@ -520,15 +516,17 @@ impl Workspace {
                             .min_w_0()
                             .text_xs()
                             .text_color(p.warning_foreground)
-                            .when(late, |s| {
-                                s.child(format!("{SENT} Zmiana nie została zapisana."))
-                            }),
+                            .when(late, |s| s.child(t::edit_not_saved(t::already_sent()))),
                     )
                     .child(
                         Button::new("cancel-queued")
                             .ghost()
                             .xsmall()
-                            .label(if late { "Odrzuć zmianę" } else { "Anuluj" })
+                            .label(if late {
+                                t::discard_change()
+                            } else {
+                                t::cancel()
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.chats[this.active].queue.edit = None;
                                 cx.notify();
@@ -538,7 +536,7 @@ impl Workspace {
                         Button::new("reuse-queued")
                             .outline()
                             .xsmall()
-                            .label("Przenieś do pola wiadomości")
+                            .label(t::move_to_composer())
                             .on_click(cx.listener(|this, _, w, cx| {
                                 let chat = &mut this.chats[this.active];
                                 let key = chat.key;
@@ -552,7 +550,7 @@ impl Workspace {
                         Button::new("save-queued")
                             .outline()
                             .xsmall()
-                            .label("Zapisz")
+                            .label(t::save())
                             .disabled(blank)
                             .on_click(cx.listener(|this, _, _, cx| this.save_queued(cx)))
                     }),

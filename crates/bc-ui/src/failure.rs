@@ -3,6 +3,7 @@
 //! because Linux has no message box that is always installed.
 use super::*;
 use crate::theme::palette;
+use bc_i18n::ui as t;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
@@ -60,7 +61,7 @@ pub(super) fn open(failure: StartupFailure, cx: &mut App) {
         ..TitleBar::window_options()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
-        window.set_window_title("Better Code · błąd uruchomienia");
+        window.set_window_title(t::startup_error_title());
         window.on_window_should_close(cx, |_, _| exit());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -129,7 +130,7 @@ impl Render for Message {
                     Button::new("dismiss")
                         .primary()
                         .small()
-                        .label("Zamknij")
+                        .label(t::close())
                         .on_click(|_, _, _| exit()),
                 ),
             )

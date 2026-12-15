@@ -77,7 +77,7 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 let Some(&profile) = workspace.profiles.iter().find(|p| p.name == agent) else {
                     fail(format_args!("unknown agent: {agent}"));
                 };
-                workspace.input.update(cx, |s, cx| s.set_value("Szkic", window, cx));
+                workspace.input.update(cx, |s, cx| s.set_value("Draft", window, cx));
                 let active = &mut workspace.chats[workspace.active];
                 let original = active.thread;
                 let picks = active.picks.clone();
@@ -85,7 +85,7 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     if profile.name == active.profile.name {
                         fail("BC_UI_EXISTING requires a different provider or a fresh data directory");
                     }
-                    active.turns.push(Turn::new("Poprzednia wiadomość".into(), cx));
+                    active.turns.push(Turn::new("Earlier message".into(), cx));
                     active.scroll.update(cx, |s,cx| s.reset(1,cx));
                     workspace.open_models(profile, window, cx);
                 } else {
@@ -104,7 +104,7 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         if std::env::var_os("BC_UI_CHAT").is_some() {
             theme::apply(std::env::var_os("BC_UI_LIGHT").is_none(), cx);
             view.update(cx, |workspace, cx| {
-                let draft = "Pokaż przykład z testem.";
+                let draft = "Show an example with a test.";
                 workspace.input.update(cx, |s, cx| s.set_value(draft, window, cx));
                 let fresh = workspace.active;
                 workspace.new_chat(window, cx);
@@ -113,9 +113,9 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 assert_eq!(workspace.active, fresh);
                 assert_eq!(workspace.input.read(cx).value().as_ref(), draft);
                 let chat = &mut workspace.chats[fresh];
-                let answer = "W katalogu projektu uruchom **cargo test**.\n\n```sh\ncargo test --workspace --locked\n```";
-                let mut turn = Turn::new("Jak sprawdzić wszystkie pakiety w workspace?".into(), cx);
-                turn.push_text("Najpierw sprawdzę testy, potem dopiszę brakujący.", cx);
+                let answer = "Run **cargo test** in the project folder.\n\n```sh\ncargo test --workspace --locked\n```";
+                let mut turn = Turn::new("How do I check every package in the workspace?".into(), cx);
+                turn.push_text("I will check the tests first, then add the missing one.", cx);
                 let diff = |old: Option<&str>, new: &str| bc_engine::ToolContent::Diff {
                     path: "src/lib.rs".into(),
                     old: old.map(Into::into),
@@ -134,11 +134,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 turn.push_text(&format!("\n\n{answer}"), cx);
                 let options = || {
                     use bc_engine::{PermissionKind::*, PermissionOption};
-                    [("allow", "Zezwól", AllowOnce), ("always", "Zawsze zezwalaj", AllowAlways), ("reject", "Odrzuć", RejectOnce)]
+                    [("allow", "Allow", AllowOnce), ("always", "Always allow", AllowAlways), ("reject", "Reject", RejectOnce)]
                         .map(|(id, label, kind)| PermissionOption { id: id.into(), label: label.into(), kind })
                         .to_vec()
                 };
-                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), place: turn.here(), blocks: Vec::new(), options: Vec::new(), live: None, choice: Some(("Zezwól".into(), true)), done: true });
+                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), place: turn.here(), blocks: Vec::new(), options: Vec::new(), live: None, choice: Some(("Allow".into(), true)), done: true });
                 let new_test = "#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n";
                 let proposed = bc_engine::ToolContent::Diff { path: "tests/add.rs".into(), old: None, new: new_test.into() };
                 turn.use_tool(tool("3", bc_engine::ToolKind::Edit, bc_engine::ToolStatus::Pending, "Write tests/add.rs", vec![proposed.clone()]));
@@ -147,8 +147,8 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 if std::env::var_os("BC_UI_ARGS").is_some() {
                     // As the adapter formats the input of an MCP tool.
                     let arguments = format!(
-                        "{{\n  \"body\": \"{}… (skrócono)\n  \"labels\": [\n    \"bug\"\n  ],\n  \"repository\": \"example/project\",\n  \"title\": \"Dodawanie zwraca różnicę\"\n}}",
-                        "Po wywołaniu add(2, 3) wynik to -1. ".repeat(8)
+                        "{{\n  \"body\": \"{}… (shortened)\n  \"labels\": [\n    \"bug\"\n  ],\n  \"repository\": \"example/project\",\n  \"title\": \"Adding returns the difference\"\n}}",
+                        "Calling add(2, 3) returns -1. ".repeat(8)
                     );
                     let (request, _) = PermissionRequest::new(2, "mcp__tracker__create_issue".into(), options());
                     turn.ask(request.with_arguments(Some(arguments)));
@@ -311,9 +311,9 @@ fn drive_queue(
     cx: &mut App,
 ) {
     const WAITING: [&str; 3] = [
-        "Dopisz test dla pustej listy.",
-        "Uruchom cargo fmt i clippy, a potem popraw wszystkie ostrzeżenia, które się pojawią w całym projekcie.",
-        "Przygotuj opis zmian.",
+        "Add a test for an empty list.",
+        "Run cargo fmt and clippy, then fix every warning that comes up anywhere in the whole project, one after another.",
+        "Prepare a description of the changes.",
     ];
     let light = std::env::var_os("BC_UI_LIGHT").is_some();
     window
@@ -362,7 +362,7 @@ fn drive_queue(
                     ws.chats[chat].profile = kilo;
                     ws.chats[chat].picks = Picks::default();
                     ws.input.update(cx, |s, cx| {
-                        s.set_value("Remember the code word BURSZTYN", window, cx)
+                        s.set_value("Remember the code word AMBER", window, cx)
                     });
                     ws.send(window, cx);
                 });
@@ -388,7 +388,7 @@ fn drive_queue(
                     assert!(active(ws).busy());
                     assert_eq!(active(ws).turns.len(), 2);
                     ws.input
-                        .update(cx, |s, cx| s.set_value("Szkic", window, cx));
+                        .update(cx, |s, cx| s.set_value("Draft", window, cx));
                 });
             }
             match step.as_str() {
@@ -569,7 +569,7 @@ fn save_when_loaded(
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             assert_eq!(chat.profile.name, agent);
             assert!(!chat.started());
-            assert_eq!(workspace.input.read(cx).value().as_ref(), "Szkic");
+            assert_eq!(workspace.input.read(cx).value().as_ref(), "Draft");
             if let Some(error) = &chat.error {
                 fail(format_args!("{agent}: {error}"));
             }
@@ -652,7 +652,7 @@ fn save_when_loaded(
                         ),
                         original
                     );
-                    assert_eq!(ws.input.read(cx).value().as_ref(), "Szkic");
+                    assert_eq!(ws.input.read(cx).value().as_ref(), "Draft");
                 });
             }
         }
@@ -832,7 +832,7 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         AuthMethod {
             id: "chat-gpt".into(),
             name: "ChatGPT".into(),
-            description: Some("Logowanie kontem ChatGPT w przeglądarce".into()),
+            description: Some("Sign in with a ChatGPT account in the browser".into()),
             kind: AuthKind::Agent,
         },
         AuthMethod {
@@ -891,7 +891,7 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             provider.log = [
                 "npm warn deprecated inflight@1.0.6: This module is not supported",
                 "added 214 packages in 9s",
-                "Przenoszenie do folderu docelowego…",
+                "Moving to the target folder…",
             ]
             .map(String::from)
             .to_vec();
@@ -909,7 +909,7 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         Some("note") => {
             provider.step = Step::Idle;
             provider.note = Some(Note {
-                text: "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, potem kliknij „Sprawdź ponownie”.".into(),
+                text: bc_i18n::ui::no_terminal_sign_in().into(),
                 command: Some(format!("\"{}\" kilo auth login", node.display())),
                 error: false,
             });

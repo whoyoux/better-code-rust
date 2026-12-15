@@ -2,6 +2,7 @@
 use super::*;
 use crate::{identity::agent_label, theme::Palette};
 use bc_engine::usage::{ContextWindow, Cost, QuotaWindow, UsageUpdate};
+use bc_i18n::{Lang, ui as t};
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 
 pub(super) fn apply(turn: &mut Turn, context: &mut Option<ContextWindow>, update: UsageUpdate) {
@@ -19,22 +20,33 @@ fn compact(count: i64) -> String {
         (1000., "k")
     };
     let n = format!("{:.1}", count as f64 / scale);
-    format!("{}{suffix}", n.trim_end_matches(".0").replace('.', ","))
+    format!("{}{suffix}", decimal(n.trim_end_matches(".0")))
 }
 
+/// The decimal separator of the current language: 1.5 or 1,5.
+fn decimal(number: &str) -> String {
+    match bc_i18n::lang() {
+        Lang::English => number.into(),
+        Lang::Polish => number.replace('.', ","),
+    }
+}
+
+/// "$0.12" in English, "0,12 $" in Polish.
 fn price(micros: i64, currency: &str) -> String {
-    let n = if (1..1000).contains(&micros) {
-        "<0,001".into()
+    let (less, n) = if (1..1000).contains(&micros) {
+        ("<", "0.001".to_owned())
     } else {
-        format!("{:.3}", micros as f64 / 1_000_000.)
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .replace('.', ",")
+        ("", format!("{:.3}", micros as f64 / 1_000_000.))
     };
-    match currency {
-        "USD" => format!("{n} $"),
-        "EUR" => format!("{n} €"),
-        _ => format!("{n} {currency}"),
+    let n = decimal(n.trim_end_matches('0').trim_end_matches('.'));
+    let symbol = match currency {
+        "USD" => "$",
+        "EUR" => "€",
+        _ => return format!("{less}{n} {currency}"),
+    };
+    match bc_i18n::lang() {
+        Lang::English => format!("{less}{symbol}{n}"),
+        Lang::Polish => format!("{less}{n} {symbol}"),
     }
 }
 
@@ -57,18 +69,15 @@ pub(super) fn reply(turn: &Turn, ix: usize, spend: bool) -> Option<AnyElement> {
     if let Some(Cost { micros, currency }) = turn.usage.cost.as_ref().filter(|_| spend) {
         let amount = price(*micros, currency);
         parts.push(amount.clone());
-        detail.push(format!("Koszt odpowiedzi  {amount}"));
+        detail.push(t::answer_cost(&amount));
     }
     if let Some(t) = turn.usage.tokens {
-        parts.push(format!("{} tok.", compact(t.total)));
-        detail.push(format!(
-            "Tokeny  {} wejście · {} wyjście",
-            t.input, t.output
-        ));
+        parts.push(t::tokens_short(&compact(t.total)));
+        detail.push(t::tokens(&t.input, &t.output));
         for (label, amount) in [
-            ("Odczyt z pamięci podręcznej", t.cache_read),
-            ("Zapis do pamięci podręcznej", t.cache_write),
-            ("Rozumowanie", t.thought),
+            (t::cache_read(), t.cache_read),
+            (t::cache_write(), t.cache_write),
+            (t::reasoning(), t.thought),
         ] {
             if let Some(n) = amount {
                 detail.push(format!("{label}  {n}"));
@@ -101,28 +110,30 @@ fn hint(id: impl Into<ElementId>, text: String, lines: Vec<String>) -> AnyElemen
 
 fn period(duration: Option<&str>) -> String {
     let Some(value) = duration else {
-        return "Limit".into();
+        return t::limit().into();
     };
-    for (prefix, suffix, unit) in [
-        ("PT", "H", "godz."),
-        ("PT", "M", "min"),
-        ("PT", "S", "s"),
-        ("P", "D", "dni"),
-        ("P", "W", "tyg."),
-        ("P", "M", "mies."),
-        ("P", "Y", "r."),
-    ] {
+    type Name = fn(&str) -> String;
+    let units: [(&str, &str, Name); 7] = [
+        ("PT", "H", |n| t::period_hours(n)),
+        ("PT", "M", |n| format!("{n} min")),
+        ("PT", "S", |n| format!("{n} s")),
+        ("P", "D", |n| match n.parse() {
+            Ok(days) => t::period_days(days),
+            Err(_) => t::limit().into(),
+        }),
+        ("P", "W", |n| t::age_weeks(n)),
+        ("P", "M", |n| t::age_months(n)),
+        ("P", "Y", |n| t::period_years(n)),
+    ];
+    for (prefix, suffix, name) in units {
         if let Some(n) = value
             .strip_prefix(prefix)
             .and_then(|v| v.strip_suffix(suffix))
         {
-            return match (n, unit) {
-                ("1", "dni") => "1 dzień".into(),
-                _ => format!("{n} {unit}"),
-            };
+            return name(n);
         }
     }
-    "Limit".into()
+    t::limit().into()
 }
 
 fn reset(at: &str) -> String {
@@ -134,7 +145,7 @@ fn reset(at: &str) -> String {
     } else {
         rest.get(rest.len().saturating_sub(6)..).unwrap_or_default()
     };
-    format!("  ·  reset {} {zone}", date.replace('T', " "))
+    t::resets(&date.replace('T', " "), &zone)
 }
 
 fn percent(window: &QuotaWindow) -> String {
@@ -145,7 +156,7 @@ fn percent(window: &QuotaWindow) -> String {
 }
 
 fn quota_details(provider: &str, windows: &[QuotaWindow]) -> Vec<String> {
-    let mut rows = vec![format!("{} · wykorzystanie limitów", agent_label(provider))];
+    let mut rows = vec![t::limits_used(&agent_label(provider))];
     for window in windows {
         rows.push(format!(
             "{}  ·  {}{}",
@@ -201,7 +212,7 @@ impl Workspace {
                     .child(hint(
                         "context",
                         format!("{} / {}", compact(c.used), compact(c.size)),
-                        vec![format!("Kontekst  {} z {} tokenów", c.used, c.size)],
+                        vec![t::context(&c.used, &c.size)],
                     ))
                     .child(
                         div()
@@ -225,11 +236,7 @@ impl Workspace {
                 .map(|(currency, n)| price(n, currency))
                 .collect::<Vec<_>>()
                 .join(" + ");
-            items.push(hint(
-                "chat-spend",
-                sum,
-                vec!["Suma zgłoszonych kosztów rozmowy".into()],
-            ));
+            items.push(hint("chat-spend", sum, vec![t::chat_cost().into()]));
         }
         if let Some(windows) = self.quotas.get(chat.profile.name)
             && let Some(high) = windows.iter().max_by_key(|w| w.basis_points)
@@ -257,7 +264,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{QuotaWindow, compact, price, quota_details, shows_spend};
+    use super::{Lang, QuotaWindow, compact, price, quota_details, shows_spend};
+    use bc_i18n::with_lang;
 
     #[test]
     fn spend_is_hidden_only_for_accounts_with_plan_limits() {
@@ -274,12 +282,30 @@ mod tests {
 
     #[test]
     fn numbers_stay_compact_and_tiny_costs_do_not_look_free() {
-        assert_eq!(compact(53000), "53k");
-        assert_eq!(compact(200000), "200k");
-        assert_eq!(compact(1520), "1,5k");
-        assert_eq!(price(123000, "USD"), "0,123 $");
-        assert_eq!(price(1, "USD"), "<0,001 $");
-        assert_eq!(price(0, "USD"), "0 $");
+        for (lang, numbers) in [
+            (
+                Lang::English,
+                ["53k", "200k", "1.5k", "$0.123", "<$0.001", "$0"],
+            ),
+            (
+                Lang::Polish,
+                ["53k", "200k", "1,5k", "0,123 $", "<0,001 $", "0 $"],
+            ),
+        ] {
+            with_lang(lang, || {
+                assert_eq!(
+                    [
+                        compact(53000),
+                        compact(200000),
+                        compact(1520),
+                        price(123000, "USD"),
+                        price(1, "USD"),
+                        price(0, "USD"),
+                    ],
+                    numbers
+                );
+            });
+        }
     }
 
     #[test]
@@ -298,6 +324,12 @@ mod tests {
         ];
         let lines = quota_details("Claude Code", &windows);
         assert!(lines[0].starts_with("Claude ·"));
+        assert_eq!(lines[1], "5 h  ·  42%  ·  resets 2026-12-13 14:00 UTC");
+        assert_eq!(
+            lines[2],
+            "7 days  ·  90%  ·  resets 2026-12-18 10:52 +01:00"
+        );
+        let lines = with_lang(Lang::Polish, || quota_details("Claude Code", &windows));
         assert_eq!(lines[1], "5 godz.  ·  42%  ·  reset 2026-12-13 14:00 UTC");
         assert_eq!(lines[2], "7 dni  ·  90%  ·  reset 2026-12-18 10:52 +01:00");
     }

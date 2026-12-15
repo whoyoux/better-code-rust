@@ -3,6 +3,7 @@
 //! many vendors), and for a project its own icon file or a coloured monogram
 //! (as in T3 Code).
 use crate::theme::Palette;
+use bc_i18n::ui as t;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
@@ -18,32 +19,32 @@ pub fn agent_label(name: &str) -> &str {
 /// One line under the provider's name in Settings.
 pub fn agent_description(name: &str) -> &'static str {
     match name {
-        "Claude Code" => "Uruchamia lokalnie zainstalowany Claude Code",
-        "Codex" => "Uruchamia lokalnie zainstalowany Codex od OpenAI",
-        "Kilo Code" => "Uruchamia lokalnie zainstalowany Kilo Code CLI",
-        _ => "Agent ACP uruchamiany lokalnie",
+        "Claude Code" => t::about_claude(),
+        "Codex" => t::about_codex(),
+        "Kilo Code" => t::about_kilo(),
+        _ => t::about_acp(),
     }
 }
 
 /// The provider's terms, shown before installing its adapter (§6.15 rule 5).
-pub fn agent_terms(name: &str) -> &'static [(&'static str, &'static str)] {
+pub fn agent_terms(name: &str) -> Vec<(&'static str, &'static str)> {
     match name {
-        "Claude Code" => &[
+        "Claude Code" => vec![
             (
-                "Warunki Anthropic",
+                t::terms_anthropic(),
                 "https://www.anthropic.com/legal/consumer-terms",
             ),
             (
-                "Claude Code: zasady prawne i zgodność",
+                t::terms_claude_code(),
                 "https://code.claude.com/docs/en/legal-and-compliance",
             ),
         ],
-        "Codex" => &[(
-            "Warunki OpenAI",
+        "Codex" => vec![(
+            t::terms_openai(),
             "https://openai.com/policies/terms-of-use/",
         )],
-        "Kilo Code" => &[("Warunki Kilo Code", "https://kilo.ai/terms")],
-        _ => &[],
+        "Kilo Code" => vec![(t::terms_kilo(), "https://kilo.ai/terms")],
+        _ => Vec::new(),
     }
 }
 

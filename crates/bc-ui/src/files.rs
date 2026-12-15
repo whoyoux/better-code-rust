@@ -2,6 +2,7 @@
 //! loads one folder at a time, with Git marks and a read-only preview.
 use crate::theme::{Palette, palette};
 use bc_engine::{EngineHandle, FileEntry, FileView, GitMark, GitView};
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -258,10 +259,8 @@ impl FilePanel {
             let result = request.await;
             let shown = match result {
                 Ok(FileView::Text(text)) => Shown::Lines(lines(&text)),
-                Ok(FileView::Binary) => {
-                    Shown::Note("Plik binarny albo w kodowaniu innym niż UTF-8.")
-                }
-                Ok(FileView::TooLarge) => Shown::Note("Plik jest większy niż 2 MB."),
+                Ok(FileView::Binary) => Shown::Note(t::binary_file()),
+                Ok(FileView::TooLarge) => Shown::Note(t::file_too_large()),
                 Err(error) => Shown::Failed(format!("{error:#}")),
             };
             let _ = this.update(cx, |this, cx| {
@@ -302,16 +301,16 @@ impl FilePanel {
         let p = palette(cx);
         match self.folders.get("") {
             None | Some(Folder::Loading) => {
-                return note("Wczytywanie…", p).into_any_element();
+                return note(t::loading(), p).into_any_element();
             }
             Some(Folder::Failed(error)) => {
                 return note(error.clone(), p).into_any_element();
             }
             Some(Folder::Ready(entries)) if entries.is_empty() => {
                 let text = if self.scratch {
-                    "Agent nie utworzył jeszcze żadnych plików."
+                    t::no_agent_files()
                 } else {
-                    "Folder jest pusty."
+                    t::empty_folder()
                 };
                 return note(text, p).into_any_element();
             }
@@ -419,7 +418,7 @@ impl FilePanel {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Glyph::ArrowLeft))
-                    .tooltip("Wróć do listy plików")
+                    .tooltip(t::back_to_files())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.preview = None;
                         cx.notify();
@@ -436,12 +435,10 @@ impl FilePanel {
                     .child(preview.path.clone()),
             );
         let body = match &preview.shown {
-            Shown::Loading => note("Wczytywanie…", p).into_any_element(),
+            Shown::Loading => note(t::loading(), p).into_any_element(),
             Shown::Note(text) => note(*text, p).into_any_element(),
             Shown::Failed(error) => note(error.clone(), p).into_any_element(),
-            Shown::Lines(lines) if lines.is_empty() => {
-                note("Plik jest pusty.", p).into_any_element()
-            }
+            Shown::Lines(lines) if lines.is_empty() => note(t::empty_file(), p).into_any_element(),
             Shown::Lines(lines) => {
                 let digits = lines.len().to_string().len();
                 let gutter = px(8. + digits as f32 * 7.5);
@@ -547,7 +544,7 @@ impl Render for FilePanel {
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(if self.scratch {
-                                "Pliki rozmowy".to_owned()
+                                t::chat_files().to_owned()
                             } else {
                                 name
                             }),
@@ -569,7 +566,7 @@ impl Render for FilePanel {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Glyph::RefreshCw))
-                            .tooltip("Odśwież")
+                            .tooltip(t::refresh())
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )

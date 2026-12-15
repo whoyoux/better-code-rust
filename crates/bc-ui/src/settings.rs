@@ -29,9 +29,6 @@ const LIST: f32 = 272.;
 /// Install log lines kept on screen.
 const LOG_LINES: usize = 400;
 
-const NOT_AFFILIATED: &str = "Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. \
-     Prompty trafiają bezpośrednio do wybranego dostawcy na jego warunkach.";
-
 /// A page of Settings. New pages are added here and in [`Workspace::settings_page`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -54,9 +51,9 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::General => t::general(),
-            Page::Providers => "Dostawcy",
-            Page::Appearance => "Wygląd",
-            Page::Updates => "Aktualizacje",
+            Page::Providers => t::providers(),
+            Page::Appearance => t::appearance(),
+            Page::Updates => t::updates(),
         }
     }
 }
@@ -220,62 +217,60 @@ fn tone_color(tone: Tone, p: &Palette) -> Hsla {
 fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Option<String>, Tone) {
     let Some(status) = status else {
         return (
-            "Sprawdzanie…".into(),
-            Some("Sprawdzam Node.js, adapter i logowanie.".into()),
+            t::checking().into(),
+            Some(t::checking_detail().into()),
             Tone::Neutral,
         );
     };
     match &status.state {
         ProviderState::Disabled => (
-            "Wyłączony".into(),
-            Some("Nie pojawia się w wyborze modelu i nie zaczyna nowych rozmów.".into()),
+            t::provider_off().into(),
+            Some(t::provider_off_detail().into()),
             Tone::Off,
         ),
         ProviderState::NodeMissing {
             found: Some(version),
         } => (
-            format!("Brak Node.js {NODE_MAJOR}+ (znaleziono {version})"),
-            Some(format!(
-                "Zainstaluj Node.js {NODE_MAJOR} lub nowszy i sprawdź ponownie."
-            )),
+            t::node_too_old(&NODE_MAJOR, &version),
+            Some(t::node_too_old_detail(&NODE_MAJOR)),
             Tone::Error,
         ),
         ProviderState::NodeMissing { found: None } => (
-            format!("Brak Node.js {NODE_MAJOR}+"),
-            Some(format!(
-                "Nie znaleziono Node.js. Zainstaluj wersję {NODE_MAJOR} lub nowszą i sprawdź ponownie."
-            )),
+            t::node_missing(&NODE_MAJOR),
+            Some(t::node_missing_detail(&NODE_MAJOR)),
             Tone::Error,
         ),
         ProviderState::NotInstalled => (
-            "Nie zainstalowano".into(),
-            Some("Adapter nie jest zainstalowany w katalogu aplikacji.".into()),
+            t::not_installed().into(),
+            Some(t::not_installed_detail().into()),
             Tone::Warning,
         ),
         ProviderState::NotSignedIn => (
-            "Niezalogowany".into(),
+            t::not_signed_in().into(),
             Some(
                 if supports_key {
-                    "Podaj klucz API lub zaloguj się narzędziem dostawcy."
+                    t::sign_in_or_key()
                 } else {
-                    "Zaloguj się narzędziem dostawcy."
+                    t::sign_in_with_tool()
                 }
                 .into(),
             ),
             Tone::Warning,
         ),
-        ProviderState::NeedsAttention(reason) => {
-            ("Wymaga uwagi".into(), Some(reason.clone()), Tone::Warning)
-        }
+        ProviderState::NeedsAttention(reason) => (
+            t::needs_attention().into(),
+            Some(reason.clone()),
+            Tone::Warning,
+        ),
         ProviderState::Ready if supports_key && status.api_key == Ok(true) => {
             let detail = if status.profile == "Kilo Code" {
-                "Klucz zapisany"
+                t::key_saved()
             } else {
-                "Klucz API"
+                t::api_key()
             };
-            ("Gotowy".into(), Some(detail.into()), Tone::Ready)
+            (t::ready().into(), Some(detail.into()), Tone::Ready)
         }
-        ProviderState::Ready => ("Gotowy".into(), Some("Zalogowano".into()), Tone::Ready),
+        ProviderState::Ready => (t::ready().into(), Some(t::signed_in().into()), Tone::Ready),
     }
 }
 
@@ -283,11 +278,11 @@ fn summary(status: Option<&ProviderStatus>, supports_key: bool) -> (String, Opti
 fn checked_ago(at: bc_engine::Millis) -> String {
     let minutes = (bc_engine::store::now() - at).max(0) / 60_000;
     match minutes {
-        0 => "Sprawdzono przed chwilą".into(),
-        1..60 => format!("Sprawdzono {minutes} min temu"),
-        60..1440 => format!("Sprawdzono {} godz. temu", minutes / 60),
-        1440..2880 => "Sprawdzono wczoraj".into(),
-        _ => format!("Sprawdzono {} dni temu", minutes / 1440),
+        0 => t::checked_now().into(),
+        1..60 => t::checked_minutes(&minutes),
+        60..1440 => t::checked_hours(&minutes / 60),
+        1440..2880 => t::checked_yesterday().into(),
+        _ => t::checked_days((minutes / 1440) as u64),
     }
 }
 
@@ -342,9 +337,7 @@ impl Workspace {
                 provider.status = Some(result.unwrap_or_else(|error| {
                     ProviderStatus::new(
                         profile.name,
-                        ProviderState::NeedsAttention(format!(
-                            "Nie udało się sprawdzić stanu: {error:#}"
-                        )),
+                        ProviderState::NeedsAttention(t::check_failed(&error)),
                     )
                 }));
                 cx.notify();
@@ -384,9 +377,8 @@ impl Workspace {
                         } else {
                             this.disabled.remove(name);
                         }
-                        this.settings.providers[index].note = Some(Note::error(format!(
-                            "Nie udało się zapisać ustawienia: {error:#}"
-                        )));
+                        this.settings.providers[index].note =
+                            Some(Note::error(t::setting_not_saved(&error)));
                         this.check_provider(index, false, cx);
                     }
                 }
@@ -459,7 +451,7 @@ impl Workspace {
                         InstallEvent::Finished(result) => {
                             provider.step = Step::Idle;
                             provider.note = Some(match result {
-                                Ok(()) => Note::info("Zainstalowano. Sprawdzam stan…"),
+                                Ok(()) => Note::info(t::installed_checking()),
                                 Err(error) => Note::error(error),
                             });
                             this.check_provider(index, false, cx);
@@ -481,7 +473,7 @@ impl Workspace {
         if matches!(provider.step, Step::Installing(_)) {
             // Dropping the installation stops npm and removes the staging folder.
             provider.step = Step::Idle;
-            provider.note = Some(Note::info("Instalację anulowano."));
+            provider.note = Some(Note::info(t::install_cancelled()));
             self.check_provider(index, false, cx);
         }
         cx.notify();
@@ -506,19 +498,14 @@ impl Workspace {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
                 let note = match result {
-                    Ok(LoginOutcome::TerminalOpened(_)) => Note::info(
-                        "Dokończ logowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
-                    ),
+                    Ok(LoginOutcome::TerminalOpened(_)) => Note::info(t::finish_sign_in()),
                     Ok(LoginOutcome::RunYourself(command)) => Note {
                         command: Some(command.display()),
-                        ..Note::info(
-                            "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, \
-                             potem kliknij „Sprawdź ponownie”.",
-                        )
+                        ..Note::info(t::no_terminal_sign_in())
                     },
                     Ok(LoginOutcome::Authenticated) => {
                         this.check_provider(index, false, cx);
-                        Note::info("Zalogowano. Sprawdzam stan…")
+                        Note::info(t::signed_in_checking())
                     }
                     Err(error) => Note::error(format!("{error:#}")),
                 };
@@ -542,17 +529,12 @@ impl Workspace {
                 let note = match result {
                     Ok(LogoutOutcome::Done) => {
                         this.check_provider(index, false, cx);
-                        Note::info("Wylogowano.")
+                        Note::info(t::signed_out())
                     }
-                    Ok(LogoutOutcome::TerminalOpened(_)) => Note::info(
-                        "Dokończ wylogowanie w oknie terminala, potem kliknij „Sprawdź ponownie”.",
-                    ),
+                    Ok(LogoutOutcome::TerminalOpened(_)) => Note::info(t::finish_sign_out()),
                     Ok(LogoutOutcome::RunYourself(command)) => Note {
                         command: Some(command.display()),
-                        ..Note::info(
-                            "Nie udało się otworzyć terminala. Uruchom to polecenie samodzielnie, \
-                             potem kliknij „Sprawdź ponownie”.",
-                        )
+                        ..Note::info(t::no_terminal_sign_in())
                     },
                     Err(error) => Note::error(format!("{error:#}")),
                 };
@@ -620,14 +602,14 @@ impl Workspace {
                             .ghost()
                             .small()
                             .icon(Icon::new(Glyph::ArrowLeft))
-                            .tooltip("Wróć do rozmowy")
+                            .tooltip(t::back_to_chat())
                             .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
                     )
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child("Ustawienia"),
+                            .child(t::settings()),
                     )
                     .child(div().text_color(p.secondary_label).child("/"))
                     .child(h_flex().gap_1().children(tabs)),
@@ -671,12 +653,13 @@ impl Workspace {
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Dostawcy"),
+                            .child(t::providers()),
                     )
                     .child(
-                        div().text_sm().text_color(p.text_muted).child(
-                            "Włącz dostawcę, zainstaluj adapter i wybierz sposób logowania.",
-                        ),
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child(t::providers_intro()),
                     ),
             )
             .child(
@@ -710,7 +693,7 @@ impl Workspace {
                     .text_xs()
                     .text_color(p.secondary_label)
                     .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
-                    .child(div().flex_1().child(NOT_AFFILIATED)),
+                    .child(div().flex_1().child(t::not_affiliated())),
             )
             .into_any_element()
     }
@@ -741,8 +724,7 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| {
                     this.settings.theme_task = None;
                     if let Err(error) = saved {
-                        this.settings.theme_problems =
-                            vec![format!("Nie zapisano wyboru w settings.json: {error}")];
+                        this.settings.theme_problems = vec![t::theme_choice_not_saved(&error)];
                     }
                     cx.notify();
                 });
@@ -795,20 +777,21 @@ impl Workspace {
                                 div()
                                     .text_size(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Wygląd"),
+                                    .child(t::appearance()),
                             )
-                            .child(div().text_sm().text_color(p.text_muted).child(
-                                "Motyw dla trybu ciemnego i jasnego. Wybór działa od razu. \
-                                 Drugi tryb zastosuje się po przełączeniu trybu kolorów. Własne \
-                                 motywy to pliki JSON w folderze themes w katalogu konfiguracji.",
-                            )),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(p.text_muted)
+                                    .child(t::appearance_intro()),
+                            ),
                     )
                     .when(self.settings.themes.is_some(), |s| {
                         s.child(
                             Button::new("themes-reload")
                                 .small()
                                 .icon(Icon::new(Glyph::RefreshCw))
-                                .label("Wczytaj ponownie")
+                                .label(t::reload())
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.reload_themes(cx))),
                         )
@@ -832,9 +815,7 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.warning_foreground)
                                 .child(Icon::new(Glyph::CircleAlert).xsmall())
-                                .child(
-                                    "Nie wszystko udało się wczytać. Zachowano poprzednie kolory.",
-                                ),
+                                .child(t::themes_problem()),
                         )
                         .children(problems.iter().map(|problem| {
                             div()
@@ -844,8 +825,8 @@ impl Workspace {
                         })),
                 )
             })
-            .child(self.theme_group("Tryb ciemny", bc_theme::Appearance::Dark, 0, p, cx))
-            .child(self.theme_group("Tryb jasny", bc_theme::Appearance::Light, 1, p, cx))
+            .child(self.theme_group(t::dark_mode(), bc_theme::Appearance::Dark, 0, p, cx))
+            .child(self.theme_group(t::light_mode(), bc_theme::Appearance::Light, 1, p, cx))
             .into_any_element()
     }
 
@@ -903,7 +884,15 @@ impl Workspace {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
                                     .truncate()
-                                    .child(info.name.clone()),
+                                    .child(match (&info.source, info.appearance) {
+                                        (Some(_), _) => info.name.clone(),
+                                        (None, bc_theme::Appearance::Dark) => {
+                                            t::theme_dark().into()
+                                        }
+                                        (None, bc_theme::Appearance::Light) => {
+                                            t::theme_light().into()
+                                        }
+                                    }),
                             )
                             .child(
                                 div()
@@ -912,7 +901,7 @@ impl Workspace {
                                     .truncate()
                                     .child(match &info.source {
                                         Some(file) => format!("{} · {file}", info.id),
-                                        None => format!("{} · wbudowany", info.id),
+                                        None => t::builtin_theme(&info.id),
                                     }),
                             ),
                     )
@@ -1007,9 +996,9 @@ impl Workspace {
                     .checked(enabled)
                     .disabled(busy)
                     .tooltip(if enabled {
-                        "Wyłącz dostawcę"
+                        t::turn_provider_off()
                     } else {
-                        "Włącz dostawcę"
+                        t::turn_provider_on()
                     })
                     .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                         this.settings.clear_key(window, cx);
@@ -1041,7 +1030,7 @@ impl Workspace {
         let enabled = self.provider_enabled(profile.name);
         let mono = cx.theme().mono_font_family.clone();
         let checked = if checking {
-            "Sprawdzanie…".to_owned()
+            t::checking().to_owned()
         } else {
             status
                 .map(|s| checked_ago(s.checked_at))
@@ -1082,14 +1071,19 @@ impl Workspace {
                         s.child(div().text_sm().text_color(p.text_muted).child(detail))
                     })
                     .when(node_missing, |s| {
-                        s.child(link("node-link", "Pobierz Node.js z nodejs.org", "https://nodejs.org", p))
+                        s.child(link(
+                            "node-link",
+                            t::download_node(),
+                            "https://nodejs.org",
+                            p,
+                        ))
                     })
                     .when(!enabled, |s| {
                         s.child(
                             div()
                                 .text_sm()
                                 .text_color(p.text_muted)
-                                .child("Włącz go przełącznikiem na liście, aby sprawdzić instalację i logowanie."),
+                                .child(t::turn_on_to_check()),
                         )
                     }),
             )
@@ -1103,8 +1097,8 @@ impl Workspace {
                             .outline()
                             .small()
                             .icon(Icon::new(Glyph::RefreshCw))
-                            .label("Sprawdź ponownie")
-                            .tooltip("Pełne sprawdzenie: otwiera próbną sesję bez promptu")
+                            .label(t::check_again())
+                            .tooltip(t::full_check())
                             .loading(checking)
                             .disabled(!enabled || checking || busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1113,12 +1107,7 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.secondary_label)
-                            .child(checked),
-                    ),
+                    .child(div().text_xs().text_color(p.secondary_label).child(checked)),
             );
         let mut sections: Vec<AnyElement> = Vec::new();
         if let Some(status) = status.filter(|_| enabled) {
@@ -1207,13 +1196,14 @@ impl Workspace {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(format!("Zainstalować adapter {label}?")),
+                            .child(t::install_question(&label)),
                     )
-                    .child(div().text_sm().text_color(p.text_muted).child(
-                        "Better Code uruchomi to polecenie w folderze tymczasowym. Po udanej \
-                         instalacji przeniesie adapter do folderu docelowego. Nic nie trafia do \
-                         globalnych pakietów npm.",
-                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child(t::install_explained()),
+                    )
                     .child(command_box(
                         "install-command",
                         plan.command.display(),
@@ -1227,7 +1217,7 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(p.text_muted)
-                                    .child("Folder docelowy:"),
+                                    .child(t::target_folder()),
                             )
                             .child(
                                 div()
@@ -1244,7 +1234,7 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(p.text_muted)
-                                    .child("Adapter i agent działają na warunkach dostawcy:"),
+                                    .child(t::provider_terms_apply()),
                             )
                             .child(
                                 h_flex().flex_wrap().gap_x_4().gap_y_1().children(
@@ -1263,7 +1253,7 @@ impl Workspace {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(Glyph::Download))
-                                    .label("Zainstaluj")
+                                    .label(t::install())
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.install(index, cx)),
                                     ),
@@ -1272,7 +1262,7 @@ impl Workspace {
                                 Button::new("install-cancel")
                                     .ghost()
                                     .small()
-                                    .label("Anuluj")
+                                    .label(t::cancel())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_step(index, Step::Idle, cx)
                                     })),
@@ -1289,13 +1279,13 @@ impl Workspace {
                         .text_sm()
                         .text_color(p.text_muted)
                         .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
-                        .child("Instalowanie… npm pobiera przypięte wersje pakietów."),
+                        .child(t::installing()),
                 )
                 .child(
                     Button::new("install-stop")
                         .outline()
                         .small()
-                        .label("Anuluj")
+                        .label(t::cancel())
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.cancel_install(index, cx)),
                         ),
@@ -1310,11 +1300,11 @@ impl Workspace {
                         .small()
                         .icon(Icon::new(Glyph::Download))
                         .label(if not_installed {
-                            "Zainstaluj"
+                            t::install()
                         } else {
-                            "Zainstaluj ponownie"
+                            t::reinstall()
                         })
-                        .tooltip("Pokaże polecenie przed uruchomieniem")
+                        .tooltip(t::shows_command())
                         .disabled(!matches!(provider.step, Step::Idle))
                         .on_click(cx.listener(move |this, _, _, cx| this.ask_install(index, cx))),
                 )
@@ -1323,7 +1313,7 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(p.secondary_label)
-                            .child("Naprawia uszkodzoną instalację przypiętą wersją adaptera."),
+                            .child(t::reinstall_hint()),
                     )
                 })
                 .into_any_element(),
@@ -1346,13 +1336,13 @@ impl Workspace {
                 .text_color(p.text_muted)
                 .children(provider.log.iter().map(|line| div().child(line.clone())))
         });
-        section("Instalacja", p)
+        section(t::installation(), p)
             .child(fact(
                 "Adapter",
                 status
                     .adapter_version
                     .as_ref()
-                    .map_or_else(|| "nie zainstalowano".into(), |v| format!("v{v}")),
+                    .map_or_else(|| t::adapter_not_installed().into(), |v| format!("v{v}")),
                 false,
             ))
             .child(fact(
@@ -1372,10 +1362,7 @@ impl Workspace {
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(Icon::new(Glyph::Info).xsmall().mt_0p5())
-                        .child(div().flex_1().min_w_0().child(
-                            "Starsza, wspólna instalacja (agents/v1). Ponowna instalacja \
-                             przeniesie dostawcę do jego własnego folderu.",
-                        )),
+                        .child(div().flex_1().min_w_0().child(t::old_installation())),
                 )
             })
             .child(div().pt_1().child(action))
@@ -1447,20 +1434,22 @@ impl Workspace {
         let provider = &self.settings.providers[index];
         let idle = matches!(provider.step, Step::Idle) && provider.checking.is_none();
         let saved = status.api_key == Ok(true);
-        let mut body = section("Klucz API", p);
+        let mut body = section(t::api_key(), p);
         if self.profiles[index].id == "kilo" {
-            body = body.child(div().text_sm().text_color(p.text_muted).child(
-                "Wpisz klucz Kilo Gateway. Zapisane logowanie Kilo ma pierwszeństwo. Gdy klucz jest zapisany, Kilo pomija konfigurację projektu.",
-            ));
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(p.text_muted)
+                    .child(t::kilo_key_hint()),
+            );
         }
         if matches!(provider.step, Step::ConfirmDeleteKey) {
             return body
                 .child(
                     confirm_card(p)
-                        .child(div().text_sm().child(format!(
-                            "Usunąć klucz API dla {} z systemowego magazynu kluczy?",
-                            agent_label(self.profiles[index].name)
-                        )))
+                        .child(div().text_sm().child(t::delete_key_question(&agent_label(
+                            self.profiles[index].name,
+                        ))))
                         .child(
                             h_flex()
                                 .gap_2()
@@ -1468,7 +1457,7 @@ impl Workspace {
                                     Button::new("delete-key-confirm")
                                         .danger()
                                         .small()
-                                        .label("Usuń klucz")
+                                        .label(t::delete_key())
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.update_key(index, window, cx)
                                         })),
@@ -1477,7 +1466,7 @@ impl Workspace {
                                     Button::new("delete-key-cancel")
                                         .ghost()
                                         .small()
-                                        .label("Anuluj")
+                                        .label(t::cancel())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_step(index, Step::Idle, cx)
                                         })),
@@ -1501,7 +1490,7 @@ impl Workspace {
                     Button::new("save-key")
                         .primary()
                         .small()
-                        .label("Zapisz")
+                        .label(t::save())
                         .disabled(!idle || empty)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.update_key(index, window, cx)
@@ -1511,7 +1500,7 @@ impl Workspace {
                     Button::new("delete-key")
                         .outline()
                         .small()
-                        .label("Usuń")
+                        .label(t::delete())
                         .disabled(!idle || !saved)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.clear_key(window, cx);
@@ -1520,13 +1509,13 @@ impl Workspace {
                 ),
         );
         let mut state = match status.api_key {
-            _ if matches!(provider.step, Step::UpdatingKey(_)) => "Zapisywanie zmian…".into(),
-            Ok(true) => "Klucz zapisany".into(),
-            Ok(false) => "Brak klucza".into(),
+            _ if matches!(provider.step, Step::UpdatingKey(_)) => t::saving_changes().into(),
+            Ok(true) => t::key_saved().into(),
+            Ok(false) => t::no_key().into(),
             Err(error) => error.to_string(),
         };
         if status.api_key.is_ok() {
-            state.push_str(" · Systemowy magazyn kluczy. Zmiany dotyczą nowych połączeń.");
+            state.push_str(t::key_storage());
         }
         body.when_some(provider.key_error, |s, error| {
             s.child(
@@ -1562,23 +1551,22 @@ impl Workspace {
         let ready = status.state == ProviderState::Ready;
         if ready && status.api_key == Ok(true) && self.profiles[index].api_key_env().is_some() {
             let hint = if self.profiles[index].id == "kilo" {
-                "Aby użyć klucza zamiast konta, wyloguj się w terminalu poleceniem kilo auth logout."
+                t::kilo_use_key()
             } else {
-                "Adapter użyje klucza API przy nowym połączeniu. Aby wrócić do logowania przez konto, usuń klucz."
+                t::key_in_use()
             };
-            return section("Logowanie", p)
+            return section(t::sign_in_section(), p)
                 .child(div().text_sm().text_color(p.text_muted).child(hint))
                 .into_any_element();
         }
         let idle = matches!(provider.step, Step::Idle);
-        let mut body =
-            section("Logowanie", p)
-                .child(div().text_sm().text_color(p.text_muted).child(if ready {
-                "Zalogowano. Dane logowania przechowuje narzędzie dostawcy, nie Better Code."
+        let mut body = section(t::sign_in_section(), p).child(
+            div().text_sm().text_color(p.text_muted).child(if ready {
+                t::signed_in_hint()
             } else {
-                "Logowanie wykonuje narzędzie dostawcy, jego własnym przepływem. Better Code nie \
-                 widzi Twoich danych logowania."
-            }));
+                t::sign_in_hint()
+            }),
+        );
         match &provider.step {
             Step::ConfirmLogin(method) => {
                 if let AuthKind::Terminal(command) = &method.kind {
@@ -1589,13 +1577,13 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("Zalogować: {}?", method.name)),
+                                    .child(t::sign_in_question(&method.name)),
                             )
                             .child(
                                 div()
                                     .text_sm()
                                     .text_color(p.text_muted)
-                                    .child("Otworzy się okno terminala z tym poleceniem dostawcy:"),
+                                    .child(t::opens_terminal()),
                             )
                             .child(command_box(
                                 "login-command",
@@ -1611,7 +1599,7 @@ impl Workspace {
                                             .primary()
                                             .small()
                                             .icon(Icon::new(Glyph::SquareTerminal))
-                                            .label("Otwórz terminal")
+                                            .label(t::open_terminal())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.login(index, method.clone(), cx)
                                             })),
@@ -1620,7 +1608,7 @@ impl Workspace {
                                         Button::new("login-cancel")
                                             .ghost()
                                             .small()
-                                            .label("Anuluj")
+                                            .label(t::cancel())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.set_step(index, Step::Idle, cx)
                                             })),
@@ -1631,10 +1619,8 @@ impl Workspace {
             }
             Step::SigningIn(method, _) => {
                 let text = match method.kind {
-                    AuthKind::Agent => {
-                        format!("Dokończ logowanie w przeglądarce, którą otworzył {label}…")
-                    }
-                    _ => "Otwieranie terminala…".to_owned(),
+                    AuthKind::Agent => t::finish_in_browser(&label),
+                    _ => t::opening_terminal().to_owned(),
                 };
                 body = body.child(
                     h_flex()
@@ -1652,7 +1638,7 @@ impl Workspace {
                             Button::new("login-stop")
                                 .outline()
                                 .small()
-                                .label("Anuluj")
+                                .label(t::cancel())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_step(index, Step::Idle, cx)
                                 })),
@@ -1670,17 +1656,20 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(format!("Wylogować {label} na tym komputerze?")),
+                                .child(t::sign_out_question(&label)),
                         )
-                        .child(div().text_sm().text_color(p.text_muted).child(
-                            "Rozmowy zostaną. Nowe wiadomości będą wymagały ponownego logowania.",
-                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(p.text_muted)
+                                .child(t::sign_out_explained()),
+                        )
                         .when_some(command, |s, command| {
                             s.child(
                                 div()
                                     .text_sm()
                                     .text_color(p.text_muted)
-                                    .child("Otworzy się okno terminala z tym poleceniem dostawcy:"),
+                                    .child(t::opens_terminal()),
                             )
                             .child(command_box(
                                 "logout-command",
@@ -1697,7 +1686,7 @@ impl Workspace {
                                         .danger()
                                         .small()
                                         .icon(Icon::new(Glyph::LogOut))
-                                        .label("Wyloguj")
+                                        .label(t::sign_out())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.logout(index, cx)
                                         })),
@@ -1706,7 +1695,7 @@ impl Workspace {
                                     Button::new("logout-cancel")
                                         .ghost()
                                         .small()
-                                        .label("Anuluj")
+                                        .label(t::cancel())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_step(index, Step::Idle, cx)
                                         })),
@@ -1721,7 +1710,7 @@ impl Workspace {
                         .text_sm()
                         .text_color(p.text_muted)
                         .child(Icon::new(Glyph::LoaderCircle).small().text_color(p.accent))
-                        .child("Wylogowywanie…"),
+                        .child(t::signing_out()),
                 );
             }
             Step::Idle
@@ -1769,9 +1758,9 @@ impl Workspace {
                                     Glyph::LogIn
                                 }))
                                 .label(if terminal {
-                                    "Zaloguj w terminalu"
+                                    t::sign_in_terminal()
                                 } else {
-                                    "Zaloguj"
+                                    t::sign_in()
                                 })
                                 .disabled(!idle)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1785,7 +1774,7 @@ impl Workspace {
                 Logout::Unsupported => div()
                     .text_sm()
                     .text_color(p.text_muted)
-                    .child("Wylogujesz się narzędziem dostawcy.")
+                    .child(t::sign_out_with_tool())
                     .into_any_element(),
                 _ => h_flex()
                     .child(
@@ -1793,7 +1782,7 @@ impl Workspace {
                             .outline()
                             .small()
                             .icon(Icon::new(Glyph::LogOut))
-                            .label("Wyloguj")
+                            .label(t::sign_out())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings.providers[index].note = None;
                                 this.set_step(index, Step::ConfirmLogout, cx)
@@ -1861,7 +1850,7 @@ fn command_box(id: &'static str, command: String, p: &Palette, mono: SharedStrin
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(Glyph::Copy))
-                .tooltip("Kopiuj polecenie")
+                .tooltip(t::copy_command())
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                 }),
@@ -1944,20 +1933,22 @@ mod tests {
     #[test]
     fn summaries_follow_t3_headlines() {
         let status = |state| ProviderStatus::new("Codex", state);
-        assert_eq!(summary(None, true).0, "Sprawdzanie…");
+        assert_eq!(summary(None, true).0, "Checking…");
         let old = status(ProviderState::NodeMissing {
             found: Some("v20.1.0".into()),
         });
         assert_eq!(
             summary(Some(&old), true).0,
-            format!("Brak Node.js {NODE_MAJOR}+ (znaleziono v20.1.0)")
+            format!("Node.js {NODE_MAJOR}+ is missing (found v20.1.0)")
         );
         let attention = status(ProviderState::NeedsAttention("limit".into()));
         let (headline, detail, _) = summary(Some(&attention), true);
         assert_eq!(
             (headline.as_str(), detail.as_deref()),
-            ("Wymaga uwagi", Some("limit"))
+            ("Needs attention", Some("limit"))
         );
+        let polish = bc_i18n::with_lang(bc_i18n::Lang::Polish, || summary(Some(&attention), true));
+        assert_eq!(polish.0, "Wymaga uwagi");
         let mut ready = status(ProviderState::Ready);
         assert_eq!(summary(Some(&ready), true).0, "Gotowy");
         ready.api_key = Ok(true);

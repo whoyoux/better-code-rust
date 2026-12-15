@@ -1,6 +1,7 @@
 //! The macOS menu bar and its shortcuts (DSK-06). Other systems have no
 //! application menu; their window shortcuts come from the window manager.
 use super::{NewChat, OpenFolder, OpenSettings};
+use bc_i18n::ui as t;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
@@ -51,42 +52,42 @@ fn menus() -> [Menu; 4] {
         menu(
             "Better Code",
             vec![
-                MenuItem::action("Ustawienia…", OpenSettings),
+                MenuItem::action(t::menu_settings(), OpenSettings),
                 MenuItem::separator(),
-                MenuItem::action("Ukryj Better Code", Hide),
-                MenuItem::action("Ukryj pozostałe", HideOthers),
-                MenuItem::action("Pokaż wszystkie", ShowAll),
+                MenuItem::action(t::menu_hide(), Hide),
+                MenuItem::action(t::menu_hide_others(), HideOthers),
+                MenuItem::action(t::menu_show_all(), ShowAll),
                 MenuItem::separator(),
-                MenuItem::action("Zakończ Better Code", Quit),
+                MenuItem::action(t::menu_quit(), Quit),
             ],
         ),
         menu(
-            "Plik",
+            t::menu_file(),
             vec![
-                MenuItem::action("Nowa rozmowa", NewChat),
-                MenuItem::action("Otwórz folder…", OpenFolder),
+                MenuItem::action(t::new_chat(), NewChat),
+                MenuItem::action(t::menu_open_folder(), OpenFolder),
                 MenuItem::separator(),
-                MenuItem::action("Zamknij okno", CloseWindow),
+                MenuItem::action(t::menu_close_window(), CloseWindow),
             ],
         ),
         // The system actions also serve native panels, e.g. "Open folder".
         menu(
-            "Edycja",
+            t::menu_edit(),
             vec![
-                MenuItem::os_action("Cofnij", Undo, OsAction::Undo),
-                MenuItem::os_action("Przywróć", Redo, OsAction::Redo),
+                MenuItem::os_action(t::menu_undo(), Undo, OsAction::Undo),
+                MenuItem::os_action(t::menu_redo(), Redo, OsAction::Redo),
                 MenuItem::separator(),
-                MenuItem::os_action("Wytnij", Cut, OsAction::Cut),
-                MenuItem::os_action("Kopiuj", Copy, OsAction::Copy),
-                MenuItem::os_action("Wklej", Paste, OsAction::Paste),
-                MenuItem::os_action("Zaznacz wszystko", SelectAll, OsAction::SelectAll),
+                MenuItem::os_action(t::menu_cut(), Cut, OsAction::Cut),
+                MenuItem::os_action(t::menu_copy(), Copy, OsAction::Copy),
+                MenuItem::os_action(t::menu_paste(), Paste, OsAction::Paste),
+                MenuItem::os_action(t::menu_select_all(), SelectAll, OsAction::SelectAll),
             ],
         ),
         menu(
-            "Okno",
+            t::menu_window(),
             vec![
-                MenuItem::action("Minimalizuj", Minimize),
-                MenuItem::action("Powiększ", Zoom),
+                MenuItem::action(t::menu_minimize(), Minimize),
+                MenuItem::action(t::menu_zoom(), Zoom),
             ],
         ),
     ]
