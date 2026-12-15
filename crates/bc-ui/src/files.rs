@@ -1,21 +1,44 @@
 //! The file panel (PNL-05): the folder the agent works in, as a tree that
-//! loads one folder at a time, with Git marks and a read-only preview.
-use crate::theme::{Palette, palette};
+//! loads one folder at a time, with Git marks and a read-only preview. Its
+//! edge is dragged with the mouse; a wide panel shows the tree and the file
+//! side by side, a narrow one either of them.
+use crate::{
+    Workspace,
+    theme::{Palette, palette},
+};
 use bc_engine::{EngineHandle, FileEntry, FileView, GitMark, GitView};
 use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    resizable::resize_handle,
+    v_flex,
 };
 use gpui_kit::*;
-use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
+use gpui_kit::{
+    assets::IconName as Glyph,
+    base::{InteractiveElementExt as _, ResizeHandleState},
+    prelude::FluentBuilder as _,
+};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
+/// The width before the user changes it.
 pub(crate) const WIDTH: f32 = 320.;
+const MIN_WIDTH: f32 = 200.;
+/// From this width the tree and the file are side by side.
+const SPLIT: f32 = 560.;
+const TREE: f32 = 220.;
+/// What the conversation keeps, whatever the width of the panel. With the
+/// sidebar and the narrowest panel it fits the smallest window.
+pub(crate) const CHAT_MIN: f32 = 300.;
+/// The invisible band that takes the edge: 4 px of it over the conversation,
+/// where its scrollbar is, and the rest over the panel.
+const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
 /// Longest line shown in the preview, in characters.
 const LINE: usize = 400;
@@ -52,6 +75,8 @@ struct Preview {
 pub(crate) struct FilePanel {
     engine: EngineHandle,
     pub(crate) root: PathBuf,
+    /// Set by the window each time it draws the panel.
+    pub(crate) width: f32,
     /// A chat's own folder rather than a project.
     scratch: bool,
     folders: HashMap<String, Folder>,
@@ -64,6 +89,72 @@ pub(crate) struct FilePanel {
     preview: Option<Preview>,
     scroll: UniformListScrollHandle,
     _tasks: Vec<Task<()>>,
+}
+
+/// The width shown when the sidebar, the conversation and the panel share
+/// `window` pixels.
+pub(crate) fn fit(wanted: f32, window: f32) -> f32 {
+    let most = window - crate::view::SIDEBAR - CHAT_MIN;
+    wanted.clamp(MIN_WIDTH, most.max(MIN_WIDTH))
+}
+
+/// What is dragged: the edge of the panel.
+#[derive(Clone)]
+pub(crate) struct Edge;
+
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The mouse on the edge of the panel.
+#[derive(Default)]
+pub(crate) struct EdgeDrag {
+    /// Where the button went down, and how wide the panel was.
+    pub(crate) taken: (f32, f32),
+    pub(crate) dragged: bool,
+}
+
+/// The panel with the edge that changes its width.
+pub(crate) fn resizable(
+    panel: Entity<FilePanel>,
+    width: f32,
+    cx: &Context<Workspace>,
+) -> AnyElement {
+    let accent = palette(cx).accent;
+    let view = cx.weak_entity();
+    let mut edge = resize_handle::<Edge, Edge>("files-edge", Axis::Horizontal)
+        .with_appearance(Rc::new(move |handle, _, _| {
+            let held = handle.state() != ResizeHandleState::Idle;
+            let line = div().h_full().w(px(2.)).flex_shrink_0();
+            Some(line.when(held, |s| s.bg(accent)).into_any_element())
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                this.files_edge.taken = (event.position.x.into(), width);
+            }),
+        )
+        .on_drag(Edge, move |edge, _, _, cx| {
+            let _ = view.update(cx, |this, _| this.files_edge.dragged = true);
+            cx.new(|_| edge.clone())
+        })
+        .on_double_click(cx.listener(|this, _, _, cx| {
+            this.files_width = WIDTH;
+            this.keep_files_width(cx);
+            cx.notify();
+        }));
+    // The band of GPUI Kit is 9 px wide, half of it over the scrollbar.
+    edge.interactivity().base_style.min_size.width = Some(px(GRAB).into());
+    div()
+        .relative()
+        .w(px(width))
+        .h_full()
+        .flex_shrink_0()
+        .child(panel)
+        .child(edge)
+        .into_any_element()
 }
 
 fn parent(path: &str) -> &str {
@@ -142,6 +233,7 @@ impl FilePanel {
         let mut panel = Self {
             engine,
             root,
+            width: WIDTH,
             scratch,
             folders: HashMap::new(),
             open: HashSet::new(),
@@ -403,6 +495,10 @@ impl FilePanel {
             .into_any_element()
     }
 
+    fn split(&self) -> bool {
+        self.width >= SPLIT
+    }
+
     fn preview(&self, preview: &Preview, cx: &Context<Self>) -> AnyElement {
         let p = palette(cx);
         let mono = cx.theme().mono_font_family.clone();
@@ -417,8 +513,16 @@ impl FilePanel {
                 Button::new("file-back")
                     .ghost()
                     .xsmall()
-                    .icon(Icon::new(Glyph::ArrowLeft))
-                    .tooltip(t::back_to_files())
+                    .icon(Icon::new(if self.split() {
+                        Glyph::X
+                    } else {
+                        Glyph::ArrowLeft
+                    }))
+                    .tooltip(if self.split() {
+                        t::close_file()
+                    } else {
+                        t::back_to_files()
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.preview = None;
                         cx.notify();
@@ -494,6 +598,7 @@ impl FilePanel {
         v_flex()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .child(header)
             .child(body)
             .into_any_element()
@@ -517,9 +622,7 @@ impl Render for FilePanel {
             |n| n.to_string_lossy().into_owned(),
         );
         v_flex()
-            .w(px(WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .border_l_1()
             .border_color(p.border)
             .bg(p.sidebar)
@@ -571,13 +674,37 @@ impl Render for FilePanel {
                     ),
             )
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .p_1p5()
-                    .map(|s| match &self.preview {
-                        Some(preview) => s.child(self.preview(preview, cx)),
-                        None => s.child(self.tree(cx)),
+                    .w_full()
+                    .items_stretch()
+                    .when(self.split() || self.preview.is_none(), |s| {
+                        s.child(
+                            v_flex()
+                                .min_h_0()
+                                .min_w_0()
+                                .p_1p5()
+                                .map(|s| {
+                                    if self.split() {
+                                        s.w(px(TREE))
+                                            .flex_shrink_0()
+                                            .border_r_1()
+                                            .border_color(p.border)
+                                    } else {
+                                        s.flex_1()
+                                    }
+                                })
+                                .child(self.tree(cx)),
+                        )
+                    })
+                    .when(self.split() || self.preview.is_some(), |s| {
+                        s.child(v_flex().flex_1().min_h_0().min_w_0().p_1p5().map(|s| {
+                            match &self.preview {
+                                Some(preview) => s.child(self.preview(preview, cx)),
+                                None => s.child(note(t::pick_file(), &p)),
+                            }
+                        }))
                     }),
             )
     }
@@ -585,7 +712,18 @@ impl Render for FilePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{GitMark, lines, spread};
+    use super::{CHAT_MIN, GitMark, MIN_WIDTH, fit, lines, spread};
+    use crate::view::SIDEBAR;
+
+    #[test]
+    fn the_panel_leaves_room_for_the_conversation() {
+        assert_eq!(fit(320., 1120.), 320.);
+        assert_eq!(fit(50., 1120.), MIN_WIDTH);
+        assert_eq!(fit(5_000., 1120.), 1120. - SIDEBAR - CHAT_MIN);
+        // The smallest window holds all three.
+        assert!(fit(5_000., 780.) >= MIN_WIDTH);
+        assert!(780. - SIDEBAR - fit(5_000., 780.) >= CHAT_MIN);
+    }
 
     #[test]
     fn folders_above_a_change_are_marked() {

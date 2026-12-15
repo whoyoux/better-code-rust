@@ -24,7 +24,9 @@ use gpui_kit::{
 
 /// Width of the conversation column (T3: max-w-3xl).
 pub(super) const COLUMN: f32 = 768.;
-const SIDEBAR: f32 = 272.;
+pub(super) const SIDEBAR: f32 = 272.;
+/// Below this the header of the conversation shows only what fits.
+const NARROW: f32 = 480.;
 
 fn logo() -> impl IntoElement {
     static MARK: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
@@ -332,7 +334,7 @@ impl Workspace {
         )
     }
 
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn header(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let chat = &self.chats[self.active];
         let dot = if chat.error.is_some() {
@@ -355,14 +357,19 @@ impl Workspace {
             .text_sm()
             .child(
                 h_flex()
-                    .flex_shrink_0()
+                    .min_w_0()
                     .gap_2()
                     .text_color(p.text_muted)
                     .child(match (&chat.project, chat.folder_name()) {
                         (Some(path), Some(name)) => self.project_mark(path, &name, 18., cx),
                         _ => Icon::new(Glyph::MessageSquare).small().into_any_element(),
                     })
-                    .child(chat.folder_name().unwrap_or_else(|| t::no_project().into())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(chat.folder_name().unwrap_or_else(|| t::no_project().into())),
+                    ),
             )
             .child(div().text_color(p.secondary_label).child("/"))
             .child(
@@ -374,25 +381,29 @@ impl Workspace {
                     .child(chat.title()),
             )
             .child(div().flex_1())
-            .when_some(chat.model().map(str::to_owned), |s, model| {
-                s.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .max_w(px(240.))
-                        .h(px(24.))
-                        .gap_1p5()
-                        .px_2()
-                        .rounded(px(6.))
-                        .bg(p.control)
-                        .text_xs()
-                        .text_color(p.text_muted)
-                        .child(model_mark(chat.profile.name, Some(&model), 12., p))
-                        .child(div().truncate().child(match self.effort_label() {
-                            Some(effort) => format!("{} · {effort}", self.model_label(&model)),
-                            None => self.model_label(&model),
-                        })),
-                )
-            })
+            // The composer names the model too.
+            .when_some(
+                chat.model().filter(|_| !narrow).map(str::to_owned),
+                |s, model| {
+                    s.child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .max_w(px(240.))
+                            .h(px(24.))
+                            .gap_1p5()
+                            .px_2()
+                            .rounded(px(6.))
+                            .bg(p.control)
+                            .text_xs()
+                            .text_color(p.text_muted)
+                            .child(model_mark(chat.profile.name, Some(&model), 12., p))
+                            .child(div().truncate().child(match self.effort_label() {
+                                Some(effort) => format!("{} · {effort}", self.model_label(&model)),
+                                None => self.model_label(&model),
+                            })),
+                    )
+                },
+            )
             .when(chat.session.is_some(), |s| {
                 s.child(
                     h_flex()
@@ -1077,15 +1088,20 @@ impl Workspace {
         .size_full();
         // A new width makes the list forget the heights of all turns, also the
         // assumed ones: give those back, or the scrollbar covers only a few.
+        // The turn at the top wraps anew: `remeasure` keeps the same part of
+        // it above the window, see also `keep_place`.
         let (width, scroll) = (chat.width.clone(), chat.scroll.clone());
+        let rewrapped = chat.rewrapped.clone();
         let resized = canvas(
             move |bounds, window, cx| {
                 let before = width.replace(bounds.size.width);
                 if before != bounds.size.width && before > px(0.) {
+                    scroll.update(cx, |s, cx| s.remeasure(cx));
                     window.defer(cx, move |_, cx| {
                         scroll.update(cx, |s, cx| {
                             let state = std::mem::replace(s, MessageScrollerState::new(0, cx));
                             *s = state.with_uniform_item_height(px(TURN_HEIGHT));
+                            rewrapped.set(true);
                             cx.notify();
                         });
                     });
@@ -1099,6 +1115,19 @@ impl Workspace {
             .child(resized.absolute().size_full())
             .child(turns)
             .into_any_element()
+    }
+
+    /// A frame after a new width the scroller gives the assumed heights back
+    /// and with them forgets the measured ones. Ask the list before that to
+    /// keep the part of the turn above the window: while the width changes
+    /// with every frame, the text would drift.
+    fn keep_place(&self, cx: &mut Context<Self>) {
+        let chat = &self.chats[self.active];
+        if chat.rewrapped.take() {
+            let scroll = chat.scroll.clone();
+            // Drawn first, then this, then what the scroller defers.
+            cx.defer(move |cx| scroll.update(cx, |s, cx| s.remeasure(cx)));
+        }
     }
 
     /// Shown above the composer when the chat's provider is switched off.
@@ -1159,13 +1188,26 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_files(cx);
+        // However the drag ended, the window is drawn again without it.
+        if self.files_edge.dragged && !cx.has_active_drag() {
+            self.files_edge.dragged = false;
+            self.keep_files_width(cx);
+        }
         self.read_around(cx);
-        let files = self
-            .files
-            .clone()
-            .filter(|_| self.files_open && !self.settings_open);
+        self.keep_place(cx);
+        let available: f32 = window.viewport_size().width.into();
+        let mut narrow = false;
+        let files = match self.files.clone() {
+            Some(panel) if self.files_open && !self.settings_open => {
+                let width = files::fit(self.files_width, available);
+                narrow = available - SIDEBAR - width < NARROW;
+                panel.update(cx, |panel, _| panel.width = width);
+                Some(files::resizable(panel, width, cx))
+            }
+            _ => None,
+        };
         let p = palette(cx).clone();
         let drop_color = p.row_hover;
         let chat = &self.chats[self.active];
@@ -1199,6 +1241,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<files::Edge>, window, cx| {
+                    let (from, width) = this.files_edge.taken;
+                    let wanted = width + from - f32::from(event.event.position.x);
+                    this.files_width = files::fit(wanted, window.viewport_size().width.into());
+                    cx.notify();
+                }),
+            )
             .child(
                 TitleBar::new().child(
                     h_flex().gap_2().child(logo()).child(
@@ -1228,7 +1278,7 @@ impl Render for Workspace {
                                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                     this.attach_files(paths.paths(), cx);
                                 }))
-                                .child(self.header(cx))
+                                .child(self.header(narrow, cx))
                                 .when_some(self.warning.clone(), |s, warning| {
                                     s.child(div().h(px(12.))).child(self.banner(
                                         warning,
@@ -1248,6 +1298,8 @@ impl Render for Workspace {
                                         .child(
                                             div()
                                                 .mb_6()
+                                                .px_6()
+                                                .text_center()
                                                 .text_sm()
                                                 .text_color(p.text_muted)
                                                 .child(intro),

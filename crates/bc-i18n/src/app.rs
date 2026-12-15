@@ -20,6 +20,7 @@ messages! {
     read_providers => { en: "the provider settings", pl: "ustawień dostawców" }
     read_names => { en: "the names of settings", pl: "nazw ustawień" }
     read_color_mode => { en: "the color mode", pl: "trybu kolorów" }
+    read_files_width => { en: "the width of the file panel", pl: "szerokości panelu plików" }
     update_unconfirmed => {
         en: "The update could not be confirmed.",
         pl: "Nie udało się potwierdzić aktualizacji.",

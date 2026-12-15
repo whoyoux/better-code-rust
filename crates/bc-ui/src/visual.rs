@@ -31,6 +31,10 @@
 //! `BC_UI_SETTINGS=1 BC_UI_PAGE=general` shows the language and the logs
 //! (DIA-01); `BC_UI_OPEN_LOGS=1` also opens the folder as its button does.
 //!
+//! `BC_UI_FILES=<folder>` opens the file panel (PNL-05) and `BC_UI_FILE=<path in
+//! it>` a file. Optional `BC_UI_FILES_WIDTH=<px>`, `BC_UI_WINDOW=<w>x<h>` and
+//! `BC_UI_LIGHT=1`. `BC_UI_EDGE` drags its edge, see `visual/edge.rs`.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -48,6 +52,7 @@
 use super::*;
 use std::time::Duration;
 
+mod edge;
 mod long;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
@@ -292,13 +297,6 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 workspace.collapsed.insert(project);
             });
         }
-        if let Some(folder) = std::env::var_os("BC_UI_FILES") {
-            view.update(cx, |workspace, cx| {
-                workspace.chats[workspace.active].project = Some(PathBuf::from(folder));
-                workspace.files_open = true;
-                cx.notify();
-            });
-        }
         if std::env::var_os("BC_UI_HISTORY").is_some() {
             // Open the most recent saved thread (listed right below the fresh chat).
             view.update(cx, |workspace, cx| {
@@ -313,6 +311,28 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 workspace.show(saved, window, cx);
             });
         }
+        if let Some(folder) = std::env::var_os("BC_UI_FILES") {
+            view.update(cx, |workspace, cx| {
+                workspace.chats[workspace.active].project = Some(PathBuf::from(folder));
+                workspace.files_open = true;
+                if let Ok(width) = std::env::var("BC_UI_FILES_WIDTH") {
+                    workspace.files_width = width.parse().unwrap_or_else(|e| fail(e));
+                }
+                cx.notify();
+            });
+            if let Ok(wide) = std::env::var("BC_UI_WINDOW") {
+                let (w, h) = wide.split_once('x').unwrap_or_else(|| fail("BC_UI_WINDOW=WxH"));
+                let side = |text: &str| px(text.parse().unwrap_or_else(|e| fail(e)));
+                window.resize(gpui_kit::size(side(w), side(h)));
+            }
+            if std::env::var_os("BC_UI_CHAT").is_none() {
+                let light = std::env::var_os("BC_UI_LIGHT").is_some();
+                theme::apply(!light, cx);
+                view.update(cx, |workspace, _| {
+                    workspace.color_mode = if light { ColorMode::Light } else { ColorMode::Dark };
+                });
+            }
+        }
         if let Ok(step) = std::env::var("BC_UI_QUEUE") {
             drive_queue(view, step, output, window, cx);
             return;
@@ -323,6 +343,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_THOUGHTS") {
             drive_thoughts(view, step, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_EDGE").is_some() {
+            edge::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_LONG").is_some() {

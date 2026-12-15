@@ -533,6 +533,14 @@ impl EngineHandle {
         self.on_runtime(self.store.commit(vec![Change::ColorMode(mode)]))
     }
 
+    pub fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>> {
+        self.on_runtime(self.store.files_width())
+    }
+
+    pub fn remember_files_width(&self, width: u32) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::FilesWidth(width)]))
+    }
+
     pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {
         let changes = names.into_iter().map(Change::ChoiceName).collect();
         self.on_runtime(self.store.commit(changes))

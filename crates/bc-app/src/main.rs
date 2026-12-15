@@ -144,6 +144,12 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
         &mut warning,
         t::read_color_mode(),
     )?;
+    let files_width = startup_read(
+        runtime.block_on(store.files_width()),
+        trial,
+        &mut warning,
+        t::read_files_width(),
+    )?;
     // Copies left by discarded drafts. A trial database may yet be dropped.
     if !trial
         && let Some(sqlite) = &sqlite
@@ -244,6 +250,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
             disabled_providers,
             choice_names,
             color_mode,
+            files_width,
             updates,
             confirm_startup,
             #[cfg(target_os = "macos")]

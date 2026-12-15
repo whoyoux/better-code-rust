@@ -515,6 +515,19 @@ fn the_color_mode_survives_restart_and_defaults_to_the_system() {
 }
 
 #[test]
+fn the_file_panel_width_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.files_width()).unwrap(), None);
+    for width in [320, 612] {
+        block(store.commit(vec![Change::FilesWidth(width)])).unwrap();
+    }
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.files_width()).unwrap(), Some(612));
+}
+
+#[test]
 fn tool_calls_keep_their_place_and_take_later_content() {
     use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
     let dir = tempfile::tempdir().unwrap();

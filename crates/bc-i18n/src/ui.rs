@@ -61,6 +61,8 @@ messages! {
     }
     empty_folder => { en: "The folder is empty.", pl: "Folder jest pusty." }
     back_to_files => { en: "Back to the file list", pl: "Wróć do listy plików" }
+    close_file => { en: "Close the file", pl: "Zamknij plik" }
+    pick_file => { en: "Choose a file from the list.", pl: "Wybierz plik z listy." }
     empty_file => { en: "The file is empty.", pl: "Plik jest pusty." }
     chat_files => { en: "Chat files", pl: "Pliki rozmowy" }
     refresh => { en: "Refresh", pl: "Odśwież" }
@@ -120,6 +122,10 @@ messages! {
     chat_not_loaded(error) => {
         en: "The chat could not be loaded: {error:#}",
         pl: "Nie udało się wczytać rozmowy: {error:#}",
+    }
+    files_width_not_saved(error) => {
+        en: "The width of the file panel was not saved: {error:#}",
+        pl: "Nie udało się zapisać szerokości panelu plików: {error:#}",
     }
     theme_not_saved(error) => {
         en: "The theme was not saved: {error:#}",

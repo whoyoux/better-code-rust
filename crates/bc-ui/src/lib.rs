@@ -84,6 +84,8 @@ pub struct Startup {
     /// Display names of choices seen in earlier sessions.
     pub choice_names: Vec<ChoiceName>,
     pub color_mode: ColorMode,
+    /// Width of the file panel, when the user changed it.
+    pub files_width: Option<u32>,
     /// The update coordinator and the mode setting (DSK-03).
     pub updates: AppUpdates,
     /// Commit a trial migration after GPUI draws the first frame.
@@ -475,6 +477,8 @@ struct Chat {
     scroll: Entity<MessageScrollerState>,
     /// Width of the conversation in the last frame.
     width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The width changed in the last frame, see `Workspace::keep_place`.
+    rewrapped: std::rc::Rc<std::cell::Cell<bool>>,
     listener: Option<Task<()>>,
     error: Option<String>,
 }
@@ -506,6 +510,7 @@ impl Chat {
                 MessageScrollerState::new(0, cx).with_uniform_item_height(px(TURN_HEIGHT))
             }),
             width: Default::default(),
+            rewrapped: Default::default(),
             listener: None,
             error: None,
         }
@@ -870,6 +875,9 @@ struct Workspace {
     /// The file panel beside the conversation, for the active chat's folder.
     files_open: bool,
     files: Option<Entity<files::FilePanel>>,
+    /// The width the user chose; a small window shows less.
+    files_width: f32,
+    files_edge: files::EdgeDrag,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
     _subscriptions: [Subscription; 3],
@@ -1022,6 +1030,10 @@ impl Workspace {
             settings_open: false,
             files_open: false,
             files: None,
+            files_width: startup
+                .files_width
+                .map_or(files::WIDTH, |width| width as f32),
+            files_edge: files::EdgeDrag::default(),
             color_mode: startup.color_mode,
             _subscriptions: [subscription, search_subscription, appearance_subscription],
         }
@@ -1503,6 +1515,21 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    fn keep_files_width(&mut self, cx: &mut Context<Self>) {
+        let save = self
+            .engine
+            .remember_files_width(self.files_width.round() as u32);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = save.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.warning = Some(t::files_width_not_saved(&error));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The panel shows the active chat's folder.

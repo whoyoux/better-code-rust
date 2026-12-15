@@ -226,6 +226,8 @@ pub enum Change {
     PauseQueue(ThreadId, PauseReason),
     DefaultModel(ModelPreference),
     ColorMode(ColorMode),
+    /// Width of the file panel chosen by the user, in logical pixels.
+    FilesWidth(u32),
     /// Adds or renames a remembered choice name.
     ChoiceName(ChoiceName),
     /// Replaces the saved model catalog of one provider. An empty list
@@ -288,6 +290,8 @@ pub trait StateStore: Send + Sync {
     fn disabled_providers(&self) -> BoxFuture<'static, Result<Vec<String>>>;
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>>;
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>>;
+    /// `None` until the user changes it.
+    fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>>;
     /// The saved catalogs, sorted by profile name.
     fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>>;
 }
@@ -303,6 +307,7 @@ struct Memory {
     default_model: Option<ModelPreference>,
     names: Vec<ChoiceName>,
     color_mode: ColorMode,
+    files_width: Option<u32>,
     catalogs: std::collections::BTreeMap<String, Vec<crate::Choice>>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
@@ -499,6 +504,7 @@ impl StateStore for MemoryStore {
                     }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
                     Change::ColorMode(mode) => memory.color_mode = mode,
+                    Change::FilesWidth(width) => memory.files_width = Some(width),
                     Change::ChoiceName(name) => {
                         memory.names.retain(|known| {
                             (&known.profile, known.setting, &known.id)
@@ -692,6 +698,11 @@ impl StateStore for MemoryStore {
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().color_mode) })
+    }
+
+    fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().files_width) })
     }
 
     fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>> {

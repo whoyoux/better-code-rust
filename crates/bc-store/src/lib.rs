@@ -626,6 +626,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 [mode.name()],
             )?;
         }
+        Change::FilesWidth(width) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('files_width', ?1)",
+                [width.to_string()],
+            )?;
+        }
         Change::ChoiceName(choice) => {
             tx.execute(
                 "INSERT OR REPLACE INTO choice_names (profile, setting, id, name)
@@ -1148,6 +1154,19 @@ impl StateStore for SqliteStore {
                 )
                 .optional()?;
             Ok(saved.as_deref().map(ColorMode::parse).unwrap_or_default())
+        })
+    }
+
+    fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>> {
+        self.call(|connection| {
+            let saved: Option<String> = connection
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'files_width'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(saved.and_then(|width| width.parse().ok()))
         })
     }
 

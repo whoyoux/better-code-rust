@@ -23,11 +23,11 @@ fn memory() -> f64 {
     kib / 1024.
 }
 
-fn millis(from: Instant) -> f64 {
+pub(super) fn millis(from: Instant) -> f64 {
     from.elapsed().as_secs_f64() * 1_000.
 }
 
-fn report(name: &str, mut frames: Vec<f64>) {
+pub(super) fn report(name: &str, mut frames: Vec<f64>) {
     frames.sort_by(f64::total_cmp);
     let at = |share: f64| frames[((frames.len() - 1) as f64 * share) as usize];
     let late = frames.iter().filter(|ms| **ms > 16.7).count();
@@ -41,7 +41,7 @@ fn report(name: &str, mut frames: Vec<f64>) {
     );
 }
 
-fn draw(window: &mut Window, cx: &mut App) -> f64 {
+pub(super) fn draw(window: &mut Window, cx: &mut App) -> f64 {
     let start = Instant::now();
     window.refresh();
     window.draw(cx).clear(cx);
@@ -49,7 +49,7 @@ fn draw(window: &mut Window, cx: &mut App) -> f64 {
 }
 
 /// One wheel event over the conversation and the frame that shows it.
-fn wheel(distance: f32, window: &mut Window, cx: &mut App) -> f64 {
+pub(super) fn wheel(distance: f32, window: &mut Window, cx: &mut App) -> f64 {
     let size = window.viewport_size();
     let start = Instant::now();
     window.dispatch_event(
@@ -65,14 +65,14 @@ fn wheel(distance: f32, window: &mut Window, cx: &mut App) -> f64 {
     millis(start) + draw(window, cx)
 }
 
-fn top(view: &Entity<Workspace>, cx: &App) -> (usize, Pixels) {
+pub(super) fn top(view: &Entity<Workspace>, cx: &App) -> (usize, Pixels) {
     let ws = view.read(cx);
     let at = ws.chats[ws.active].scroll.read(cx).logical_scroll_top();
     (at.item_ix, at.offset_in_item)
 }
 
 /// Whether the turns from the top of the window down are in memory.
-fn shown(view: &Entity<Workspace>, cx: &App) -> bool {
+pub(super) fn shown(view: &Entity<Workspace>, cx: &App) -> bool {
     let turns = &view.read(cx).chats[view.read(cx).active].turns;
     let first = top(view, cx).0;
     (first..(first + 4).min(turns.len())).all(|number| turns.get(number).is_some())
