@@ -214,7 +214,7 @@ async function killAtTransitions(count) {
     await reached(first);
     for (let n = 1; n <= 3; n++) await queue(waiting[n - 1], waiting.slice(0, n));
     release(`t${i}`);
-    const delay = (i * 7) % 60;
+    const delay = (i * 7) % 30;
     const end = performance.now() + delay;
     while (performance.now() < end);
     await kill();
