@@ -107,7 +107,7 @@ Raport nie jest pełny: limit Antigravity przerwał agenta przed opisem wersji n
 
 ## macOS i Linux
 
-Wyłączone: `installation()` zwraca `archive`, a w `release.yml` kroki `vpk` są tylko dla Windows (TODO M0d dla macOS: `.app` z podpisem, notaryzacja i `vpk [osx] pack`; dla Linuksa: AppImage przez `vpk [linux] pack`). Na tych systemach aplikacja nadal pobiera i sprawdza archiwum, ale go nie instaluje, a przycisk ponownego uruchomienia się nie pokazuje.
+W czasie tej próby obie platformy korzystały tylko z archiwów. Późniejsze pakowanie, działanie UpdateMac i UpdateNix oraz ograniczenia opisuje [próba DSK-03g](dsk-03g.md).
 
 ## Czego nie sprawdzono
 

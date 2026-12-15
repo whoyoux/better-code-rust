@@ -29,3 +29,11 @@ wymaganej przez oba programy pozostają poza zakresem.
 5. Uruchomić N ponownie, włączyć serwer z tym samym wydaniem N+1 i potwierdzić,
    że blokada wadliwej wersji wyklucza kolejną instalację. Odinstalować kopię
    testową i usunąć jej pliki.
+
+## Prompt do osobnego wątku na PC
+
+```text
+Na PC z Windows wykonaj samodzielnie tylko próbę DSK-03h w whoyoux/better-code-rust z aktualnego main. Bez subagentów i nowych wątków. Przeczytaj AGENTS.md, docs/PROCES-PRACY.md, wpis DSK-03h w docs/STAN-PRAC.md i kroki w docs/testy/dsk-03h.md oraz DSK-03f w docs/testy/m0d-windows.md.
+Użyj CARGO_BUILD_JOBS=2, kopii tymczasowych, osobnego ID Velopack zgodnego z weryfikatorem, testowego Ed25519, serwera 127.0.0.1, atrapy ACP i wydzielonych BETTER_CODE_DATA_DIR oraz BETTER_CODE_AGENTS_DIR. Bez kont, odczytu kluczy użytkownika, zmian w zwykłej instalacji, tagów i wydań.
+Sprawdź brak DLL tylko w UI wersji N+1, starts 1 i 2, niezmienioną bazę, trzeci start z powrotem offline do N, historię, integralność i blokadę N+1. Posprzątaj wyłącznie próbę. Dopisz wynik, rewizję i ograniczenia do docs/testy/dsk-03h.md. Bez zmian kodu, commitu i push. Odpowiedz krótko po polsku.
+```

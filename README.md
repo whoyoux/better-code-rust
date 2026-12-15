@@ -155,7 +155,8 @@ Archiwum zawiera program z `bc-app` i instrukcję. Adaptery instaluje się z Ust
 Aby zbudować także paczki do automatycznych aktualizacji, zainstaluj narzędzie
 .NET `dotnet tool install --global vpk --version 1.2.161` i uruchom
 `cargo xtask release --velopack`. Program `vpk` musi być w `PATH` lub pod
-ścieżką wskazaną przez `VPK`. Na Linuksie potrzebny jest też `mksquashfs`
+ścieżką wskazaną przez `VPK`. Jeśli .NET jest poza domyślnym katalogiem,
+ustaw `DOTNET_ROOT`. Na Linuksie potrzebny jest też `mksquashfs`
 z pakietu `squashfs-tools`.
 
 | Platforma | Zwykłe archiwum | Instalacja z aktualizacjami w kompilacji `--velopack` |
