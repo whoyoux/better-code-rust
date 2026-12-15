@@ -62,6 +62,14 @@ while let line = readLine() {
     case "activate": ok = NSRunningApplication(processIdentifier: pid)?.activate() ?? false
     case "move": ok = mouse(numbers[0], numbers[1], click: false)
     case "click": ok = mouse(numbers[0], numbers[1], click: true)
+    case "scroll": // X Y LINES, down when positive
+        ok = mouse(numbers[0], numbers[1], click: false)
+        if ok {
+            CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: Int32(-numbers[2]), wheel2: 0, wheel3: 0)!
+                .post(tap: .cghidEventTap)
+            usleep(200_000)
+        }
+    case "escape": key(53)
     case "type": for c in rest { key(0, [], String(c)) }
     case "enter": key(36, [], "\r")
     case "all": key(0, .maskCommand, "a")

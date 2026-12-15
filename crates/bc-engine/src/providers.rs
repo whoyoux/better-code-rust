@@ -417,6 +417,14 @@ impl Installation {
     }
 }
 
+// Also keeps a closure that reads `events` from capturing only that field, which
+// would drop `cancel` and stop the installation as soon as it starts.
+impl Drop for Installation {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoginOutcome {
     /// A terminal window runs the command; check the status after the user finishes.

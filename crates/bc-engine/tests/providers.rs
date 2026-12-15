@@ -150,6 +150,23 @@ async fn installation_streams_output_and_stops_on_cancel() {
     );
 }
 
+/// Like the settings screen: the closure names only `events` and outlives the
+/// function that started the installation.
+#[tokio::test]
+async fn installation_keeps_running_in_a_closure_that_reads_its_events() {
+    fn start(engine: EngineHandle) -> impl AsyncFnMut() -> Option<InstallEvent> {
+        let mut install = engine.install(engine.install_plan(PROFILE).unwrap());
+        async move || install.events.recv().await
+    }
+    let mut next = start(engine());
+    assert_eq!(
+        next().await,
+        Some(InstallEvent::Output("added 14 packages".into()))
+    );
+    let early = timeout(Duration::from_millis(200), next()).await;
+    assert!(early.is_err(), "the installation ended early: {early:?}");
+}
+
 #[tokio::test]
 async fn without_providers_the_engine_explains_instead_of_failing_silently() {
     let engine = EngineHandle::new(
