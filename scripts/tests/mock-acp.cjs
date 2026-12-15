@@ -1,6 +1,6 @@
 // Offline ACP fixture for the desktop smoke test. Never contacts a provider.
 const { createInterface } = require("node:readline");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const { join } = require("node:path");
 const memory = join(process.env.BETTER_CODE_DATA_DIR, "fixture.json");
@@ -28,6 +28,12 @@ const quota = () => ({ pools: [{ poolId: "mock", meters: [
   { meterId: "week", window: "P7D", usedPercent: 34, resetsAt: "2030-01-05T07:30:00Z" },
 ] }] });
 let sessionId, word, pending, turns = 0;
+// Every session by id, so that each chat can be resumed after a restart.
+const sessions = () => existsSync(memory) ? JSON.parse(readFileSync(memory, "utf8")) : {};
+const save = () => writeFileSync(memory, JSON.stringify({ ...sessions(), [sessionId]: { word, turns } }));
+// What reached the agent, for queue-desktop.cjs.
+const note = (event, text) => appendFileSync(join(process.env.BETTER_CODE_DATA_DIR, "prompts.log"),
+  JSON.stringify({ event, text, pid: process.pid }) + "\n");
 createInterface({ input: process.stdin }).on("line", line => {
   if (!line.trim()) return;
   const { id, method, params } = JSON.parse(line);
@@ -38,16 +44,19 @@ createInterface({ input: process.stdin }).on("line", line => {
       return reply(id, quota());
     case "session/new":
       sessionId = randomUUID();
+      save();
       return reply(id, { sessionId, ...options() });
     case "session/load":
-      ({ sessionId, word, turns } = JSON.parse(readFileSync(memory, "utf8")));
-      if (params.sessionId !== sessionId) throw Error("Session mismatch");
+      sessionId = params.sessionId;
+      if (!sessions()[sessionId]) throw Error("Unknown session");
+      ({ word, turns } = sessions()[sessionId]);
       return reply(id, options());
     case "session/set_config_option":
       current[params.configId] = params.value;
       return reply(id, options());
     case "session/prompt": {
       const prompt = params.prompt[0].text;
+      note("prompt", prompt);
       // The second turn of acp_probe --live must be interrupted by session/cancel.
       if (prompt.startsWith("Count from")) {
         pending = id;
@@ -58,11 +67,25 @@ createInterface({ input: process.stdin }).on("line", line => {
         setTimeout(() => send({ id, error: { code: -32603, message: "Mock failure" } }), 3000);
         return;
       }
+      // "Hold NAME" answers once the file hold-NAME exists.
+      const hold = prompt.match(/^Hold (\w+)$/);
+      if (hold) {
+        pending = id;
+        const timer = setInterval(() => {
+          if (pending !== id) return clearInterval(timer);
+          if (!existsSync(join(process.env.BETTER_CODE_DATA_DIR, `hold-${hold[1]}`))) return;
+          clearInterval(timer);
+          pending = undefined;
+          note("end", prompt);
+          reply(id, { stopReason: "end_turn" });
+        }, 5);
+        return;
+      }
       turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);
       if (match) {
         word = match[1];
-        writeFileSync(memory, JSON.stringify({ sessionId, word, turns }));
+        save();
       }
       const text = !match && word ? word : "OK";
       send({ method: "session/update", params: { sessionId, update: {
@@ -80,7 +103,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     }
     case "session/cancel":
       if (pending === undefined) throw Error("No pending prompt");
-      return reply(pending, { stopReason: "cancelled" });
+      reply(pending, { stopReason: "cancelled" });
+      pending = undefined;
+      return;
     default:
       if (id !== undefined) send({ id, error: { code: -32601, message: "Unsupported" } });
   }

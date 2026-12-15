@@ -1,0 +1,63 @@
+# CMP-07b. Started by hand: the message queue in the real window with real
+# keys and clicks, and the application killed between messages. Uses the mock
+# ACP adapter only, no secrets.
+name: Queue trial
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["integracja/cmp-07b"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  queue:
+    name: Queue on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install GPUI dependencies and a small X11 desktop
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/install-linux-deps.sh
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox xdotool wmctrl \
+            imagemagick mesa-vulkan-drivers fonts-dejavu-core
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --locked -p bc-app --bin better-code
+      - name: Queue on X11
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1440x1000x24' bash -c '
+            openbox --sm-disable &
+            node scripts/tests/queue-desktop.cjs target/debug/better-code "$RUNNER_TEMP/results"'
+      - name: Queue on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          node scripts/tests/queue-desktop.cjs target/debug/better-code.exe "$env:RUNNER_TEMP/results"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: queue-${{ matrix.os }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 14
