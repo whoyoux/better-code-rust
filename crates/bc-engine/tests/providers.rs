@@ -1,9 +1,9 @@
 //! Enabled flags and provider calls through the engine, with fakes only.
 use anyhow::Result;
 use bc_engine::{
-    AgentDriver, AuthMethod, Command, EngineHandle, Event, InstallEvent, InstallPlan, LoginOutcome,
-    LogoutOutcome, MemoryStore, Picks, Profile, ProviderState, ProviderStatus, Providers,
-    SessionPlan, SignInCheck, SignInReply, Workdir, providers::DISABLED,
+    AgentDriver, AuthKind, AuthMethod, Command, EngineHandle, Event, InstallEvent, InstallPlan,
+    LoginOutcome, LogoutOutcome, MemoryStore, Picks, Profile, ProviderState, ProviderStatus,
+    Providers, SessionPlan, SignInCheck, SignInReply, Workdir, providers::DISABLED,
 };
 use futures::future::BoxFuture;
 use std::{sync::Arc, time::Duration};
@@ -70,13 +70,19 @@ impl Providers for FakeProviders {
             anyhow::bail!("Anulowano instalację.")
         })
     }
+    /// Waits for the browser for ever; `SIGNING_IN` is held meanwhile.
     fn login(&self, _: Profile, _: AuthMethod) -> BoxFuture<'static, Result<LoginOutcome>> {
-        Box::pin(async { Ok(LoginOutcome::Authenticated) })
+        Box::pin(async {
+            let _adapter = SIGNING_IN.lock().await;
+            std::future::pending().await
+        })
     }
     fn logout(&self, _: Profile) -> BoxFuture<'static, Result<LogoutOutcome>> {
         Box::pin(async { Ok(LogoutOutcome::Done) })
     }
 }
+
+static SIGNING_IN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn engine() -> EngineHandle {
     EngineHandle::new(
@@ -165,6 +171,24 @@ async fn installation_keeps_running_in_a_closure_that_reads_its_events() {
     );
     let early = timeout(Duration::from_millis(200), next()).await;
     assert!(early.is_err(), "the installation ended early: {early:?}");
+}
+
+#[tokio::test]
+async fn cancelling_a_sign_in_stops_the_adapter() {
+    let method = AuthMethod {
+        id: "browser".into(),
+        name: "Browser".into(),
+        description: None,
+        kind: AuthKind::Agent,
+    };
+    let login = engine().login(PROFILE, method);
+    while SIGNING_IN.try_lock().is_ok() {
+        tokio::task::yield_now().await;
+    }
+    drop(login);
+    let _ = timeout(Duration::from_secs(3), SIGNING_IN.lock())
+        .await
+        .expect("the adapter still waits for the browser");
 }
 
 #[tokio::test]

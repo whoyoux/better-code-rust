@@ -591,16 +591,19 @@ impl EngineHandle {
         }
     }
 
-    /// Starts one of the advertised sign-in methods (PRV-06).
+    /// Starts one of the advertised sign-in methods (PRV-06). Dropping the
+    /// future ends the sign-in, so a page left open can no longer complete it.
     pub fn login(
         &self,
         profile: Profile,
         method: AuthMethod,
     ) -> BoxFuture<'static, Result<LoginOutcome>> {
         let providers = self.provider_ops();
-        self.on_runtime(Box::pin(
-            async move { providers?.login(profile, method).await },
-        ))
+        let mut task = AbortOnDrop(
+            self.runtime
+                .spawn(async move { providers?.login(profile, method).await }),
+        );
+        Box::pin(async move { (&mut task.0).await? })
     }
 
     pub fn logout(&self, profile: Profile) -> BoxFuture<'static, Result<LogoutOutcome>> {
@@ -752,8 +755,8 @@ impl EngineHandle {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
-impl Drop for AbortOnDrop {
+struct AbortOnDrop<T = ()>(JoinHandle<T>);
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
