@@ -79,7 +79,7 @@ podpisany kluczem testowym. Aplikacja macOS miała poprawny podpis ad hoc.
 
 Próby lokalne nie obejmują produkcyjnego GitHuba, faktycznego konta ACP
 ani przejęcia profilu po automatycznym restarcie przez LaunchServices.
-Na Linuksie pozostaje próba obu wersji z GPUI, zamontowanym AppImage
-i odzyskiwaniem offline. Podpis Developer ID, notaryzacja i Gatekeeper
+Próbę obu wersji z GPUI, zamontowanym AppImage i odzyskiwaniem offline
+na Linuksie opisuje [DSK-03i](dsk-03i.md). Podpis Developer ID, notaryzacja i Gatekeeper
 dla nowej paczki wymagają osobnego przebiegu podpisywania.
 Weryfikacja wydania v0.3.0 ich nie pokrywa.
