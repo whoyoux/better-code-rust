@@ -38,17 +38,23 @@ fn price(micros: i64, currency: &str) -> String {
     }
 }
 
-pub(super) fn reported(turn: &Turn) -> bool {
-    turn.usage.cost.is_some() || turn.usage.tokens.is_some()
+/// Agents report list prices even when a subscription pays. Only accounts on
+/// a plan have limit windows, so their spend is not shown. It stays stored.
+fn shows_spend(limits: Option<&Vec<QuotaWindow>>) -> bool {
+    limits.is_none_or(Vec::is_empty)
 }
 
-pub(super) fn reply(turn: &Turn, ix: usize) -> Option<AnyElement> {
-    if !reported(turn) {
+pub(super) fn reported(turn: &Turn, spend: bool) -> bool {
+    (spend && turn.usage.cost.is_some()) || turn.usage.tokens.is_some()
+}
+
+pub(super) fn reply(turn: &Turn, ix: usize, spend: bool) -> Option<AnyElement> {
+    if !reported(turn, spend) {
         return None;
     }
     let mut parts = Vec::new();
     let mut detail = Vec::new();
-    if let Some(Cost { micros, currency }) = &turn.usage.cost {
+    if let Some(Cost { micros, currency }) = turn.usage.cost.as_ref().filter(|_| spend) {
         let amount = price(*micros, currency);
         parts.push(amount.clone());
         detail.push(format!("Koszt odpowiedzi  {amount}"));
@@ -180,6 +186,10 @@ impl Workspace {
         }
     }
 
+    pub(super) fn spend_visible(&self, chat: &Chat) -> bool {
+        shows_spend(self.quotas.get(chat.profile.name))
+    }
+
     pub(super) fn composer_usage(&self, chat: &Chat, p: &Palette) -> Option<AnyElement> {
         let mut items = Vec::new();
         if let Some(c) = chat.context.filter(|c| c.size > 0) {
@@ -209,7 +219,7 @@ impl Workspace {
             let total = totals.entry(&cost.currency).or_default();
             *total = total.saturating_add(cost.micros);
         }
-        if !totals.is_empty() {
+        if !totals.is_empty() && self.spend_visible(chat) {
             let sum = totals
                 .into_iter()
                 .map(|(currency, n)| price(n, currency))
@@ -247,7 +257,21 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{QuotaWindow, compact, price, quota_details};
+    use super::{QuotaWindow, compact, price, quota_details, shows_spend};
+
+    #[test]
+    fn spend_is_hidden_only_for_accounts_with_plan_limits() {
+        // No quota support (Kilo), or an API key that cleared the windows.
+        assert!(shows_spend(None));
+        assert!(shows_spend(Some(&vec![])));
+        let unused = QuotaWindow {
+            basis_points: 0,
+            window: Some("PT5H".into()),
+            resets_at: None,
+        };
+        assert!(!shows_spend(Some(&vec![unused])));
+    }
+
     #[test]
     fn numbers_stay_compact_and_tiny_costs_do_not_look_free() {
         assert_eq!(compact(53000), "53k");

@@ -876,6 +876,7 @@ impl Workspace {
             };
             let p = palette(cx).clone();
             let plain = turn.plain.clone();
+            let spend = view.read(cx).spend_visible(chat);
             let last = ix + 1 == chat.turns.len();
             let running = chat.busy() && last;
             let finished = !running;
@@ -959,7 +960,7 @@ impl Workspace {
                         .when_some(turn.notice.clone(), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })
-                        .when(finished && (!plain.is_empty() || usage::reported(turn)), |s| {
+                        .when(finished && (!plain.is_empty() || usage::reported(turn, spend)), |s| {
                             s.child(
                                 h_flex()
                                     .gap_1()
@@ -971,7 +972,7 @@ impl Workspace {
                                             .mr_0p5()
                                             .child(agent_label(chat.profile.name).to_owned()),
                                     )
-                                    .children(usage::reply(turn, ix))
+                                    .children(usage::reply(turn, ix, spend))
                                     .when(!plain.is_empty(), |s| s.child(
                                         Button::new(("copy", ix))
                                             .ghost()

@@ -80,7 +80,7 @@ Poprawkę sprawdzają testy z odczytami z próby (silnik i atrapa ACP). Nie powt
 
 ### Ograniczenia próby na kontach
 
-- Koszt Claude to szacunek SDK według cennika, nie rachunek. Na subskrypcji interfejs pokazuje go tak samo jak przy kluczu API.
+- Koszt Claude to szacunek SDK według cennika, nie rachunek. Podczas próby interfejs pokazywał go także na subskrypcji. Od USG-06 koszt jest ukryty, gdy konto ma okna limitów. Baza nadal go zapisuje.
 - Limit Claude zużywały równolegle inne sesje. Wzrost potwierdza odświeżenie, nie zużycie samej tury.
 - Otwarte: udana tura Codex po odnowieniu limitu, koszt płatnego modelu Kilo i ciągłość jego licznika po wznowieniu.
 - Tury wysłała sonda przez ten sam silnik, zrzuty pokazują zapisaną historię. Nie sprawdzono aktualizacji okna w trakcie tury ani prawdziwych kont na Windows i Linuksie.
