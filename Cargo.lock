@@ -766,6 +766,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
  "url",
 ]
 
@@ -787,6 +788,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -802,6 +804,7 @@ dependencies = [
  "bc-i18n",
  "futures",
  "tokio",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -861,6 +864,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

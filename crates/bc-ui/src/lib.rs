@@ -71,6 +71,8 @@ pub struct Startup {
     pub theme_files: Option<std::sync::Arc<dyn ThemeFiles>>,
     /// Saves the language; `None` keeps the choice for this session only.
     pub save_language: Option<SaveLanguage>,
+    /// The folder Settings → General opens.
+    pub log_dir: Option<PathBuf>,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
@@ -1001,6 +1003,7 @@ impl Workspace {
                 profiles.len(),
                 startup.theme_files,
                 startup.save_language,
+                startup.log_dir,
                 window,
                 cx,
             ),

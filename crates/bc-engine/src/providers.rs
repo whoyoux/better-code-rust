@@ -277,6 +277,21 @@ pub enum ProviderState {
     Ready,
 }
 
+impl ProviderState {
+    /// For the log, which never gets a reason or version.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::NodeMissing { found: None } => "node_missing",
+            Self::NodeMissing { found: Some(_) } => "node_too_old",
+            Self::NotInstalled => "not_installed",
+            Self::NotSignedIn => "not_signed_in",
+            Self::NeedsAttention(_) => "needs_attention",
+            Self::Ready => "ready",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
     /// Presence only. A locked store is distinct from an absent entry.

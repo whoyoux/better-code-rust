@@ -72,6 +72,9 @@ pub(crate) struct Settings {
     /// Where the theme choice is saved and reloaded from.
     themes: Option<Arc<dyn ThemeFiles>>,
     pub(crate) language: LanguageUi,
+    pub(crate) log_dir: Option<PathBuf>,
+    /// Why the log folder did not open.
+    pub(crate) log_notice: Option<String>,
     /// Problems from the last save or reload.
     pub(crate) theme_problems: Vec<String>,
     /// A running save or reload; clicks on themes wait for it.
@@ -83,6 +86,7 @@ impl Settings {
         count: usize,
         themes: Option<Arc<dyn ThemeFiles>>,
         save_language: Option<SaveLanguage>,
+        log_dir: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
@@ -118,6 +122,8 @@ impl Settings {
             log_scroll: ScrollHandle::new(),
             themes,
             language: LanguageUi::new(save_language, window, cx),
+            log_dir,
+            log_notice: None,
             theme_problems: Vec::new(),
             theme_task: None,
         }

@@ -117,6 +117,12 @@ Domyślny model nowych rozmów ustawisz zmiennymi `BETTER_CODE_CLAUDE_MODEL`,
 Historia jest w `state.db` w katalogu danych: `%LOCALAPPDATA%\BetterCode\data` (Windows),
 `~/Library/Application Support/BetterCode/data` (macOS), `$XDG_DATA_HOME/better-code` (Linux).
 Katalogi rozmów bez projektu są w `scratch/` obok bazy.
+Logi aplikacji otwiera przycisk w Ustawienia → Ogólne. Leżą w `%LOCALAPPDATA%\BetterCode\state\logs`
+(Windows), `~/Library/Application Support/BetterCode/state/logs` (macOS) i
+`$XDG_STATE_HOME/better-code/logs` (Linux), a z `BETTER_CODE_DATA_DIR` w `logs/` tego katalogu:
+najwyżej 5 plików po 1 MiB, czas w UTC. Zawierają zdarzenia, identyfikatory i klasy błędów,
+bez treści rozmów, ścieżek i kluczy. Nowe pole trzeba dopisać do listy `FIELDS`
+w [logs.rs](crates/bc-app/src/logs.rs), inaczej nie trafi do pliku.
 `BETTER_CODE_DATA_DIR` wskazuje inny katalog, np. czysty profil do prób; sonda zapisuje
 do bazy tylko wtedy, gdy ta zmienna jest ustawiona.
 

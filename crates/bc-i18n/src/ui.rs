@@ -15,6 +15,16 @@ messages! {
         en: "The language was not saved: {error}",
         pl: "Nie zapisano języka: {error}",
     }
+    logs => { en: "Application logs", pl: "Logi aplikacji" }
+    logs_hint => {
+        en: "Times, operations and error types for troubleshooting. Messages, API keys and tokens are not written to the logs.",
+        pl: "Czasy, operacje i rodzaje błędów do szukania przyczyn problemów. Wiadomości, klucze API i tokeny nie są zapisywane w logach.",
+    }
+    open_log_folder => { en: "Open folder", pl: "Otwórz folder" }
+    log_folder_unavailable(error) => {
+        en: "The log folder could not be opened: {error}",
+        pl: "Nie udało się otworzyć folderu logów: {error}",
+    }
 
     key_placeholder => { en: "Type or paste an API key", pl: "Wpisz lub wklej klucz API" }
     write_message => { en: "Write a message…", pl: "Napisz wiadomość…" }

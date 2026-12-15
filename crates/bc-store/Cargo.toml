@@ -10,6 +10,7 @@ bc-i18n.workspace = true
 bc-core.workspace = true
 bc-engine.workspace = true
 rusqlite.workspace = true
+tracing.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 tokio.workspace = true

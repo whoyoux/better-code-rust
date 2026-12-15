@@ -1,16 +1,37 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use bc_app::logs::Logs;
 use bc_engine::{DisabledReason, MemoryStore, StateStore, UpdateError, Updates};
 use bc_i18n::app as t;
 use bc_platform::updates::{StartupAction, begin_startup};
 use bc_store::SqliteStore;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
+use tracing::{error, info, warn};
 
 mod themes;
 mod update_mode;
 
 fn main() -> anyhow::Result<()> {
-    let Err(error) = run() else {
+    // Velopack's install and uninstall hooks may exit here, before any window
+    // and before the log creates its folder.
+    bc_platform::updates::run_installer_hooks();
+    let log_dir = bc_platform::logs_dir().ok();
+    let logs = log_dir.clone().map(bc_app::logs::start);
+    info!(
+        event = "app.started",
+        version = env!("CARGO_PKG_VERSION"),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH
+    );
+    let result = run(log_dir, logs.clone());
+    match &result {
+        Ok(()) => info!(event = "app.stopped"),
+        Err(error) => error!(event = "app.failed", kind = class(error)),
+    }
+    if let Some(logs) = &logs {
+        logs.flush();
+    }
+    let Err(error) = result else {
         return Ok(());
     };
     // `run` has released the database, so the user can start again at once.
@@ -30,9 +51,16 @@ fn trial_failure(error: &anyhow::Error) -> Option<bc_ui::StartupFailure> {
     })
 }
 
-fn run() -> anyhow::Result<()> {
-    // Velopack's install and uninstall hooks may exit here, before any window.
-    bc_platform::updates::run_installer_hooks();
+/// The error's class for the log.
+fn class(error: &anyhow::Error) -> &'static str {
+    if error.is::<bc_store::AlreadyRunning>() {
+        "already_running"
+    } else {
+        bc_engine::error::class(error)
+    }
+}
+
+fn run(log_dir: Option<PathBuf>, logs: Option<Logs>) -> anyhow::Result<()> {
     bc_i18n::set_lang(bc_platform::saved_language());
     let runtime = tokio::runtime::Runtime::new()?;
     // Keep a concrete owner for the shutdown barrier. A fallback window
@@ -54,6 +82,9 @@ fn run() -> anyhow::Result<()> {
             }) => {
                 confirmation = pending;
                 warning = message;
+                if confirmation.is_some() {
+                    info!(event = "update.trial");
+                }
                 SqliteStore::open_locked(lock, confirmation.is_some())
             }
         },
@@ -66,6 +97,7 @@ fn run() -> anyhow::Result<()> {
         }
         Err(error) if confirmation.is_some() => return Err(error),
         Err(error) => {
+            error!(event = "store.unavailable", kind = class(&error));
             warning = Some(t::chats_not_saved(&error));
             (Arc::new(MemoryStore::default()), None)
         }
@@ -125,6 +157,7 @@ fn run() -> anyhow::Result<()> {
             pending
                 .confirm(|| sqlite.confirm_update())
                 .map_err(|error| {
+                    error!(event = "update.trial_failed", kind = class(&error));
                     let mut failure =
                         trial_failure(&error).unwrap_or_else(|| bc_ui::StartupFailure {
                             message: t::update_unconfirmed().into(),
@@ -139,6 +172,7 @@ fn run() -> anyhow::Result<()> {
     let themes = bc_platform::config_dir()
         .and_then(|dir| themes::load(&dir))
         .unwrap_or_else(|error| {
+            warn!(event = "theme.not_loaded", kind = class(&error));
             warning.get_or_insert(t::theme_not_loaded(&error));
             bc_theme::ThemeStore::new()
         });
@@ -151,6 +185,7 @@ fn run() -> anyhow::Result<()> {
         .map(update_mode::load)
         .transpose()
         .unwrap_or_else(|error| {
+            warn!(event = "settings.not_read", kind = class(&error));
             warning.get_or_insert(t::update_settings(&error));
             None
         })
@@ -202,6 +237,7 @@ fn run() -> anyhow::Result<()> {
             themes,
             theme_files,
             save_language,
+            log_dir,
             threads,
             warning,
             default_model,
@@ -213,13 +249,21 @@ fn run() -> anyhow::Result<()> {
             #[cfg(target_os = "macos")]
             on_terminate: Some(Box::new(move || {
                 if let Err(error) = shutdown() {
+                    error!(event = "app.shutdown_failed", kind = class(&error));
                     eprintln!("{}", t::update_not_handed(&error));
+                }
+                info!(event = "app.stopped");
+                if let Some(logs) = logs {
+                    logs.flush();
                 }
             })),
         },
     );
     #[cfg(not(target_os = "macos"))]
-    shutdown()?;
+    {
+        drop(logs);
+        shutdown()?;
+    }
     Ok(())
 }
 
@@ -233,6 +277,7 @@ fn startup_read<T: Default>(
         Ok(value) => Ok(value),
         Err(error) if trial => Err(error),
         Err(error) => {
+            error!(event = "store.not_read", kind = class(&error));
             warning.get_or_insert_with(|| t::not_read(label, &error));
             Ok(T::default())
         }

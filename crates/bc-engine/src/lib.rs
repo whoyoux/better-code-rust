@@ -1,5 +1,6 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
 pub mod attachments;
+pub mod error;
 pub mod files;
 pub mod providers;
 mod pump;
@@ -23,6 +24,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -30,6 +32,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
+use tracing::{info, warn};
 
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
 pub use files::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
@@ -594,7 +597,16 @@ impl EngineHandle {
             {
                 return Ok(ProviderStatus::new(profile.name, ProviderState::Disabled));
             }
-            Ok(providers?.status(profile, deep).await)
+            let started = Instant::now();
+            let status = providers?.status(profile, deep).await;
+            info!(
+                event = "provider.checked",
+                provider = profile.id,
+                state = status.state.name(),
+                deep,
+                ms = started.elapsed().as_millis() as u64
+            );
+            Ok(status)
         }))
     }
 
@@ -630,6 +642,13 @@ impl EngineHandle {
             while let Ok(line) = output.try_recv() {
                 let _ = events.send(InstallEvent::Output(line)).await;
             }
+            match &result {
+                Ok(()) => info!(event = "provider.installed"),
+                Err(error) => warn!(
+                    event = "provider.install_failed",
+                    kind = error::class(error)
+                ),
+            }
             let _ = events
                 .send(InstallEvent::Finished(result.map_err(|e| format!("{e:#}"))))
                 .await;
@@ -652,12 +671,20 @@ impl EngineHandle {
             self.runtime
                 .spawn(async move { providers?.login(profile, method).await }),
         );
-        Box::pin(async move { (&mut task.0).await? })
+        Box::pin(async move {
+            let result = (&mut task.0).await?;
+            account("provider.sign_in", profile, &result);
+            result
+        })
     }
 
     pub fn logout(&self, profile: Profile) -> BoxFuture<'static, Result<LogoutOutcome>> {
         let providers = self.provider_ops();
-        self.on_runtime(Box::pin(async move { providers?.logout(profile).await }))
+        self.on_runtime(Box::pin(async move {
+            let result = providers?.logout(profile).await;
+            account("provider.sign_out", profile, &result);
+            result
+        }))
     }
 
     /// The messages waiting in a thread.
@@ -744,6 +771,12 @@ impl EngineHandle {
         let driver = self.driver.clone();
         let store = self.store.clone();
         let attachments = self.attachments.clone();
+        info!(
+            event = "session.opening",
+            provider = profile.id,
+            thread = thread.0,
+            resumed = plan.resume.is_some()
+        );
         let task = self.runtime.spawn(async move {
             // A new session for a disabled provider is refused; its history stays.
             match store.disabled_providers().await {
@@ -770,6 +803,12 @@ impl EngineHandle {
             let run = driver.run(profile, plan, driver_commands, driver_events.clone());
             let agent = AbortOnDrop(tokio::spawn(async move {
                 if let Err(error) = run.await {
+                    warn!(
+                        event = "session.failed",
+                        kind = error::class(&error),
+                        provider = profile.id,
+                        thread = thread.0
+                    );
                     let _ = driver_events
                         .send(Event::Disconnected(format!("{error:#}")))
                         .await;
@@ -780,6 +819,7 @@ impl EngineHandle {
                     store,
                     thread,
                     profile: profile.name,
+                    provider: profile.id,
                     cost_may_restart: profile.cost_may_restart(),
                     project,
                     ui: events,
@@ -808,6 +848,15 @@ impl EngineHandle {
             receiver,
         )
     }
+}
+
+fn account<T>(event: &'static str, profile: Profile, result: &Result<T>) {
+    info!(
+        event,
+        provider = profile.id,
+        outcome = error::outcome(result),
+        kind = result.as_ref().err().map(error::class)
+    );
 }
 
 struct AbortOnDrop<T = ()>(JoinHandle<T>);

@@ -1,14 +1,17 @@
-//! Settings → General: the language of the interface (SET-13).
+//! Settings → General: the language of the interface (SET-13) and the folder
+//! with the application logs (DIA-01).
 //! Views read their texts while drawing, so most of the window changes by
 //! itself. What keeps a copy of a text is listed in [`Workspace::set_language`].
 use super::*;
 use crate::theme::Palette;
 use bc_i18n::{Lang, ui as t};
 use gpui_kit::component::{
-    IndexPath,
+    Icon, IndexPath, Sizable as _,
+    button::Button,
     select::{Select, SelectEvent, SelectState},
     v_flex,
 };
+use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use std::sync::Arc;
 
 /// Stores the language in the configuration folder.
@@ -87,8 +90,47 @@ impl Workspace {
         cx.refresh_windows();
     }
 
-    pub(crate) fn general_page(&self, p: &Palette, _: &Context<Self>) -> AnyElement {
+    /// Creates the folder first: the user may have deleted it.
+    pub(crate) fn open_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = &self.settings.log_dir else {
+            return;
+        };
+        let created = std::fs::create_dir_all(dir);
+        if created.is_ok() {
+            cx.open_with_system(dir);
+        }
+        self.settings.log_notice = created.err().map(t::log_folder_unavailable);
+        cx.notify();
+    }
+
+    pub(crate) fn general_page(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let ui = &self.settings.language;
+        let card = |title: &'static str, hint: &'static str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .gap_4()
+                .p_4()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.card)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().text_xs().text_color(p.text_muted).child(hint)),
+                )
+                .child(control)
+        };
+        let notice = |text: &Option<String>| {
+            text.clone()
+                .map(|text| div().text_sm().text_color(p.error).child(text))
+        };
         v_flex()
             .w_full()
             .gap_4()
@@ -108,48 +150,30 @@ impl Workspace {
                             .child(t::general_intro()),
                     ),
             )
-            .child(
+            .child(card(
+                t::language(),
+                t::language_hint(),
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .gap_4()
-                    .p_4()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(t::language()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.text_muted)
-                                    .child(t::language_hint()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(180.))
-                            .flex_shrink_0()
-                            .child(Select::new(&ui.select).accessibility_label(t::language())),
-                    ),
-            )
-            .children(
-                ui.notice
-                    .clone()
-                    .map(|notice| div().text_sm().text_color(p.error).child(notice)),
-            )
+                    .w(px(180.))
+                    .flex_shrink_0()
+                    .child(Select::new(&ui.select).accessibility_label(t::language()))
+                    .into_any_element(),
+            ))
+            .children(notice(&ui.notice))
+            .when(self.settings.log_dir.is_some(), |s| {
+                s.child(card(
+                    t::logs(),
+                    t::logs_hint(),
+                    Button::new("open-logs")
+                        .small()
+                        .outline()
+                        .icon(Icon::new(Glyph::FolderOpen))
+                        .label(t::open_log_folder())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_logs(cx)))
+                        .into_any_element(),
+                ))
+            })
+            .children(notice(&self.settings.log_notice))
             .into_any_element()
     }
 }

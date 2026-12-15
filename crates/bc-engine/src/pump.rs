@@ -23,6 +23,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::MissedTickBehavior,
 };
+use tracing::{info, warn};
 
 const FLUSH: Duration = Duration::from_millis(500);
 
@@ -79,12 +80,35 @@ pub(crate) struct Pump {
     pub store: Arc<dyn StateStore>,
     pub thread: ThreadId,
     pub profile: &'static str,
+    /// [`Profile::id`](crate::Profile::id), for the log.
+    pub provider: &'static str,
     pub cost_may_restart: bool,
     pub project: Option<std::path::PathBuf>,
     pub ui: mpsc::Sender<Event>,
     pub to_driver: mpsc::Sender<Command>,
     pub closing: Arc<AtomicBool>,
     pub attachments: Option<Arc<dyn Attachments>>,
+}
+
+/// Also when the window drops the session, which aborts its task.
+impl Drop for Pump {
+    fn drop(&mut self) {
+        info!(
+            event = "session.closed",
+            provider = self.provider,
+            thread = self.thread.0
+        );
+    }
+}
+
+/// How a turn ended, for the log.
+fn outcome(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Finished(AgentOutcome::Completed) => "completed",
+        RunStatus::Finished(AgentOutcome::Cancelled) => "cancelled",
+        RunStatus::Finished(AgentOutcome::Failed) => "failed",
+        _ => "interrupted",
+    }
 }
 
 pub(crate) async fn run(
@@ -94,6 +118,11 @@ pub(crate) async fn run(
     from_driver: mpsc::Receiver<Event>,
 ) {
     if let Err(reason) = pump.serve(commands, controls, from_driver).await {
+        warn!(
+            event = "session.lost",
+            provider = pump.provider,
+            thread = pump.thread.0
+        );
         pump.disconnect_queue().await;
         let _ = pump.ui.send(Event::Disconnected(reason)).await;
     }
@@ -151,6 +180,16 @@ impl Pump {
             .await;
     }
 
+    fn started(&self, run: RunId, queued: bool) {
+        info!(
+            event = "turn.started",
+            provider = self.provider,
+            thread = self.thread.0,
+            run = run.0,
+            queued
+        );
+    }
+
     fn finish(
         &self,
         run: RunId,
@@ -159,6 +198,12 @@ impl Pump {
         status: RunStatus,
         meter: &mut Meter,
     ) -> Vec<Change> {
+        info!(
+            event = "turn.finished",
+            outcome = outcome(status),
+            thread = self.thread.0,
+            run = run.0
+        );
         let mut changes = tools.flush(run);
         tools.known.clear();
         changes.extend(said.flush(run));
@@ -280,6 +325,7 @@ impl Pump {
                     changes.extend(self.remember(&known));
                     self.commit(changes).await?;
                     active = Some(prompt.id);
+                    self.started(prompt.id, false);
                     stopping = false;
                     if !ready {
                         held = Some(prompt);
@@ -336,6 +382,7 @@ impl Pump {
                         cancel: receiver,
                     };
                     active = Some(prompt.id);
+                    self.started(prompt.id, true);
                     stopping = false;
                     cancel_queued = Some(cancel);
                     if self.ui.send(Event::Dequeued(message, queue)).await.is_err() {
@@ -373,6 +420,12 @@ impl Pump {
                     let mut paused = false;
                     match &mut event {
                         Event::Ready(info) => {
+                            info!(
+                                event = "session.ready",
+                                provider = self.provider,
+                                thread = self.thread.0,
+                                resumed = info.resumed
+                            );
                             let change = Change::BindSession {
                                 thread: self.thread,
                                 session: info.session.clone(),
@@ -614,6 +667,12 @@ impl Pump {
                 Ok(true)
             }
             Err(reason) => {
+                warn!(
+                    event = "turn.withdrawn",
+                    reason = "attachment",
+                    thread = self.thread.0,
+                    run = prompt.id.0
+                );
                 self.commit(vec![
                     Change::WithdrawRun(prompt.id),
                     // Messages added after this one must not overtake it.

@@ -2,6 +2,7 @@ use bc_engine::{EngineHandle, Launcher, MemoryStore, StateStore};
 use bc_i18n::app as t;
 use std::sync::Arc;
 
+pub mod logs;
 pub mod providers;
 
 pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> EngineHandle {
@@ -15,7 +16,13 @@ pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> 
     .with_files(Arc::new(bc_platform::files::LocalFiles));
     match attachments() {
         Ok(attachments) => engine.with_attachments(Arc::new(attachments)),
-        Err(_) => engine,
+        Err(error) => {
+            tracing::warn!(
+                event = "attachments.unavailable",
+                kind = bc_engine::error::class(&error)
+            );
+            engine
+        }
     }
 }
 

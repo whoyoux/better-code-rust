@@ -377,7 +377,15 @@ impl AgentDriver for AcpDriver {
                     .await)
                 });
             tokio::select! {
-                status = process.exit => bail!(t::process_exited(profile.name, status?)),
+                status = process.exit => {
+                    let status = status?;
+                    tracing::warn!(
+                        event = "process.exited",
+                        provider = profile.id,
+                        code = status.code()
+                    );
+                    bail!(t::process_exited(profile.name, status))
+                }
                 result = client => result.map_err(|_| anyhow::anyhow!(t::acp_lost(profile.name)))?,
             }
         })
@@ -407,6 +415,7 @@ fn is_limit(error: &acp::Error) -> bool {
 }
 
 pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
+    tracing::warn!(event = "acp.error", code = i32::from(error.code));
     let hint = if is_limit(&error) {
         ""
     } else {
@@ -745,6 +754,7 @@ async fn conversation(
             // The account ran out, not the connection: end the turn and keep
             // the session. Codex also streams the message, so show it once.
             Err(error) if is_limit(&error) => {
+                tracing::warn!(event = "acp.limit", code = i32::from(error.code));
                 let text = {
                     let turn = turns.lock().unwrap();
                     let gap = if turn.said().is_empty() { "" } else { "\n\n" };

@@ -69,6 +69,20 @@ pub fn data_dir() -> Result<std::path::PathBuf> {
     })
 }
 
+/// Application logs, in the plan's `state` directory. Next to the database of
+/// a disposable profile.
+pub fn logs_dir() -> Result<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("BETTER_CODE_DATA_DIR") {
+        return Ok(std::path::PathBuf::from(dir).join("logs"));
+    }
+    let base = directories::BaseDirs::new().context(t::no_user_data_folder())?;
+    let local = base.data_local_dir();
+    Ok(match base.state_dir() {
+        Some(state) => state.join("better-code/logs"),
+        None => local.join("BetterCode/state/logs"),
+    })
+}
+
 /// The own folder of a chat without a project, under `data/scratch`.
 pub fn scratch_dir(thread: bc_core::ThreadId) -> Result<std::path::PathBuf> {
     Ok(data_dir()?

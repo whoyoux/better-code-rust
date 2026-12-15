@@ -6,6 +6,7 @@
 //! through an [`UpdateSource`]. Installing goes through an
 //! [`UpdateInstaller`], only from `Ready` and only when nothing in
 //! [`Activity`] defers it.
+use crate::error::outcome;
 use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use std::{
@@ -100,6 +101,18 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+impl UpdateError {
+    /// For the log, which never gets the detail.
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Network(_) => "network",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::Verification(_) => "verification",
+            Self::Storage(_) => "storage",
+        }
+    }
+}
 
 /// Reported by [`UpdateSource::download`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +239,22 @@ pub enum UpdatePhase {
         error: UpdateError,
         retry_in: Option<Duration>,
     },
+}
+
+impl UpdatePhase {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Disabled(_) => "disabled",
+            Self::Idle => "idle",
+            Self::Checking => "checking",
+            Self::Available(_) => "available",
+            Self::Downloading { .. } => "downloading",
+            Self::Verifying(_) => "verifying",
+            Self::Ready(_) => "ready",
+            Self::Applying { .. } => "applying",
+            Self::Failed { .. } => "failed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,7 +439,9 @@ impl Updates {
             return Ok(());
         }
         let result = close_store().and_then(|_lock| installer.apply(&update, restart));
+        tracing::info!(event = "update.handed_over", outcome = outcome(&result));
         if let Err(error) = &result {
+            tracing::error!(event = "update.failed", kind = error.class());
             self.publish.send_modify(|state| {
                 state.phase = UpdatePhase::Failed {
                     error: error.clone(),
@@ -500,6 +531,7 @@ impl<S: UpdateSource> Coordinator<S> {
     }
 
     fn set_phase(&self, phase: UpdatePhase) {
+        tracing::info!(event = "update.phase", state = phase.name());
         self.state.send_modify(|state| {
             state.phase = phase;
             state.mode = self.mode;
@@ -603,6 +635,7 @@ impl<S: UpdateSource> Coordinator<S> {
     }
 
     fn fail(&mut self, error: UpdateError) {
+        tracing::warn!(event = "update.failed", kind = error.class());
         self.failures = self.failures.saturating_add(1);
         let retry_after = match &error {
             UpdateError::RateLimited { retry_after } => *retry_after,
@@ -723,20 +756,7 @@ mod tests {
     }
 
     fn names(phases: &[UpdatePhase]) -> Vec<&'static str> {
-        phases
-            .iter()
-            .map(|phase| match phase {
-                UpdatePhase::Disabled(_) => "disabled",
-                UpdatePhase::Idle => "idle",
-                UpdatePhase::Checking => "checking",
-                UpdatePhase::Available(_) => "available",
-                UpdatePhase::Downloading { .. } => "downloading",
-                UpdatePhase::Verifying(_) => "verifying",
-                UpdatePhase::Ready(_) => "ready",
-                UpdatePhase::Applying { .. } => "applying",
-                UpdatePhase::Failed { .. } => "failed",
-            })
-            .collect()
+        phases.iter().map(UpdatePhase::name).collect()
     }
 
     #[tokio::test(start_paused = true)]

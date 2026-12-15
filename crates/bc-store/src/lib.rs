@@ -378,6 +378,18 @@ impl SqliteStore {
         let sent = self.jobs.send(Box::new(move |connection| {
             let result = work(connection);
             let succeeded = result.is_ok();
+            if let Err(error) = &result {
+                // SQLite's own number; its message can quote stored text.
+                let code = error.chain().find_map(|cause| {
+                    let cause = cause.downcast_ref::<rusqlite::Error>()?;
+                    Some(cause.sqlite_error()?.extended_code)
+                });
+                tracing::warn!(
+                    event = "store.failed",
+                    kind = bc_engine::error::class(error),
+                    code
+                );
+            }
             let _ = reply.send(result);
             succeeded
         }));

@@ -28,6 +28,9 @@
 //! `restored` (with `BC_UI_HISTORY=1` and the data of a `folded` run) opened
 //! after a restart.
 //!
+//! `BC_UI_SETTINGS=1 BC_UI_PAGE=general` shows the language and the logs
+//! (DIA-01); `BC_UI_OPEN_LOGS=1` also opens the folder as its button does.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -253,6 +256,9 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 }
                 if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "general") {
                     workspace.settings.page = settings::Page::General;
+                    if std::env::var_os("BC_UI_OPEN_LOGS").is_some() {
+                        workspace.open_logs(cx);
+                    }
                 }
                 // BC_UI_PAGE=appearance opens the theme picker with the example
                 // theme and one broken theme file, to show the diagnostics.
