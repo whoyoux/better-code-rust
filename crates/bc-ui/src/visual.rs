@@ -61,6 +61,13 @@ mod long;
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
 /// including window creation, drawing and shutdown, independently of GPUI.
 pub(super) fn start_watchdog() {
+    // A failed check is not a crash: without this macOS shows its crash report
+    // to whoever sits at the computer.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        hook(info);
+        std::process::exit(1);
+    }));
     if std::env::var_os("BC_UI_CAPTURE").is_none() {
         return;
     }
