@@ -70,7 +70,8 @@ Wersje testowe dla Windows, macOS i Linuksa znajdziesz w
 [Releases](https://github.com/whoyoux/better-code-rust/releases).
 Od `v0.2.0` paczki zawierają ekran Dostawcy, wybór modelu i podpisaną, notaryzowaną
 aplikację dla macOS, a `v0.2.1` dodaje narzędzia w rozmowie, menu i skróty macOS
-oraz zapamiętywanie motywu. Instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
+oraz zapamiętywanie motywu. Zmiany od `v0.5.0` opisują pliki w [docs/wydania](docs/wydania). Na Windows aplikacja
+po instalacji raz pyta o skrót na pulpicie; opcja jest też w Ustawienia → Ogólne. Instrukcja jest w `README.txt`, a suma kontrolna w osobnym pliku `.sha256`.
 
 Interfejs używa tych samych czcionek co T3 Code: na macOS systemowej (SF), na Windows
 i Linuksie dołączonego Intera (SIL OFL, [`crates/bc-ui/fonts`](crates/bc-ui/fonts/OFL.txt)).

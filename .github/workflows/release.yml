@@ -203,6 +203,10 @@ jobs:
               exit 1
             }
             : > notes.md
+            # What changed for the user, written before the tag.
+            if [[ -f "source/docs/wydania/$TAG.md" ]]; then
+              cat "source/docs/wydania/$TAG.md" > notes.md
+            fi
             kind=(--latest)
           fi
           cat >> notes.md <<'NOTES'
