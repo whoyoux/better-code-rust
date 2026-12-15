@@ -6,10 +6,12 @@ pub use failure::{StartupFailure, show_failure};
 mod files;
 mod fonts;
 mod identity;
+mod language;
 mod menus;
 mod queue;
 mod settings;
 mod theme;
+pub use language::SaveLanguage;
 pub use theme::{Reloaded, ThemeFiles};
 mod updates;
 pub use updates::{AppUpdates, SaveMode};
@@ -65,6 +67,8 @@ pub struct Startup {
     /// Saves the theme choice and reloads theme files; `None` keeps the
     /// choice for this session only.
     pub theme_files: Option<std::sync::Arc<dyn ThemeFiles>>,
+    /// Saves the language; `None` keeps the choice for this session only.
+    pub save_language: Option<SaveLanguage>,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
     /// Shown above the conversation, e.g. when history cannot be saved.
@@ -848,7 +852,7 @@ impl Workspace {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
                 .submit_on_enter(true)
-                .placeholder("Napisz wiadomość…")
+                .placeholder(bc_i18n::ui::write_message())
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         let subscription =
@@ -869,7 +873,8 @@ impl Workspace {
                     .or_insert_with(|| info.picks.clone());
             }
         }
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Szukaj modelu…"));
+        let model_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(bc_i18n::ui::search_model()));
         let search_subscription = cx.observe(&model_search, |_, _, cx| cx.notify());
         Self::load_quotas(&engine, cx);
         let saved = engine.model_catalogs();
@@ -968,7 +973,13 @@ impl Workspace {
             model_search,
             input,
             disabled,
-            settings: settings::Settings::new(profiles.len(), startup.theme_files, window, cx),
+            settings: settings::Settings::new(
+                profiles.len(),
+                startup.theme_files,
+                startup.save_language,
+                window,
+                cx,
+            ),
             updates: updates::UpdatesUi::new(startup.updates, cx),
             settings_open: false,
             files_open: false,

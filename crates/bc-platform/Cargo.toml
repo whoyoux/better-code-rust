@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bc-i18n.workspace = true
 sha2 = "0.11"
 cap-std = "4"
 cap-fs-ext = "4"

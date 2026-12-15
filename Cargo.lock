@@ -758,6 +758,7 @@ dependencies = [
  "anyhow",
  "bc-core",
  "bc-engine",
+ "bc-i18n",
  "futures",
  "serde_json",
  "tokio",
@@ -772,6 +773,7 @@ dependencies = [
  "bc-agent",
  "bc-core",
  "bc-engine",
+ "bc-i18n",
  "bc-platform",
  "bc-store",
  "bc-theme",
@@ -793,11 +795,16 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "bc-core",
+ "bc-i18n",
  "futures",
  "tokio",
  "uuid",
  "zeroize",
 ]
+
+[[package]]
+name = "bc-i18n"
+version = "0.3.1"
 
 [[package]]
 name = "bc-platform"
@@ -807,6 +814,7 @@ dependencies = [
  "apple-native-keyring-store",
  "bc-core",
  "bc-engine",
+ "bc-i18n",
  "bc-update",
  "bytes",
  "cap-fs-ext",
@@ -842,6 +850,7 @@ dependencies = [
  "anyhow",
  "bc-core",
  "bc-engine",
+ "bc-i18n",
  "futures",
  "rusqlite",
  "tempfile",
@@ -852,6 +861,7 @@ dependencies = [
 name = "bc-theme"
 version = "0.3.1"
 dependencies = [
+ "bc-i18n",
  "serde",
  "serde_json",
 ]
@@ -862,6 +872,7 @@ version = "0.3.1"
 dependencies = [
  "bc-core",
  "bc-engine",
+ "bc-i18n",
  "bc-theme",
  "gpui-kit",
  "image",
@@ -871,6 +882,7 @@ dependencies = [
 name = "bc-update"
 version = "0.3.1"
 dependencies = [
+ "bc-i18n",
  "hex",
  "ring",
  "semver",

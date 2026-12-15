@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bc-i18n.workspace = true
 hex = { version = "0.4", features = ["serde"] }
 ring = "0.17"
 semver = { version = "1", features = ["serde"] }

@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bc-i18n.workspace = true
 bc-core.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

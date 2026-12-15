@@ -6,6 +6,7 @@ publish.workspace = true
 description = "SQLite implementation of the Better Code state store"
 
 [dependencies]
+bc-i18n.workspace = true
 bc-core.workspace = true
 bc-engine.workspace = true
 rusqlite.workspace = true

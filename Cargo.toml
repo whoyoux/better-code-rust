@@ -7,6 +7,7 @@ bc-core = { path = "crates/bc-core" }
 bc-engine = { path = "crates/bc-engine" }
 bc-platform = { path = "crates/bc-platform" }
 bc-agent = { path = "crates/bc-agent" }
+bc-i18n = { path = "crates/bc-i18n" }
 bc-ui = { path = "crates/bc-ui" }
 bc-theme = { path = "crates/bc-theme" }
 bc-update = { path = "crates/bc-update" }

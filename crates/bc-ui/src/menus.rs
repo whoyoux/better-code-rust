@@ -34,6 +34,11 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
+    show(cx);
+}
+
+/// Builds the menu bar in the current language.
+pub(super) fn show(cx: &mut App) {
     cx.set_menus(menus());
 }
 

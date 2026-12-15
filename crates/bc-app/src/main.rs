@@ -32,6 +32,7 @@ fn trial_failure(error: &anyhow::Error) -> Option<bc_ui::StartupFailure> {
 fn run() -> anyhow::Result<()> {
     // Velopack's install and uninstall hooks may exit here, before any window.
     bc_platform::updates::run_installer_hooks();
+    bc_i18n::set_lang(bc_platform::saved_language());
     let runtime = tokio::runtime::Runtime::new()?;
     // Keep a concrete owner for the shutdown barrier. A fallback window
     // must never update an installation another instance may still be using.
@@ -155,6 +156,11 @@ fn run() -> anyhow::Result<()> {
     } else {
         Updates::disabled(DisabledReason::NoDataDirectory)
     };
+    let save_language = config.clone().map(|dir| {
+        std::sync::Arc::new(move |lang| {
+            themes::save_language(&dir, lang).map_err(|error| format!("{error:#}"))
+        }) as bc_ui::SaveLanguage
+    });
     let updates = bc_ui::AppUpdates {
         updates: coordinator.clone(),
         version,
@@ -191,6 +197,7 @@ fn run() -> anyhow::Result<()> {
         bc_ui::Startup {
             themes,
             theme_files,
+            save_language,
             threads,
             warning,
             default_model,

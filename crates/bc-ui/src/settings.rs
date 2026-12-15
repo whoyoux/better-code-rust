@@ -4,6 +4,7 @@
 //! through `EngineHandle`; rules: `docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md` §6.15.
 use super::*;
 use crate::identity::{agent_description, agent_label, agent_mark, agent_terms};
+use crate::language::{LanguageUi, SaveLanguage};
 use crate::theme::{self, Palette, ThemeFiles, palette};
 use bc_engine::providers::NODE_MAJOR;
 use bc_engine::secrets::{ApiKey, SecretError};
@@ -11,6 +12,7 @@ use bc_engine::{
     AuthKind, AuthMethod, InstallEvent, InstallPlan, LoginOutcome, Logout, LogoutOutcome,
     ProviderState, ProviderStatus,
 };
+use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -33,6 +35,8 @@ const NOT_AFFILIATED: &str = "Better Code nie jest powiązany z Anthropic, OpenA
 /// A page of Settings. New pages are added here and in [`Workspace::settings_page`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
+    /// The language, in `crate::language`.
+    General,
     Providers,
     Appearance,
     /// Application updates (DSK-03), in `crate::updates`.
@@ -40,10 +44,16 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 3] = [Page::Providers, Page::Appearance, Page::Updates];
+    pub(crate) const ALL: [Page; 4] = [
+        Page::General,
+        Page::Providers,
+        Page::Appearance,
+        Page::Updates,
+    ];
 
     fn title(self) -> &'static str {
         match self {
+            Page::General => t::general(),
             Page::Providers => "Dostawcy",
             Page::Appearance => "Wygląd",
             Page::Updates => "Aktualizacje",
@@ -64,7 +74,8 @@ pub(crate) struct Settings {
     log_scroll: ScrollHandle,
     /// Where the theme choice is saved and reloaded from.
     themes: Option<Arc<dyn ThemeFiles>>,
-    /// Problems from the last save or reload, in Polish.
+    pub(crate) language: LanguageUi,
+    /// Problems from the last save or reload.
     pub(crate) theme_problems: Vec<String>,
     /// A running save or reload; clicks on themes wait for it.
     theme_task: Option<Task<()>>,
@@ -74,13 +85,14 @@ impl Settings {
     pub(crate) fn new(
         count: usize,
         themes: Option<Arc<dyn ThemeFiles>>,
+        save_language: Option<SaveLanguage>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
         let key_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Wpisz lub wklej klucz API")
+                .placeholder(t::key_placeholder())
         });
         #[cfg(feature = "visual-test")]
         if std::env::var("BC_UI_SETTINGS").as_deref() == Ok("1")
@@ -108,9 +120,16 @@ impl Settings {
             providers: (0..count).map(|_| Provider::default()).collect(),
             log_scroll: ScrollHandle::new(),
             themes,
+            language: LanguageUi::new(save_language, window, cx),
             theme_problems: Vec::new(),
             theme_task: None,
         }
+    }
+
+    pub(crate) fn refresh_placeholder(&self, window: &mut Window, cx: &mut App) {
+        self.key_input.update(cx, |input, cx| {
+            input.set_placeholder(t::key_placeholder(), window, cx)
+        });
     }
 
     pub(crate) fn clear_key(&mut self, window: &mut Window, cx: &mut App) {
@@ -630,6 +649,7 @@ impl Workspace {
                                 .pb_8()
                                 .gap_4()
                                 .child(match current {
+                                    Page::General => self.general_page(&p, cx),
                                     Page::Providers => self.providers_page(&p, cx),
                                     Page::Appearance => self.appearance_page(&p, cx),
                                     Page::Updates => self.updates_page(&p, cx),

@@ -5,6 +5,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bc-i18n.workspace = true
 bc-engine.workspace = true
 bc-core.workspace = true
 agent-client-protocol.workspace = true

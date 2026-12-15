@@ -6,6 +6,7 @@ publish.workspace = true
 description = "Theme format, inheritance and palette resolution for Better Code"
 
 [dependencies]
+bc-i18n.workspace = true
 serde = "1"
 serde_json.workspace = true
 

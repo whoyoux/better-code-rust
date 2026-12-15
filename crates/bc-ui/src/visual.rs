@@ -64,6 +64,13 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
     let view = view.clone();
     window.defer(cx, move |window, cx| {
         eprintln!("visual-test: window ready");
+        // BC_UI_LANG=pl|en switches the open window as Settings → General does.
+        if let Ok(code) = std::env::var("BC_UI_LANG") {
+            let Some(lang) = bc_i18n::Lang::from_code(&code) else {
+                fail(format_args!("unknown language: {code}"));
+            };
+            view.update(cx, |workspace, cx| workspace.set_language(lang, window, cx));
+        }
         if let Ok(agent) = std::env::var("BC_UI_AGENT") {
             eprintln!("visual-test: opening ACP catalog for {agent}");
             view.update(cx, |workspace, cx| {
@@ -231,6 +238,9 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                         fail(format_args!("unknown provider: {name}"));
                     };
                     workspace.settings.selected = index;
+                }
+                if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "general") {
+                    workspace.settings.page = settings::Page::General;
                 }
                 // BC_UI_PAGE=appearance opens the theme picker with the example
                 // theme and one broken theme file, to show the diagnostics.

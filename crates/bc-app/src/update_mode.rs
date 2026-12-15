@@ -32,27 +32,18 @@ pub fn load(config: &Path) -> Result<UpdateMode> {
     }
 }
 
-/// Store `mode` and keep every other field. A file that cannot be read is
-/// never overwritten.
+/// Stores `mode` and keeps every other field.
 pub fn save(config: &Path, mode: UpdateMode) -> Result<()> {
-    use std::io::Write;
-    std::fs::create_dir_all(config)?;
-    let mut settings = match crate::themes::read_settings(config)? {
-        Some(settings) => settings,
-        None => bc_theme::parse_json("settings.json", "{}")?,
-    };
-    if let Some(updates) = settings.get("updates") {
-        ensure!(
-            updates.is_object() || updates.is_null(),
-            "Pole updates musi zawierać obiekt."
-        );
-    }
-    settings["updates"]["mode"] = name(mode).into();
-    let mut file = tempfile::NamedTempFile::new_in(config)?;
-    writeln!(file, "{settings:#}")?;
-    file.as_file().sync_all()?;
-    file.persist(config.join("settings.json"))?;
-    Ok(())
+    crate::themes::update_settings(config, |settings| {
+        if let Some(updates) = settings.get("updates") {
+            ensure!(
+                updates.is_object() || updates.is_null(),
+                "Pole updates musi zawierać obiekt."
+            );
+        }
+        settings["updates"]["mode"] = name(mode).into();
+        Ok(())
+    })
 }
 
 #[cfg(test)]

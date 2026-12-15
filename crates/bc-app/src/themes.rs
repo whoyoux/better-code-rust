@@ -174,32 +174,53 @@ pub fn reload(config: &Path, current: ThemeStore) -> (ThemeStore, Vec<String>) {
     (themes, problems)
 }
 
-/// Stores the choice for one appearance and keeps every other field of
-/// `settings.json`. The file is replaced in one step, and a file that cannot
-/// be read is never overwritten.
-pub fn save_selection(config: &Path, appearance: Appearance, id: &str) -> Result<()> {
+/// Changes `settings.json` and keeps every other field. The file is replaced
+/// in one step, a file that cannot be read is never overwritten, and changes
+/// from different settings wait for each other.
+pub(crate) fn update_settings(
+    config: &Path,
+    change: impl FnOnce(&mut Json) -> Result<()>,
+) -> Result<()> {
     use std::io::Write;
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(config)?;
     let mut settings = match read_settings(config)? {
         Some(settings) => settings,
         None => bc_theme::parse_json("settings.json", "{}")?,
     };
-    if let Some(selected) = settings.get("theme") {
-        ensure!(
-            selected.is_object() || selected.is_null(),
-            "Pole theme musi zawierać obiekt."
-        );
-    }
-    let slot = match appearance {
-        Appearance::Dark => "dark",
-        Appearance::Light => "light",
-    };
-    settings["theme"][slot] = id.into();
+    change(&mut settings)?;
     let mut file = tempfile::NamedTempFile::new_in(config)?;
     writeln!(file, "{settings:#}")?;
     file.as_file().sync_all()?;
     file.persist(config.join("settings.json"))?;
     Ok(())
+}
+
+/// Stores the language read by `bc_platform::saved_language`.
+pub fn save_language(config: &Path, lang: bc_i18n::Lang) -> Result<()> {
+    update_settings(config, |settings| {
+        settings["language"] = lang.code().into();
+        Ok(())
+    })
+}
+
+/// Stores the choice for one appearance.
+pub fn save_selection(config: &Path, appearance: Appearance, id: &str) -> Result<()> {
+    update_settings(config, |settings| {
+        if let Some(selected) = settings.get("theme") {
+            ensure!(
+                selected.is_object() || selected.is_null(),
+                "Pole theme musi zawierać obiekt."
+            );
+        }
+        let slot = match appearance {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        settings["theme"][slot] = id.into();
+        Ok(())
+    })
 }
 
 /// What Settings → Appearance asks of the files in the configuration folder.
@@ -220,6 +241,23 @@ impl ThemeFiles for ConfigThemes {
 mod tests {
     use super::*;
     use bc_theme::Token;
+
+    #[test]
+    fn saves_the_language_and_keeps_other_settings() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let path = config.path().join("settings.json");
+        fs::write(&path, r#"{"theme":{"dark":"builtin.dark"}}"#)?;
+        for lang in [bc_i18n::Lang::Polish, bc_i18n::Lang::English] {
+            save_language(config.path(), lang)?;
+            let saved = bc_theme::parse_json("t", &fs::read_to_string(&path)?)?;
+            assert_eq!(saved["language"], lang.code());
+            assert_eq!(saved["theme"]["dark"], "builtin.dark");
+        }
+        fs::write(&path, "{broken")?;
+        assert!(save_language(config.path(), bc_i18n::Lang::Polish).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "{broken");
+        Ok(())
+    }
 
     #[test]
     fn loads_two_slots_and_applies_overrides_last() -> Result<()> {

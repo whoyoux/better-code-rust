@@ -30,6 +30,51 @@ pub fn config_dir() -> Result<std::path::PathBuf> {
     })
 }
 
+/// The language chosen in Settings → General, from `settings.json`. Read before
+/// the database and by the Windows launcher, so it never fails: without a valid
+/// choice it is English. The application reports a broken file separately.
+pub fn saved_language() -> bc_i18n::Lang {
+    config_dir().map_or_else(|_| Default::default(), |dir| language_in(&dir))
+}
+
+fn language_in(config: &std::path::Path) -> bc_i18n::Lang {
+    use std::io::Read as _;
+    let mut text = String::new();
+    let path = config.join("settings.json");
+    if !std::fs::symlink_metadata(&path).is_ok_and(|file| file.is_file()) {
+        return Default::default();
+    }
+    std::fs::File::open(path)
+        .and_then(|file| file.take(256 * 1024).read_to_string(&mut text))
+        .ok()
+        .and_then(|_| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|settings| bc_i18n::Lang::from_code(settings.get("language")?.as_str()?))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::language_in;
+    use bc_i18n::Lang;
+
+    #[test]
+    fn only_a_valid_choice_changes_the_language() {
+        let config = tempfile::tempdir().unwrap();
+        assert_eq!(language_in(config.path()), Lang::English);
+        for (text, lang) in [
+            (r#"{"language":"pl"}"#, Lang::Polish),
+            (r#"{"language":"en"}"#, Lang::English),
+            (r#"{"language":"de"}"#, Lang::English),
+            (r#"{"language":1}"#, Lang::English),
+            ("{}", Lang::English),
+            ("{broken", Lang::English),
+        ] {
+            std::fs::write(config.path().join("settings.json"), text).unwrap();
+            assert_eq!(language_in(config.path()), lang, "{text}");
+        }
+    }
+}
+
 /// Where `state.db` lives (the plan's `data` directory). `BETTER_CODE_DATA_DIR`
 /// overrides it, e.g. for a disposable profile.
 pub fn data_dir() -> Result<std::path::PathBuf> {
