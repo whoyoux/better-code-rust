@@ -8,9 +8,9 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Place, Process, Profile,
-    Ready, Session, SessionPlan, Setting, StateStore, StoredRun, ToolCall, ToolContent, ToolKind,
-    ToolStatus, Workdir,
+    Change, EngineHandle, Event, Launcher, MemoryStore, PermissionRequest, Picks, Place, Process,
+    Profile, Ready, Session, SessionPlan, Setting, StateStore, StoredRun, ToolCall, ToolContent,
+    ToolKind, ToolStatus, Workdir, usage::Cost,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -1440,4 +1440,43 @@ async fn idle_usage_sets_the_next_baseline_without_rewriting_the_previous_run() 
         chat.stored().await[1].usage.cost.as_ref().unwrap().micros,
         200000
     );
+}
+
+#[tokio::test]
+async fn claude_spend_that_restarts_after_a_resume_belongs_to_the_new_turn() {
+    for (amount, expected) in [(0.005179, Some(5179)), (0.02, None)] {
+        let mut chat = TestChat::resuming(Some("chat"));
+        chat.session.send("again".into()).unwrap();
+        init_with(&mut chat, true).await;
+        let load = chat.read().await;
+        assert_eq!(load["method"], "session/load");
+        // What the previous process left: the session and its last reading.
+        let bound = Change::BindSession {
+            thread: chat.thread,
+            session: "chat".into(),
+        };
+        let saved = Change::SessionUsage {
+            thread: chat.thread,
+            context: None,
+            session_cost: Some(Cost {
+                micros: 8764,
+                currency: "USD".into(),
+            }),
+        };
+        chat.store.commit(vec![bound, saved]).await.unwrap();
+        chat.send(json!({"jsonrpc":"2.0","id":load["id"],"result":{}}))
+            .await;
+        assert!(ready(&mut chat).await.resumed);
+        assert_eq!(chat.read().await["method"], "session/prompt");
+        assert!(matches!(chat.event().await, Event::Started(_)));
+        chat.send(update(
+            json!({"sessionUpdate":"usage_update","used":100,"size":400,
+            "cost":{"amount":amount,"currency":"USD"}}),
+        ))
+        .await;
+        let Event::Usage(Some(_), update) = chat.event().await else {
+            panic!()
+        };
+        assert_eq!(update.run.cost.map(|cost| cost.micros), expected);
+    }
 }

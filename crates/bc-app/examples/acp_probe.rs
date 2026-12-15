@@ -1,5 +1,8 @@
 //! `--usage`: capabilities and measurement types only. No account keys.
 //! Sends two prompts only if the installed entry matches the bundled offline fixture.
+//! `--usage-live <model> [effort] [resume]`: one real turn with exactly this model,
+//! then the numbers Better Code received. Needs isolated directories. May cost money.
+//! `resume` continues the provider's latest saved thread.
 //! Explicit live test. No prompt or paid inference by default.
 //! `--live`: prompt, then stop a second prompt. `--cancel`: stop the first prompt.
 //! Set `BETTER_CODE_DATA_DIR` to store the turns in that directory's SQLite database.
@@ -35,11 +38,17 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let filter = args.next().unwrap_or_else(|| "all".to_owned());
     let mode = args.next();
-    let engine = if mode.as_deref() == Some("--usage") {
+    let live_usage = mode.as_deref() == Some("--usage-live");
+    let (model, effort, again) = (args.next(), args.next(), args.next());
+    ensure!(
+        !live_usage || (model.is_some() && filter != "all"),
+        "--usage-live needs one provider and a model"
+    );
+    let engine = if live_usage || mode.as_deref() == Some("--usage") {
         ensure!(
             std::env::var_os("BETTER_CODE_DATA_DIR").is_some()
                 && std::env::var_os("BETTER_CODE_AGENTS_DIR").is_some(),
-            "--usage needs isolated BETTER_CODE_DATA_DIR and BETTER_CODE_AGENTS_DIR"
+            "--usage(-live) needs isolated BETTER_CODE_DATA_DIR and BETTER_CODE_AGENTS_DIR"
         );
         EngineHandle::new(
             runtime.handle().clone(),
@@ -55,6 +64,7 @@ fn main() -> Result<()> {
             None | Some(
                 "--live"
                     | "--usage"
+                    | "--usage-live"
                     | "--cancel"
                     | "--permission"
                     | "--resume"
@@ -65,7 +75,7 @@ fn main() -> Result<()> {
                     | "--install"
             )
         ),
-        "Expected --usage, --live, --cancel, --permission, --resume, --settings, --providers(-deep) or --install"
+        "Expected --usage, --usage-live, --live, --cancel, --permission, --resume, --settings, --providers(-deep) or --install"
     );
     ensure!(
         mode.as_deref() != Some("--install")
@@ -82,7 +92,7 @@ fn main() -> Result<()> {
         let result = runtime.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(match mode.as_deref() {
-                    Some("--permission" | "--resume") => 300,
+                    Some("--permission" | "--resume" | "--usage-live") => 300,
                     Some("--install") => 900,
                     _ => 120,
                 }),
@@ -91,6 +101,13 @@ fn main() -> Result<()> {
                     let workdir = Workdir::Project(folder.path().canonicalize()?);
                     if mode.as_deref() == Some("--usage") {
                         usage(&engine, profile, workdir).await
+                    } else if live_usage {
+                        let picks = Picks {
+                            mode: None,
+                            model: model.clone(),
+                            effort: effort.clone(),
+                        };
+                        usage_live(&engine, profile, workdir, picks, again.is_some()).await
                     } else if mode.as_deref() == Some("--install") {
                         install(&engine, profile).await
                     } else if let Some(deep) = mode.as_deref().and_then(|m| match m {
@@ -548,4 +565,78 @@ async fn usage(engine: &EngineHandle, profile: Profile, workdir: Workdir) -> Res
         }
     }
     Ok(())
+}
+
+/// One prompt on the user's own sign-in. Prints measurements, never the answer.
+async fn usage_live(
+    engine: &EngineHandle,
+    profile: Profile,
+    workdir: Workdir,
+    picks: Picks,
+    again: bool,
+) -> Result<()> {
+    let mut thread = EngineHandle::new_thread_id();
+    let mut plan = SessionPlan {
+        workdir,
+        resume: None,
+        picks: picks.clone(),
+    };
+    if again {
+        let saved = engine.threads().await?;
+        let Some(saved) = saved.into_iter().find(|t| t.profile == profile.name) else {
+            bail!("no saved thread");
+        };
+        let (Some(project), Some(resume)) = (saved.project, saved.agent_session) else {
+            bail!("the saved thread cannot be resumed");
+        };
+        // Agents find a session by its folder; the first run's was temporary.
+        std::fs::create_dir_all(&project)?;
+        thread = saved.id;
+        plan.workdir = Workdir::Project(project);
+        plan.resume = Some(resume);
+    }
+    let (mut session, mut events) = engine.connect(thread, profile, plan);
+    let mut finished = false;
+    let mut answer = String::new();
+    loop {
+        // After the turn, wait only for the refreshed limits.
+        let wait = Duration::from_secs(if finished { 12 } else { 110 });
+        let Ok(Some(event)) = tokio::time::timeout(wait, events.recv()).await else {
+            ensure!(finished, "no answer");
+            return Ok(());
+        };
+        if !session.apply(&event) {
+            continue;
+        }
+        match event {
+            Event::Ready(ready) => {
+                let current = ready.options.current();
+                // Never spend on a model other than the requested one.
+                ensure!(current.model == picks.model, "model is {:?}", current.model);
+                ensure!(ready.resumed == again, "resumed: {}", ready.resumed);
+                println!("  model {:?}, effort {:?}", current.model, current.effort);
+                session.send("Odpowiedz samym OK. Nie używaj narzędzi.".into())?;
+            }
+            Event::Quota(source, windows) => {
+                println!("  quota {source:?}, after turn: {finished}");
+                for w in windows {
+                    let percent = f64::from(w.basis_points) / 100.;
+                    println!("    {percent}% {:?} reset {:?}", w.window, w.resets_at);
+                }
+            }
+            Event::Usage(_, update) => println!("  {update:?}"),
+            Event::PermissionRequested(..) => bail!("unexpected tool use"),
+            Event::Finished(_, outcome) => {
+                println!("  finished: {outcome:?}");
+                // A failed turn carries the limit message, not an answer.
+                if outcome == AgentOutcome::Failed {
+                    println!("  {}", answer.trim());
+                }
+                finished = true;
+            }
+            Event::Text(_, chunk) => answer.push_str(&chunk),
+            Event::Disconnected(reason) => bail!("{reason}"),
+            _ => {}
+        }
+    }
 }

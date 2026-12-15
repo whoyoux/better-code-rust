@@ -40,6 +40,47 @@ Atrapa ogłosiła `quota`, odpowiedziała na `quota/status` po otwarciu sesji i 
 
 ## Interpretacja pomiarów
 
-- Koszty zapisujemy w milionowych częściach jednostki. Nowa sesja zaczyna od zera. Wznowiona korzysta z ostatniego zapisanego pomiaru. Spadek licznika, zmiana waluty albo brak punktu odniesienia pozostawiają koszt tury nieznany. Suma obejmuje zgłoszone koszty tur, osobno dla każdej waluty.
+- Koszty zapisujemy w milionowych częściach jednostki. Nowa sesja zaczyna od zera. Wznowiona korzysta z ostatniego zapisanego pomiaru. Licznik Claude może po wznowieniu zacząć od zera, opis w próbie USG-05b. Spadek licznika, zmiana waluty albo brak punktu odniesienia pozostawiają koszt tury nieznany. Suma obejmuje zgłoszone koszty tur, osobno dla każdej waluty.
 - Zachowujemy tylko liczbowe pomiary, jednostkę, długość okna i czas resetu. Opisy, nazwy planów, identyfikatory pul i liczników, odnośniki oraz `_meta` są odrzucane. Reset wyświetlamy z podaną strefą czasową.
 - Pusta lista pomiarów czyści poprzedni stan dostawcy. Błąd lub przekroczenie 8 sekund pozostawia ostatni znany stan. Brak danych nie wprowadza zer do historii.
+
+## Prawdziwe konta (USG-05b), 15 grudnia 2026 r.
+
+MacBook Air M1, macOS 27.2, Node.js 26.15.0, kod `21c5a6d` z sondą `--usage-live`. Wydzielone `BETTER_CODE_DATA_DIR` i `BETTER_CODE_AGENTS_DIR`, puste foldery projektów, istniejące logowanie w oficjalnych narzędziach. Prowadził Claude Opus 5.5 za zgodą właściciela. Pośrednik na stdio zapisywał z ACP tylko liczby zużycia, kody błędów i identyfikatory modeli. Nie czytano tokenów ani plików logowania.
+
+```sh
+acp_probe "Claude Code" --usage-live haiku low          # druga tura: dopisać resume
+acp_probe "Codex" --usage-live gpt-5.6-luna low
+acp_probe "Kilo Code" --usage-live kilo/upstage/solar-mini-4-5-free low
+```
+
+| | Claude, 0.117.1 | Codex, 2.14.1 | Kilo Code, 7.8.32 |
+|---|---|---|---|
+| Model, rozumowanie | Haiku 5.5, low | GPT-5.6 Luna, low | Solar Mini 4.5 (free), low |
+| Tury | 2, druga po wznowieniu | 1, odrzucona przez limit | 1 |
+| Koszt z adaptera | 0,0087642 USD, potem 0,0051787 USD | brak | 0 USD |
+| Koszt w Better Code | 0,008764 USD, potem brak (błąd niżej) | brak | 0 USD |
+| Tokeny razem | 43 816 i 43 870 | brak | 16 841 |
+| Składniki tokenów | wejście, wyjście, odczyt i zapis cache | brak | wejście, wyjście, rozumowanie |
+| Kontekst | 43 816, potem 43 870 z 1 mln | brak | 16 838 z 524 288 |
+| Limity | okna 5 godzin i 7 dni | okna 5 godzin i 7 dni | adapter nie ogłasza `quota` |
+| Limity po turze | nowa odpowiedź po każdej turze, po drugiej wzrost o 0,1 p.p. | nowa odpowiedź po błędzie | nie dotyczy |
+
+Tokeny, kontekst, procenty i czasy resetu w zdarzeniach silnika są równe danym z adaptera. Koszt jest zaokrąglony do milionowych części. Baza zapisała te same liczby. Zrzuty okna rozmowy z tej bazy pokazują koszt i tokeny pod odpowiedzią, a przy polu wiadomości kontekst, sumę kosztów i najbardziej wykorzystany limit. Przy Codex i Kilo brakujące dane nie są pokazane jako zero.
+
+**Limit Codex.** Adapter odrzucił turę kodem -32003. W rozmowie widać komunikat dostawcy z terminem odnowienia, informację „Agent przerwał odpowiedź lub osiągnął limit.” i „7 dni · 100%”. Komunikat nie jest powtórzony, sesja pozostała otwarta, tura ma stan `failed` bez kosztu i tokenów.
+
+**Znaleziony błąd: koszt Claude po wznowieniu.** SDK kontynuuje sumę wznowionej sesji tylko wtedy, gdy poprzedni proces zapisał ją w transkrypcie. W próbie zapisu nie było i licznik zaczął od zera. Better Code odejmował wcześniejszy pomiar, więc koszt tury przepadł. Przy droższej turze byłby zaniżony. Po poprawce:
+
+- Pierwszy odczyt niższy od zapisanego oznacza licznik od zera i jest kosztem tej tury.
+- Odczyt równy lub wyższy może obejmować starsze tury. Koszt tej jednej tury pozostaje nieznany, kolejne są liczone normalnie.
+- Codex i Kilo działają jak wcześniej. Kilo po wczytaniu sesji nie przysyła kosztu.
+
+Poprawkę sprawdzają testy z odczytami z próby (silnik i atrapa ACP). Nie powtarzano jej na koncie.
+
+### Ograniczenia próby na kontach
+
+- Koszt Claude to szacunek SDK według cennika, nie rachunek. Na subskrypcji interfejs pokazuje go tak samo jak przy kluczu API.
+- Limit Claude zużywały równolegle inne sesje. Wzrost potwierdza odświeżenie, nie zużycie samej tury.
+- Otwarte: udana tura Codex po odnowieniu limitu, koszt płatnego modelu Kilo i ciągłość jego licznika po wznowieniu.
+- Tury wysłała sonda przez ten sam silnik, zrzuty pokazują zapisaną historię. Nie sprawdzono aktualizacji okna w trakcie tury ani prawdziwych kont na Windows i Linuksie.

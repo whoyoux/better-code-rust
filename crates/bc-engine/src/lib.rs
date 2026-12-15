@@ -651,6 +651,7 @@ impl EngineHandle {
                     store,
                     thread,
                     profile: profile.name,
+                    cost_may_restart: profile.cost_may_restart(),
                     project,
                     ui: events,
                     to_driver,

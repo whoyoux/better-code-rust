@@ -109,6 +109,8 @@ Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza kat
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
 i pamięć poprzedniej tury: `--resume`. Model, rozumowanie i tryb (listy, przełączenie
 tam i z powrotem, nowa sesja z innymi ustawieniami, bez promptu): `--settings`.
+Jedna prawdziwa tura wybranym modelem i pomiary zużycia, w wydzielonych katalogach:
+`--usage-live <model> [rozumowanie] [resume]`. Może kosztować.
 Domyślny model nowych rozmów ustawisz zmiennymi `BETTER_CODE_CLAUDE_MODEL`,
 `BETTER_CODE_CODEX_MODEL`, `BETTER_CODE_KILO_MODEL`.
 

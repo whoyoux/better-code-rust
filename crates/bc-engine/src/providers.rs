@@ -48,6 +48,12 @@ pub const DISABLED: &str =
 pub const NODE_MAJOR: u32 = 22;
 
 impl Profile {
+    /// Claude continues the spend of a resumed session only if the previous
+    /// process saved its total in the transcript. Otherwise it counts from zero.
+    pub(crate) fn cost_may_restart(self) -> bool {
+        self.id == "claude"
+    }
+
     /// Kilo's child-process credential filtering is specific to the reviewed CLI.
     /// Recheck shell and MCP environments before allowing another version.
     pub fn supports_api_key_version(self, version: Option<&str>) -> bool {

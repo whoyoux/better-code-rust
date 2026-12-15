@@ -62,6 +62,9 @@ pub struct UsageUpdate {
 #[derive(Default)]
 pub(crate) struct Meter {
     fresh: bool,
+    /// The baseline is our saved reading from an earlier process, and this
+    /// agent may have started counting from zero since.
+    unsure: bool,
     pub started: bool,
     baseline: Option<Cost>,
     latest: Option<Cost>,
@@ -70,15 +73,16 @@ pub(crate) struct Meter {
 }
 
 impl Meter {
-    pub fn open(&mut self, resumed: bool, baseline: Option<Cost>) {
+    pub fn open(&mut self, resumed: bool, baseline: Option<Cost>, may_restart: bool) {
         self.fresh = !resumed;
+        self.unsure = resumed && may_restart;
         self.baseline = baseline;
     }
 
     pub fn idle(&mut self, thread: bc_core::ThreadId, update: &UsageUpdate) -> crate::Change {
         self.context = update.context.or(self.context);
         if let Some(cost) = &update.session_cost {
-            self.open(true, Some(cost.clone()));
+            self.open(true, Some(cost.clone()), false);
         }
         crate::Change::SessionUsage {
             thread,
@@ -88,8 +92,22 @@ impl Meter {
     }
 
     pub fn update(&mut self, cost: Cost) {
+        if self.unsure
+            && let Some(base) = &self.baseline
+            && base.currency == cost.currency
+            && cost.micros > 0
+            && (cost.micros < base.micros || base.micros == 0)
+        {
+            // A counter that only grows is below its old value: it restarted
+            // with this process and holds nothing but this turn.
+            self.fresh = true;
+            self.unsure = false;
+        }
         self.run.cost = if self.fresh {
             Some(cost.clone())
+        } else if self.unsure {
+            // Either this turn alone or the earlier ones too. Do not guess.
+            None
         } else {
             self.baseline.as_ref().and_then(|base| {
                 (base.currency == cost.currency && cost.micros >= base.micros).then_some(())?;
@@ -104,6 +122,7 @@ impl Meter {
 
     pub fn finish(&mut self) -> Option<Cost> {
         self.fresh = false;
+        self.unsure = false;
         self.started = false;
         self.run = RunUsage::default();
         self.baseline = self.latest.take();
@@ -122,7 +141,7 @@ mod tests {
             currency: "USD".into(),
         };
         let mut meter = Meter::default();
-        meter.open(true, Some(usd(12)));
+        meter.open(true, Some(usd(12)), false);
         meter.update(usd(15));
         meter.update(usd(20));
         assert_eq!(meter.run.cost, Some(usd(8)));
@@ -142,5 +161,54 @@ mod tests {
         meter.finish();
         meter.update(usd(100));
         assert_eq!(meter.run.cost, None);
+    }
+
+    #[test]
+    fn a_counter_that_may_restart_on_resume_never_yields_a_wrong_cost() {
+        let usd = |micros| Cost {
+            micros,
+            currency: "USD".into(),
+        };
+        let resumed = |base| {
+            let mut meter = Meter::default();
+            meter.open(true, base, true);
+            meter
+        };
+        // The readings of USG-05b: 8764 before, 5179 after the resume.
+        let mut meter = resumed(Some(usd(8764)));
+        meter.update(usd(5179));
+        assert_eq!(meter.run.cost, Some(usd(5179)));
+        // Still the same turn and the same counter.
+        meter.update(usd(9000));
+        assert_eq!(meter.run.cost, Some(usd(9000)));
+        meter.finish();
+        meter.update(usd(9500));
+        assert_eq!(meter.run.cost, Some(usd(500)));
+
+        // 10000 for this turn, or 1236 after 8764? The next turn is certain.
+        let mut meter = resumed(Some(usd(8764)));
+        meter.update(usd(10_000));
+        assert_eq!(meter.run.cost, None);
+        meter.finish();
+        meter.update(usd(10_300));
+        assert_eq!(meter.run.cost, Some(usd(300)));
+
+        // Crashed runs can report zero. No baseline proves nothing either.
+        let mut meter = resumed(Some(usd(8764)));
+        meter.update(usd(0));
+        assert_eq!(meter.run.cost, None);
+        let mut meter = resumed(None);
+        meter.update(usd(5));
+        assert_eq!(meter.run.cost, None);
+
+        // The agent's own reading before the turn settles it.
+        let mut meter = resumed(Some(usd(8764)));
+        let idle = UsageUpdate {
+            session_cost: Some(usd(8764)),
+            ..Default::default()
+        };
+        meter.idle(crate::EngineHandle::new_thread_id(), &idle);
+        meter.update(usd(10_000));
+        assert_eq!(meter.run.cost, Some(usd(1236)));
     }
 }

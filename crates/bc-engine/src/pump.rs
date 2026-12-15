@@ -36,6 +36,7 @@ pub(crate) struct Pump {
     pub store: Arc<dyn StateStore>,
     pub thread: ThreadId,
     pub profile: &'static str,
+    pub cost_may_restart: bool,
     pub project: Option<std::path::PathBuf>,
     pub ui: mpsc::Sender<Event>,
     pub to_driver: mpsc::Sender<Command>,
@@ -222,7 +223,7 @@ impl Pump {
                             } else {
                                 None
                             };
-                            meter.open(info.resumed, baseline);
+                            meter.open(info.resumed, baseline, self.cost_may_restart);
                             ready = true;
                             if let Some(prompt) = held.take() {
                                 self.forward(prompt).await?;
