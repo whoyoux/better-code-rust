@@ -30,10 +30,51 @@ wymaganej przez oba programy pozostają poza zakresem.
    że blokada wadliwej wersji wyklucza kolejną instalację. Odinstalować kopię
    testową i usunąć jej pliki.
 
-## Prompt do osobnego wątku na PC
+## Próba na Windows 15 grudnia 2026 r. · `8a3b6dc`
 
-```text
-Na PC z Windows wykonaj samodzielnie tylko próbę DSK-03h w whoyoux/better-code-rust z aktualnego main. Bez subagentów i nowych wątków. Przeczytaj AGENTS.md, docs/PROCES-PRACY.md, wpis DSK-03h w docs/STAN-PRAC.md i kroki w docs/testy/dsk-03h.md oraz DSK-03f w docs/testy/m0d-windows.md.
-Użyj CARGO_BUILD_JOBS=2, kopii tymczasowych, osobnego ID Velopack zgodnego z weryfikatorem, testowego Ed25519, serwera 127.0.0.1, atrapy ACP i wydzielonych BETTER_CODE_DATA_DIR oraz BETTER_CODE_AGENTS_DIR. Bez kont, odczytu kluczy użytkownika, zmian w zwykłej instalacji, tagów i wydań.
-Sprawdź brak DLL tylko w UI wersji N+1, starts 1 i 2, niezmienioną bazę, trzeci start z powrotem offline do N, historię, integralność i blokadę N+1. Posprzątaj wyłącznie próbę. Dopisz wynik, rewizję i ograniczenia do docs/testy/dsk-03h.md. Bez zmian kodu, commitu i push. Odpowiedz krótko po polsku.
-```
+Zwykłe konto, Windows 11 Pro 26H2 (10.0.26300.10251, x64), AMD Ryzen 7 9800X3D.
+Rust 1.100.1, `vpk` i crate Velopack 1.2.161, .NET SDK 10.0.403.
+Próbę prowadził Claude Opus 5.5 w osobnym wątku na PC.
+
+### Przygotowanie
+
+- Źródła z `git archive 8a3b6dc` w katalogu tymczasowym. N = 0.3.0, N+1 = 0.3.1,
+  `cargo xtask release --velopack`, opt-level 0.
+- Osobny pakiet i skrót „Better Code DSK-03h”, jednorazowy klucz Ed25519, serwer
+  na 127.0.0.1, wydzielone `BETTER_CODE_DATA_DIR` i `BETTER_CODE_AGENTS_DIR`.
+- Pozostałe zmiany tylko w kopii: HTTP na loopback z zachowanym pobieraniem kopii N,
+  wyłączony magazyn kluczy, odmowa startu bez wydzielonych katalogów, pominięty krok
+  `cargo test` w `xtask release`. Program startowy, odzyskiwanie i instalator bez zmian.
+- N+1 dostała import `dsk03h_missing_7c1e.dll` przez opcje linkera tylko dla UI.
+- Dwie tury z atrapą ACP zapisał `acp_probe --usage` z tej samej kopii, nie okno N.
+
+### Wyniki
+
+| Krok | Wynik |
+|---|---|
+| Instalacja N przez `Setup.exe`, start ze skrótu, historia na liście | Zaliczone. |
+| Brak DLL tylko w UI N+1 | Zaliczone. Według `dumpbin` jedyna różnica importów UI to brakująca DLL. Program startowy jej nie importuje. |
+| Pobranie N+1 i podpisanej kopii N, instalacja po zamknięciu okna | Zaliczone. Zainstalowana 0.3.1, `starts` = 0, brak WAL i SHM. |
+| Pierwszy i drugi start bez serwera | Zaliczone. UI kończy się kodem `0xC0000135`, `starts` wynosi 1 i 2, suma `state.db` bez zmian. |
+| Trzeci start bez serwera | Zaliczone. Update.exe przywrócił 0.3.0 z lokalnego pakietu i uruchomił ją w około 1 s, bez okna błędu. |
+| Ostrzeżenie w N | Zaliczone: „Wersja 0.3.1 nie uruchomiła się. Przywrócono 0.3.0 i zablokowano wadliwą aktualizację.” |
+| Historia i integralność | Zaliczone. Obie tury widoczne, `integrity_check` = `ok`, brak naruszeń kluczy obcych, suma bazy jak przed aktualizacją. |
+| Blokada N+1 po włączeniu serwera | Zaliczone. N sprawdziła wydanie, nie pobrała plików i po zamknięciu pozostała 0.3.0. |
+| Deinstalacja i sprzątanie | Zaliczone. Usunięto kopię testową i pliki próby, zwykła instalacja pozostała. |
+
+### Co widzi użytkownik
+
+Przy dwóch pierwszych startach pojawia się tylko systemowe okno błędu z nazwą
+brakującej DLL i radą ponownej instalacji. Better Code nie informuje, że kolejne
+uruchomienie przywróci poprzednią wersję. `starts` rośnie dopiero po zamknięciu okna.
+
+### Ograniczenia
+
+- Jeden przebieg, wyjście z N bez restartu. Skrót uruchamiał skrypt z jawnie
+  ustawionym domyślnym trybem błędów Windows.
+- Przy instalacji N+1 Update.exe zapisał `Failed to wait for parent process to exit`
+  i kontynuował, instalacja się udała. Prawdopodobnie proces już się zakończył.
+- Niesprawdzone: wyjście z restartem, kilka uruchomień przy otwartym oknie błędu,
+  restart systemu przed jego zamknięciem, ręczne sprawdzenie aktualizacji po blokadzie,
+  zawieszenie procesu, awaria programu startowego, Authenticode i SmartScreen
+  oraz pełna optymalizacja.
