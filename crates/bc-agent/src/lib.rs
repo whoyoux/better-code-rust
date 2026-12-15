@@ -101,6 +101,7 @@ pub const PROFILES: [Profile; 3] = [
 pub mod auth;
 mod keepalive;
 mod options;
+mod patch;
 mod transcript;
 mod usage;
 use options::{Live, Shared};

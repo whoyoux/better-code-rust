@@ -1129,6 +1129,48 @@ async fn tool_calls_split_the_answer_and_keep_their_place() {
     assert_eq!(run.permissions[0].place, Place { at, order: 1 });
 }
 
+/// Kilo reports a written file with a patch beside the content and names the
+/// tool by its path, outside a repository without the leading slash.
+#[tokio::test]
+async fn a_kilo_write_is_shown_as_a_diff() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let file = std::env::temp_dir().join("kilo.txt");
+    let file = file.to_str().unwrap();
+    let patch = format!(
+        "Index: {file}\n=====\n--- {file}\n+++ {file}\n@@ -0,0 +1,1 @@\n+alfa\n\\ No newline at end of file\n"
+    );
+    for (id, title) in [("a", file), ("b", file.trim_start_matches('/'))] {
+        chat.send(update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"write",
+            "kind":"edit","status":"pending","rawInput":{}}),
+        ))
+        .await;
+        assert_eq!(tool(&mut chat).await.title, "write");
+        chat.send(update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+            "status":"completed","title":title,
+            "content":[{"type":"content","content":{"type":"text","text":"Wrote file."}}],
+            "rawOutput":{"output":"Wrote file.","metadata":{"diff":patch}}}),
+        ))
+        .await;
+        let done = tool(&mut chat).await;
+        assert_eq!(done.title, "kilo.txt");
+        assert_eq!(
+            done.content,
+            vec![
+                ToolContent::Diff {
+                    path: "kilo.txt".into(),
+                    old: None,
+                    new: "alfa\n".into(),
+                },
+                ToolContent::Text("Wrote file.".into())
+            ]
+        );
+    }
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
 #[tokio::test]
 async fn a_tool_without_content_asks_with_its_arguments_and_does_not_store_them() {
     let mut chat = TestChat::new();

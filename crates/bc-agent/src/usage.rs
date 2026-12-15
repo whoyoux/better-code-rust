@@ -46,6 +46,10 @@ pub fn context(update: AcpUpdate) -> UsageUpdate {
 }
 
 pub fn tokens(usage: Usage) -> Option<UsageUpdate> {
+    // Adapters report zeros for a stopped turn: the usage is unknown, not zero.
+    if usage.total_tokens == 0 {
+        return None;
+    }
     let tokens = Tokens {
         total: usage.total_tokens.try_into().ok()?,
         input: usage.input_tokens.try_into().ok()?,
@@ -164,4 +168,18 @@ impl Quota {
             Ok(())
         });
     }
+}
+
+#[test]
+fn a_stopped_turn_without_usage_is_not_shown_as_zero() {
+    assert!(tokens(Usage::new(0, 0, 0)).is_none());
+    assert_eq!(
+        tokens(Usage::new(5, 3, 2))
+            .unwrap()
+            .run
+            .tokens
+            .unwrap()
+            .total,
+        5
+    );
 }

@@ -12,10 +12,12 @@ use agent_client_protocol::v1::schema::{
 use bc_engine::{ToolCall, ToolContent, ToolKind, ToolStatus};
 use serde_json::Value;
 
+use crate::patch;
+
 const TITLE: usize = 2_000;
 const TEXT: usize = 16 * 1024;
 const DIFF: usize = 64 * 1024;
-const BLOCKS: usize = 20;
+pub(crate) const BLOCKS: usize = 20;
 const CALLS: usize = 500;
 const ARGUMENTS: usize = 4 * 1024;
 const ARGUMENT_LINES: usize = 60;
@@ -111,9 +113,11 @@ impl Transcript {
     pub(crate) fn start(&mut self, call: AcpToolCall) -> Option<ToolCall> {
         let id = call.tool_call_id.0.to_string();
         let content = self.content(call.content);
+        let kind = kind(call.kind);
+        let title = self.title(&call.title, kind);
         self.change(id, true, |entry| {
-            entry.call.title = bounded_title(&call.title);
-            entry.call.kind = kind(call.kind);
+            entry.call.title = title;
+            entry.call.kind = kind;
             entry.call.status = status(call.status);
             replace(&mut entry.call.content, content);
         })
@@ -133,7 +137,9 @@ impl Transcript {
     ) -> (Option<String>, Vec<ToolContent>, Option<ToolCall>) {
         self.interrupted = true;
         let id = update.tool_call_id.0.to_string();
-        let title = update.fields.title.as_deref().map(bounded_title);
+        let kind = self.kind(&id, update.fields.kind);
+        let title = update.fields.title.as_deref();
+        let title = title.map(|title| self.title(title, kind));
         let known = self.calls.contains_key(&id);
         let content = update.fields.content.clone();
         let changed = if known {
@@ -152,16 +158,17 @@ impl Transcript {
     }
 
     fn apply(&mut self, id: String, create: bool, update: ToolCallUpdate) -> Option<ToolCall> {
-        let fields = update.fields;
+        let mut fields = update.fields;
+        patch::add_diffs(&mut fields);
+        let new_kind = self.kind(&id, fields.kind);
+        let title = fields.title.map(|title| self.title(&title, new_kind));
         let content = fields.content.map(|content| self.content(content));
         let output = output_delta(update.meta.as_ref());
         self.change(id, create, |entry| {
-            if let Some(title) = &fields.title {
-                entry.call.title = bounded_title(title);
+            if let Some(title) = title {
+                entry.call.title = title;
             }
-            if let Some(new) = fields.kind {
-                entry.call.kind = kind(new);
-            }
+            entry.call.kind = new_kind;
             if let Some(new) = fields.status {
                 entry.call.status = status(new);
             }
@@ -215,6 +222,29 @@ impl Transcript {
             })
             .take(BLOCKS)
             .collect()
+    }
+
+    /// The kind after an update that may name a new one.
+    fn kind(&self, id: &str, new: Option<AcpToolKind>) -> ToolKind {
+        let known = self.calls.get(id).map(|entry| entry.call.kind);
+        new.map(kind).or(known).unwrap_or_default()
+    }
+
+    /// Kilo names file tools by the path alone, and outside a Git repository
+    /// relative to the root of the disk.
+    fn title(&self, title: &str, kind: ToolKind) -> String {
+        let path = Path::new(title);
+        let file = !matches!(kind, ToolKind::Execute | ToolKind::Other);
+        let relative = self.folders.iter().filter(|_| file).find_map(|folder| {
+            let rootless = folder.strip_prefix("/").unwrap_or(folder);
+            path.strip_prefix(folder)
+                .or_else(|_| path.strip_prefix(rootless))
+                .ok()
+        });
+        match relative.map(Path::to_string_lossy) {
+            Some(relative) if !relative.is_empty() => bounded_title(&relative),
+            _ => bounded_title(title),
+        }
     }
 
     fn shown(&self, path: &Path) -> String {
