@@ -65,7 +65,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | D. Edytor wiadomości | CMP | 22 | 4 | 7 | 8 | 3 | 0 |
 | E. Git, worktree, checkpointy, diff | GIT | 18 | 2 | 7 | 6 | 3 | 0 |
 | F. Hosting kodu (PR, CI, issues) | SCM | 8 | 0 | 0 | 2 | 6 | 0 |
-| G. Panele (terminal, pliki, przeglądarka) | PNL | 14 | 2 | 2 | 4 | 6 | 0 |
+| G. Panele (terminal, pliki, przeglądarka) | PNL | 17 | 2 | 5 | 4 | 6 | 0 |
 | H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
 | I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
 | J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 6 | 3 | 3 | 1 |
@@ -75,9 +75,9 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
 | O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **216** | **50** | **59** | **59** | **47** | **1** |
+| **Razem w katalogu** | | **219** | **50** | **62** | **59** | **47** | **1** |
 
-**215 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 109 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**218 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 112 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
 **Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
@@ -200,7 +200,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | CMP-17 | Sugerowany następny prompt (Tab akceptuje) | ghost text z AGT-21 | `bc-ui/composer` | P2 |
 | CMP-18 | `/goal` – cel wątku | pole w projekcji + banner | `bc-core` | P3 |
 | CMP-19 | Dyktowanie w composerze | patrz VOI-01 | `bc-platform/speech` | P3 |
-| CMP-20 | Podgląd załączników (kod, md, html, csv, audio, zip, pdf, office, pliki z hasłem) | wspólny `FilePreview` z panelu plików (PNL-06/07) | `bc-ui/files` | P2 |
+| CMP-20 | Podgląd załączników (kod, md, html, csv, audio, zip, pdf, office, pliki z hasłem) | wspólny `FilePreview` z panelu plików (PNL-06/07/17) | `bc-ui/files` | P2 |
 | CMP-21 | RTL, sprawdzanie pisowni | Oddzielić układ tekstu od opcjonalnej usługi korekty zależnej od systemu. | `bc-ui/composer` | P3 |
 | CMP-22 | Placeholdery, podpowiedzi skrótów, licznik znaków | Licznik na podstawie aktualnego szkicu. Skróty pobierane z aktywnej mapy klawiszy. | `bc-ui/composer` | P1 |
 
@@ -250,7 +250,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | PNL-04 | Linki w terminalu (ścieżki, URL), fragment terminala jako chip | regex po liniach siatki | `bc-ui/terminal` | P2 |
 | PNL-05 | Panel plików (drzewo, ikony, status git) | **jest w PoC** (`project_panel`) | `bc-ui/code` | P0 |
 | PNL-06 | Podgląd: obrazy, markdown, CSV, HTML | Obrazy i tekst w GPUI. HTML przez opcjonalny `PreviewHost` z bezpiecznym widokiem źródła. | `bc-ui/files` | P1 |
-| PNL-07 | Podgląd: PDF, Office, EPUB, notebook, fonty, audio, ZIP, mermaid | `pdfium-render`, `zip`, `rodio`… | `bc-ui/files` | P3 |
+| PNL-07 | Podgląd: PDF, wideo, dźwięk | Wspólny `FilePreview`. PDFium lub moduły systemu, odtwarzacz systemowy. Wybór po próbie na macOS i Windows. | `bc-ui/files` | P1 |
 | PNL-08 | Wbudowana przeglądarka (URL, odśwież, zoom, viewporty, szukaj) | Oddzielny profil przeglądarki w `PreviewHost`, bez uprawnień wyników agentów. Otwieranie adresu w systemowej przeglądarce na życzenie. | `bc-ui/browser` | P2 |
 | PNL-09 | Element picker, adnotacje jako chipy, nagrywanie | Osobna sesja narzędziowa. Każda strona i operacja wymaga ustalonego zakresu dostępu. | `bc-ui/browser` | P3 |
 | PNL-10 | Narzędzia agenta `preview_*` (open, act, snapshot, wait_for, evaluate, recording, „przejmij kontrolę”) | Opcjonalny izolowany proces automatyzacji przeglądarki. CDP pozostaje implementacją specyficzną dla Chromium. | `bc-ui/browser` | P3 |
@@ -258,6 +258,9 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | PNL-12 | Urządzenia (symulator iOS, emulator Android, `device_*`) | Oddzielne integracje dla Androida i symulatora iOS. Ten ostatni wymaga hosta z macOS. | `bc-platform/devices` | P3 |
 | PNL-13 | SnapShot: zrzut okna + tekst dostępności do szkicu | `CaptureService` uwzględnia uprawnienia systemowe i portal na Waylandzie. Użytkownik widzi podgląd przed udostępnieniem. | `bc-platform/media` | P3 |
 | PNL-14 | Ulubione pliki, „otwórz w zewnętrznym edytorze” | lista w ustawieniach. `code -g ścieżka:linia` | `bc-ui/code` | P2 |
+| PNL-15 | Menu kontekstowe plików i folderów: pokaż w Finderze / Eksploratorze, kopiuj ścieżkę, nowy, zmień nazwę, do Kosza | Menu GPUI Kit, `reveal_path` i `open_with_system`. Zmiany na dysku przez `DocumentService`, tylko w folderze projektu. | `bc-ui/files`, `bc-platform/files` | P1 |
+| PNL-16 | Podpowiedzi z language servera: typ po najechaniu, błędy, definicja, uzupełnianie. Najpierw TypeScript | Klient LSP z serwerem na projekt, podpięty do `HoverProvider`, `DefinitionProvider` i `CompletionProvider` z GPUI Kit. Serwer przypięty i pobierany za zgodą, kod projektu uruchamiany tylko po udzieleniu zaufania. | `bc-platform/lsp`, `bc-ui/code` | P1 |
+| PNL-17 | Podgląd: Office, EPUB, notebook, fonty, ZIP, mermaid | Wspólny `FilePreview`, `zip`… | `bc-ui/files` | P3 |
 
 ### H. Narzędzia dla agentów i HTML (TOOL)
 
