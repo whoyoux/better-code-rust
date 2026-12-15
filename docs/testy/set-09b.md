@@ -14,4 +14,4 @@ Motywy powstają tym samym importem co plik użytkownika. Test `crates/bc-theme/
 
 Słabszy kontrast wynika z wyborów autorów: zielone teksty w Catppuccin Latte (2,75:1) oraz komentarze i numery wierszy w Nord i Tokyo Night.
 
-Nie sprawdzono: wyglądu na Windows oraz pliku `LICENSE-Themes.txt` w gotowej paczce (sprawdza go test pakowania, a paczkę próba po wydaniu).
+Plik `LICENSE-Themes.txt` jest w pobranych paczkach wydania v0.5.0 dla trzech systemów. Nie sprawdzono wyglądu na Windows.
