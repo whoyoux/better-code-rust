@@ -2,6 +2,7 @@ mod macos;
 mod package;
 mod update;
 mod velopack;
+mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
 use macos::Mode;
@@ -300,6 +301,12 @@ fn release(opts: Options) -> Result<()> {
         .find_map(|s| s.strip_prefix("host: "))
         .context("Missing rustc host")?;
     let artifact = build(&package, host)?;
+    if cfg!(windows) && is_app {
+        windows::check_imports(&artifact)?;
+        if opts.velopack {
+            windows::check_imports(&artifact.with_file_name("better-code-launcher.exe"))?;
+        }
+    }
     let name = if is_app { "better-code" } else { "bc-core" };
     let stem = format!("{name}-{}-{host}", package.version);
     let stage_app = |folder: &Path| -> Result<()> {

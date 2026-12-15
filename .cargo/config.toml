@@ -1,2 +1,9 @@
 [alias]
 xtask = "run --locked --package xtask --"
+
+# DSK-03k: Windows has no vcruntime140.dll until something installs the Visual
+# C++ Redistributable. Without it neither the app nor its launcher could start,
+# so nothing could report the failure or roll back. `cargo xtask release` checks
+# the result. A RUSTFLAGS variable would replace this setting.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

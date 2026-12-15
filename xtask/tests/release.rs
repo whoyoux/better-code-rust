@@ -13,6 +13,12 @@ fn project(name: &str, file: &str, source: &str) -> Result<tempfile::TempDir> {
     let root = dir.path();
     fs::create_dir(root.join("src"))?;
     fs::write(root.join("src").join(file), source)?;
+    // Windows packages must link the C runtime the way this repository does.
+    fs::create_dir(root.join(".cargo"))?;
+    fs::write(
+        root.join(".cargo/config.toml"),
+        include_str!("../../.cargo/config.toml"),
+    )?;
     fs::write(
         root.join("Cargo.toml"),
         format!("[package]\nname = \"{name}\"\nversion = \"1.2.3-beta.1\"\nedition = \"2024\"\n"),

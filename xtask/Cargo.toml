@@ -10,6 +10,7 @@ base64 = "0.22"
 bc-update.workspace = true
 flate2 = "1"
 hex = "0.4"
+object = { version = "0.40", default-features = false, features = ["pe", "read", "std"] }
 ring = "0.17"
 semver = "1"
 serde_json.workspace = true

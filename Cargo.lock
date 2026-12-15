@@ -9842,6 +9842,7 @@ dependencies = [
  "bc-update",
  "flate2",
  "hex",
+ "object",
  "ring",
  "semver",
  "serde_json",
