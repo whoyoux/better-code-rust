@@ -43,6 +43,7 @@ fn last_model_survives_restart_without_a_thread() {
         profile: "Claude Code".into(),
         id: "opus".into(),
         label: "Opus 5.5".into(),
+        effort: Some("high".into()),
     };
     for id in ["sonnet", "opus"] {
         block(store.commit(vec![Change::DefaultModel(ModelPreference {
@@ -344,6 +345,32 @@ fn catalog(profile: &str, models: &[&str]) -> ModelCatalog {
             })
             .collect(),
     }
+}
+
+#[test]
+fn version_13_keeps_the_default_model_and_learns_its_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..13] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 13).unwrap();
+        connection
+            .execute(
+                "INSERT INTO default_model VALUES (1, 'Codex', 'astra', 'Astra')",
+                [],
+            )
+            .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let mut model = block(store.default_model()).unwrap().unwrap();
+    assert_eq!((model.id.as_str(), &model.effort), ("astra", &None));
+    model.effort = Some("medium".into());
+    block(store.commit(vec![Change::DefaultModel(model.clone())])).unwrap();
+    drop(store);
+    let reopened = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(reopened.default_model()).unwrap(), Some(model));
 }
 
 #[test]

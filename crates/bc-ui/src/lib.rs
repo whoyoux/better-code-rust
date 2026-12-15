@@ -1150,6 +1150,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Saves the effort next to the default model, so a new chat shows both
+    /// after a restart. An `explicit` change replaces the known one.
+    fn keep_effort(
+        &mut self,
+        profile: &str,
+        picks: &Picks,
+        explicit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(known) = &self.default_model
+            && let Some(model) = with_effort(known, profile, picks, explicit)
+        {
+            self.remember_model(model, cx);
+        }
+    }
+
     fn remember_model(&mut self, model: ModelPreference, cx: &mut Context<Self>) {
         let save = self.engine.remember_model(model.clone());
         self.default_model = Some(model);
@@ -1188,6 +1204,8 @@ impl Workspace {
                 profile: candidate.profile.name.to_owned(),
                 id: value.clone(),
                 label: view::model_name(list, choice).to_owned(),
+                // Known once the model is in effect.
+                effort: None,
             });
             if let Some(preview) = self.preview.take() {
                 // Nothing is known yet about one that is still opening.
@@ -1231,7 +1249,8 @@ impl Workspace {
             }
         } else if chat.current(setting) == Some(&value) {
             self.preferred.insert(chat.profile.name, chat.picks.clone());
-            if let Some(model) = preference {
+            if let Some(mut model) = preference {
+                model.effort = chat.current(Setting::Effort).map(str::to_owned);
                 self.remember_model(model, cx);
             }
         } else if let Some(session) = chat.session.as_mut().filter(|s| !s.closed()) {
@@ -1241,9 +1260,12 @@ impl Workspace {
             }
         } else {
             chat.picks.set(setting, Some(value));
-            self.preferred.insert(chat.profile.name, chat.picks.clone());
+            let (profile, picks) = (chat.profile.name, chat.picks.clone());
+            self.preferred.insert(profile, picks.clone());
             if let Some(model) = preference {
                 self.remember_model(model, cx);
+            } else if setting == Setting::Effort {
+                self.keep_effort(profile, &picks, true, cx);
             }
         }
         cx.notify();
@@ -1392,6 +1414,7 @@ impl Workspace {
             );
         }
         let named = refresh.then(|| (chat.profile, chat.options.clone()));
+        let in_effect = (chat.profile.name, chat.options.current());
         if confirmed {
             self.preferred
                 .insert(chat.profile.name, chat.options.current());
@@ -1402,6 +1425,9 @@ impl Workspace {
             {
                 self.remember_model(model, cx);
             }
+        }
+        if refresh {
+            self.keep_effort(in_effect.0, &in_effect.1, confirmed, cx);
         }
         if let Some((profile, options)) = named {
             self.remember_offered(profile, &options, cx);
@@ -1642,7 +1668,25 @@ fn initial_picks(previous: Option<&Picks>, model: Option<&ModelPreference>) -> P
         picks.model = Some(model.id.clone());
         picks.effort = None;
     }
+    if let Some(effort) = model.and_then(|m| m.effort.as_ref()) {
+        picks.effort = Some(effort.clone());
+    }
     picks
+}
+
+/// `model` with the effort from `picks`, if that is news about this model.
+fn with_effort(
+    model: &ModelPreference,
+    profile: &str,
+    picks: &Picks,
+    explicit: bool,
+) -> Option<ModelPreference> {
+    let same = model.profile == profile && picks.model.as_ref() == Some(&model.id);
+    let news = picks.effort != model.effort && (explicit || model.effort.is_none());
+    (same && news).then(|| ModelPreference {
+        effort: picks.effort.clone(),
+        ..model.clone()
+    })
 }
 
 /// Settings the agent started with, unless a model is already kept for it.
@@ -1666,7 +1710,7 @@ fn take_options(picks: &mut Picks, options: &mut SessionOptions, offered: Sessio
 mod tests {
     use super::{
         Choice, Choices, ModelPreference, Picks, Piece, Place, SessionOptions, initial_picks,
-        keep_first, sequence, view,
+        keep_first, sequence, view, with_effort,
     };
 
     fn models(current: &str, rows: &[(&str, &str, Option<&str>)]) -> Choices {
@@ -1777,12 +1821,52 @@ mod tests {
             profile: "Claude Code".into(),
             id: "opus".into(),
             label: "Opus 5.5".into(),
+            effort: None,
         };
         let fresh = initial_picks(Some(&previous), Some(&model));
         assert_eq!(fresh.model.as_deref(), Some("opus"));
         assert_eq!(fresh.mode, previous.mode);
         assert!(fresh.effort.is_none());
         assert_eq!(initial_picks(Some(&previous), None), previous);
+        let known = ModelPreference {
+            effort: Some("low".into()),
+            ..model
+        };
+        let fresh = initial_picks(Some(&previous), Some(&known));
+        assert_eq!(fresh.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn only_the_default_models_own_effort_is_kept() {
+        let model = |effort: Option<&str>| ModelPreference {
+            profile: "Claude Code".into(),
+            id: "opus".into(),
+            label: "Opus 5.5".into(),
+            effort: effort.map(Into::into),
+        };
+        let picks = |id: &str, effort: Option<&str>| Picks {
+            model: Some(id.into()),
+            mode: None,
+            effort: effort.map(Into::into),
+        };
+        let high = picks("opus", Some("high"));
+        // Reported by the session, then changed by the user.
+        let learned = with_effort(&model(None), "Claude Code", &high, false);
+        assert_eq!(learned, Some(model(Some("high"))));
+        let low = model(Some("low"));
+        assert_eq!(with_effort(&low, "Claude Code", &high, false), None);
+        assert_eq!(
+            with_effort(&low, "Claude Code", &high, true),
+            Some(model(Some("high")))
+        );
+        // Another model or provider, and nothing new.
+        let other = picks("haiku", Some("high"));
+        assert_eq!(with_effort(&low, "Claude Code", &other, true), None);
+        assert_eq!(with_effort(&low, "Codex", &high, true), None);
+        assert_eq!(
+            with_effort(&model(Some("high")), "Claude Code", &high, true),
+            None
+        );
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub struct ModelPreference {
     pub profile: String,
     pub id: String,
     pub label: String,
+    /// The effort last in effect with this model, once the agent reported one.
+    pub effort: Option<String>,
 }
 
 /// Which palette the window uses.

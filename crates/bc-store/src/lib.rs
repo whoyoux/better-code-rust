@@ -18,7 +18,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 13;
+const SCHEMA: i32 = 14;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -171,6 +171,9 @@ CREATE TABLE queued_messages (
 ) STRICT;
 ALTER TABLE threads ADD COLUMN queue_paused TEXT;
 ALTER TABLE threads ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+ALTER TABLE default_model ADD COLUMN effort TEXT;
 "#,
 ];
 
@@ -549,8 +552,9 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         }
         Change::DefaultModel(model) => {
             tx.execute(
-                "INSERT OR REPLACE INTO default_model VALUES (1, ?1, ?2, ?3)",
-                params![model.profile, model.id, model.label],
+                "INSERT OR REPLACE INTO default_model (singleton, profile, model, label, effort)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                params![model.profile, model.id, model.label, model.effort],
             )?;
         }
         Change::ColorMode(mode) => {
@@ -832,13 +836,14 @@ impl StateStore for SqliteStore {
         self.call(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT profile, model, label FROM default_model WHERE singleton = 1",
+                    "SELECT profile, model, label, effort FROM default_model WHERE singleton = 1",
                     [],
                     |row| {
                         Ok(ModelPreference {
                             profile: row.get(0)?,
                             id: row.get(1)?,
                             label: row.get(2)?,
+                            effort: row.get(3)?,
                         })
                     },
                 )
