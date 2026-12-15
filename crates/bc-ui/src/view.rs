@@ -424,8 +424,9 @@ impl Workspace {
         let chat = &self.chats[self.active];
         let busy = chat.busy();
         let has_text = !self.input.read(cx).value().trim().is_empty();
+        let has_content = (has_text || !chat.tray.list.is_empty()) && chat.tray.adding == 0;
         let queues = chat.queues();
-        let sendable = has_text && self.provider_enabled(chat.profile.name);
+        let sendable = has_content && self.provider_enabled(chat.profile.name);
         let enabled = busy || (sendable && (queues || chat.settings_editable()));
         let folder = h_flex()
             .id("folder")
@@ -496,12 +497,18 @@ impl Workspace {
                 .border_color(p.input)
                 .bg(p.card)
                 .when(!p.dark, |s| s.shadow_sm())
+                .children(self.tray_view(&p, cx))
                 .child(
                     // The textarea adds 10px / 8px of its own: 16px to the text.
-                    div()
-                        .px_1p5()
-                        .pt_1()
-                        .child(Textarea::new(&self.input).appearance(false)),
+                    div().px_1p5().pt_1().child({
+                        let view = cx.weak_entity();
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .on_paste(move |item, _, cx| {
+                                view.update(cx, |this, cx| this.paste(item, cx))
+                                    .unwrap_or(false)
+                            })
+                    }),
                 )
                 .child(
                     h_flex()
@@ -515,6 +522,16 @@ impl Workspace {
                                 .min_w_0()
                                 .flex_wrap()
                                 .gap_1()
+                                .child(
+                                    Button::new("attach")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(Glyph::Paperclip))
+                                        .tooltip(t::attach())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.choose_files(cx);
+                                        })),
+                                )
                                 .children(settings)
                                 .child(folder)
                                 .children(self.composer_usage(chat, &p)),
@@ -967,22 +984,28 @@ impl Workspace {
                         .pt_4()
                         .pb_2()
                         .gap_3()
-                        .child(
-                            h_flex().w_full().justify_end().child(
-                                div()
-                                    .max_w(relative(0.8))
-                                    .rounded(px(16.))
-                                    .bg(p.message_surface)
-                                    .px_4()
-                                    .py_2p5()
-                                    .text_color(p.text)
-                                    // As typed: markdown would drop `<…>` as HTML.
-                                    .child(SelectableText::new(
-                                        ("question", ix),
-                                        turn.question.clone(),
-                                    )),
-                            ),
+                        .when_some(
+                            attachments::sent(&view.read(cx).engine, ix, &turn.attachments, &p),
+                            |s, sent| s.child(h_flex().w_full().justify_end().child(sent)),
                         )
+                        .when(!turn.question.trim().is_empty(), |s| {
+                            s.child(
+                                h_flex().w_full().justify_end().child(
+                                    div()
+                                        .max_w(relative(0.8))
+                                        .rounded(px(16.))
+                                        .bg(p.message_surface)
+                                        .px_4()
+                                        .py_2p5()
+                                        .text_color(p.text)
+                                        // As typed: markdown would drop `<…>` as HTML.
+                                        .child(SelectableText::new(
+                                            ("question", ix),
+                                            turn.question.clone(),
+                                        )),
+                                ),
+                            )
+                        })
                         .when(turn.fresh_session, |s| {
                             s.child(
                                 h_flex()
@@ -1114,6 +1137,7 @@ impl Render for Workspace {
             .clone()
             .filter(|_| self.files_open && !self.settings_open);
         let p = palette(cx).clone();
+        let drop_color = p.row_hover;
         let chat = &self.chats[self.active];
         let empty = !chat.started();
         let loading = match &chat.history {
@@ -1170,6 +1194,10 @@ impl Render for Workspace {
                                 .h_full()
                                 .min_w_0()
                                 .items_center()
+                                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_color))
+                                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                    this.attach_files(paths.paths(), cx);
+                                }))
                                 .child(self.header(cx))
                                 .when_some(self.warning.clone(), |s, warning| {
                                     s.child(div().h(px(12.))).child(self.banner(

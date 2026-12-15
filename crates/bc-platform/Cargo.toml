@@ -7,6 +7,9 @@ publish.workspace = true
 [dependencies]
 bc-i18n.workspace = true
 sha2 = "0.11"
+uuid.workspace = true
+# Thumbnails of attached images; pasted bitmaps become PNG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 cap-std = "4"
 cap-fs-ext = "4"
 bc-engine.workspace = true

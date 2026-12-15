@@ -20,6 +20,37 @@ messages! {
         pl: "Nie można odczytać pliku {path}.",
     }
 
+    // attachments.rs
+    attachment_missing(name) => {
+        en: "The file {name} does not exist or cannot be attached.",
+        pl: "Plik {name} nie istnieje lub nie można go dołączyć.",
+    }
+    attachment_folder(name) => {
+        en: "{name} is a folder. Attach the files you need from it.",
+        pl: "{name} to folder. Dołącz z niego wybrane pliki.",
+    }
+    attachment_too_large(name, max) => {
+        en: "{name} is larger than {max} GB.",
+        pl: "{name} ma więcej niż {max} GB.",
+    }
+    image_too_large(name, max) => {
+        en: "{name}: an image can have up to {max} MB.",
+        pl: "{name}: obraz może mieć najwyżej {max} MB.",
+    }
+    image_not_supported => {
+        en: "This image format is not supported. Use PNG, JPEG, GIF or WebP.",
+        pl: "Ten format obrazu nie jest obsługiwany. Użyj PNG, JPEG, GIF lub WebP.",
+    }
+    image_not_saved(name) => {
+        en: "Could not keep a copy of {name}.",
+        pl: "Nie udało się zapisać kopii {name}.",
+    }
+    image_copy_lost(name) => {
+        en: "The saved copy of {name} is missing or damaged. Attach it again.",
+        pl: "Brakuje zapisanej kopii {name} lub jest uszkodzona. Dołącz ten obraz ponownie.",
+    }
+    pasted_image => { en: "Pasted image", pl: "Wklejony obraz" }
+
     // git/mod.rs
     folder_missing(path) => {
         en: "The folder {path} does not exist.",

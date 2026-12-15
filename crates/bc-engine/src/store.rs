@@ -112,6 +112,7 @@ pub struct StoredTool {
 pub struct StoredRun {
     pub id: RunId,
     pub prompt: String,
+    pub attachments: Vec<crate::Attachment>,
     pub answer: String,
     pub usage: RunUsage,
     pub status: RunStatus,
@@ -130,7 +131,11 @@ pub enum Change {
         thread: ThreadInfo,
         run: RunId,
         prompt: String,
+        attachments: Vec<crate::Attachment>,
     },
+    /// Forgets a turn that was never sent, and its thread if nothing else is
+    /// in it: the message is back in the composer.
+    WithdrawRun(RunId),
     Usage {
         run: RunId,
         usage: RunUsage,
@@ -215,12 +220,14 @@ pub trait StateStore: Send + Sync {
         thread: ThreadId,
         change: QueueChange,
     ) -> BoxFuture<'static, Result<QueueReply>>;
-    /// Takes the first message and stores its turn as running, atomically.
+    /// Takes the first message and stores its turn as running, atomically, if
+    /// it is still the `expected` one: its attachments have been checked.
     /// `None` when the queue is empty or paused, which it becomes here for an
     /// archived thread or a disabled provider.
     fn start_queued(
         &self,
         thread: ThreadId,
+        expected: QueuedMessage,
     ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>>;
     fn quotas(&self) -> BoxFuture<'static, Result<Quotas>>;
     fn session_cost(&self, thread: ThreadId) -> BoxFuture<'static, Result<Option<Cost>>>;
@@ -267,10 +274,11 @@ impl MemoryStore {
         }
     }
 
-    fn started(id: RunId, prompt: String) -> StoredRun {
+    fn started(id: RunId, prompt: String, attachments: Vec<crate::Attachment>) -> StoredRun {
         StoredRun {
             id,
             prompt,
+            attachments,
             answer: String::new(),
             usage: RunUsage::default(),
             status: RunStatus::Running,
@@ -316,6 +324,7 @@ impl StateStore for MemoryStore {
                         thread,
                         run,
                         prompt,
+                        attachments,
                     } => {
                         if memory.runs.iter().any(|(_, r)| r.id == run) {
                             continue;
@@ -325,12 +334,28 @@ impl StateStore for MemoryStore {
                             None => memory.threads.push((thread.clone(), false)),
                         }
                         let id = thread.id;
-                        memory.runs.push((id, Self::started(run, prompt)));
+                        memory
+                            .runs
+                            .push((id, Self::started(run, prompt, attachments)));
                         if let Some(queue) = memory.queues.get_mut(&id)
                             && queue.messages.is_empty()
                             && queue.paused.take().is_some()
                         {
                             queue.revision += 1;
+                        }
+                    }
+                    Change::WithdrawRun(run) => {
+                        let Some(at) = memory.runs.iter().position(|(_, r)| r.id == run) else {
+                            continue;
+                        };
+                        let (thread, _) = memory.runs.remove(at);
+                        let used = memory.runs.iter().any(|(t, _)| *t == thread)
+                            || memory
+                                .queues
+                                .get(&thread)
+                                .is_some_and(|queue| !queue.messages.is_empty());
+                        if !used {
+                            memory.threads.retain(|(t, _)| t.id != thread);
                         }
                     }
                     Change::Usage { run, usage } => {
@@ -513,7 +538,7 @@ impl StateStore for MemoryStore {
                 QueueChange::Edit(message) => {
                     match queue.messages.iter_mut().find(|m| m.id == message.id) {
                         Some(known) => {
-                            known.text = message.text;
+                            *known = message;
                             true
                         }
                         None => false,
@@ -544,6 +569,7 @@ impl StateStore for MemoryStore {
     fn start_queued(
         &self,
         thread: ThreadId,
+        expected: QueuedMessage,
     ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>> {
         let state = self.state.clone();
         Box::pin(async move {
@@ -572,8 +598,15 @@ impl StateStore for MemoryStore {
                 queue.paused = blocked;
                 return Ok((None, queue.clone()));
             }
+            if queue.messages.first() != Some(&expected) {
+                return Ok((None, queue.clone()));
+            }
             let message = queue.messages.remove(0);
-            let run = Self::started(message.id, message.text.clone());
+            let run = Self::started(
+                message.id,
+                message.text.clone(),
+                message.attachments.clone(),
+            );
             memory.runs.push((thread, run));
             Ok((Some(message), queue.clone()))
         })

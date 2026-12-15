@@ -44,7 +44,9 @@ gpui_kit::assets::icon_assets!(
         Folder,
         FolderOpen,
         File,
-        GitBranch
+        GitBranch,
+        Image,
+        Paperclip
     ]
 );
 
@@ -146,5 +148,44 @@ impl AssetSource for Assets {
         let mut items = gpui_kit::assets::Assets.list(path)?;
         items.extend(Icons.list(path)?);
         Ok(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Assets;
+    use gpui_kit::AssetSource as _;
+
+    /// An icon that is not embedded leaves an empty place and no error.
+    #[test]
+    fn every_icon_used_here_is_embedded() {
+        let sources = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap();
+        let mut missing = std::collections::BTreeSet::new();
+        for source in sources {
+            let path = source.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
+            for rest in text.split("Glyph::").skip(1) {
+                let name: String = rest
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect();
+                // `FolderOpen` is `icons/folder-open.svg`, `Clock3` is `clock-3`.
+                let mut file = String::new();
+                for c in name.chars() {
+                    if !file.is_empty() && !c.is_ascii_lowercase() {
+                        file.push('-');
+                    }
+                    file.push(c.to_ascii_lowercase());
+                }
+                let path = format!("icons/{file}.svg");
+                if !name.is_empty() && !matches!(Assets.load(&path), Ok(Some(_))) {
+                    missing.insert(name);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not embedded: {missing:?}");
     }
 }

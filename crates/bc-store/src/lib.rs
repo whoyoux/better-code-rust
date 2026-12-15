@@ -2,9 +2,10 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Change, Choice, ChoiceName, ColorMode, ModelCatalog, ModelPreference, PauseReason, Picks,
-    Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, StateStore, StoredPermission,
-    StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
+    Attachment, Change, Choice, ChoiceName, ColorMode, ImageKind, ModelCatalog, ModelPreference,
+    PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, Source,
+    StateStore, StoredPermission, StoredRun, StoredTool, ThreadInfo, ToolCall, ToolContent,
+    ToolKind, ToolStatus,
     store::{now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -19,7 +20,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 14;
+const SCHEMA: i32 = 15;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -176,6 +177,21 @@ ALTER TABLE threads ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0;
     r#"
 ALTER TABLE default_model ADD COLUMN effort TEXT;
 "#,
+    // A queued message becomes the run with the same id and keeps these rows.
+    // Either `path` of the user's file, or an image the application copied.
+    r#"
+CREATE TABLE attachments (
+    message_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    path TEXT,
+    sha256 TEXT,
+    kind TEXT CHECK (kind IN ('png', 'jpeg', 'gif', 'webp')),
+    PRIMARY KEY (message_id, seq),
+    CHECK ((path IS NULL) = (sha256 IS NOT NULL) AND (sha256 IS NULL) = (kind IS NULL))
+) STRICT;
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -292,6 +308,16 @@ impl SqliteStore {
         })
     }
 
+    /// SHA-256 of every image some message refers to.
+    pub fn images_in_use(&self) -> Result<std::collections::HashSet<String>> {
+        futures::executor::block_on(self.call(|connection| {
+            Ok(connection
+                .prepare("SELECT sha256 FROM attachments WHERE sha256 IS NOT NULL")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        }))
+    }
+
     /// Run once from the first-frame callback, before enabling user input.
     pub fn confirm_update(&self) -> Result<()> {
         let dir = self.trial_dir.clone().context(t::no_trial_database())?;
@@ -397,6 +423,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             thread,
             run,
             prompt,
+            attachments,
         } => {
             let run = id_text(run.0);
             let exists = tx
@@ -424,6 +451,26 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 [&id],
             )?;
             insert_run(tx, &run, &id, &prompt, thread.updated_at)?;
+            attach(tx, &run, attachments)?;
+        }
+        Change::WithdrawRun(run) => {
+            let run = id_text(run.0);
+            let thread: Option<String> = tx
+                .query_row("SELECT thread_id FROM runs WHERE id = ?1", [&run], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let Some(thread) = thread else {
+                return Ok(());
+            };
+            tx.execute("DELETE FROM attachments WHERE message_id = ?1", [&run])?;
+            tx.execute("DELETE FROM runs WHERE id = ?1", [&run])?;
+            tx.execute(
+                "DELETE FROM threads WHERE id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM runs WHERE thread_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1)",
+                [&thread],
+            )?;
         }
         Change::Usage { run, usage } => {
             let id = id_text(run.0);
@@ -588,6 +635,57 @@ fn insert_run(tx: &Transaction, run: &str, thread: &str, prompt: &str, at: i64) 
     Ok(())
 }
 
+/// Replaces the attachments of a queued message or a run.
+fn attach(tx: &Transaction, message: &str, attachments: Vec<Attachment>) -> Result<()> {
+    tx.execute("DELETE FROM attachments WHERE message_id = ?1", [message])?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO attachments (message_id, seq, name, size, path, sha256, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for (seq, attachment) in attachments.into_iter().enumerate() {
+        let (path, image) = match attachment.source {
+            Source::File(path) => (Some(path.to_string_lossy().into_owned()), None),
+            Source::Image { sha256, kind } => (None, Some((sha256, kind.name()))),
+        };
+        let (sha256, kind) = image.unzip();
+        insert.execute(params![
+            message,
+            seq as i64,
+            attachment.name,
+            attachment.size as i64,
+            path,
+            sha256,
+            kind
+        ])?;
+    }
+    Ok(())
+}
+
+fn attached(connection: &Connection, message: &str) -> Result<Vec<Attachment>> {
+    let rows = connection
+        .prepare_cached(
+            "SELECT name, size, path, sha256, kind FROM attachments
+             WHERE message_id = ?1 ORDER BY seq",
+        )?
+        .query_map([message], |row| {
+            let source = match row.get::<_, Option<String>>(2)? {
+                Some(path) => Source::File(path.into()),
+                None => Source::Image {
+                    sha256: row.get(3)?,
+                    // The schema allows only known kinds.
+                    kind: ImageKind::parse(&row.get::<_, String>(4)?).unwrap_or(ImageKind::Png),
+                },
+            };
+            Ok(Attachment {
+                name: row.get(0)?,
+                size: row.get::<_, i64>(1)? as u64,
+                source,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// Keeps an earlier reason.
 fn pause_queue(tx: &Transaction, thread: &str, reason: PauseReason) -> Result<()> {
     tx.execute(
@@ -617,15 +715,19 @@ fn read_queue(connection: &Connection, thread: &str) -> Result<Queue> {
     else {
         return Ok(Queue::default());
     };
-    let messages = connection
+    let mut messages = connection
         .prepare_cached("SELECT id, text FROM queued_messages WHERE thread_id = ?1 ORDER BY seq")?
         .query_map([thread], |row| {
             Ok(QueuedMessage {
                 id: RunId(parse_id(&row.get::<_, String>(0)?)?),
                 text: row.get(1)?,
+                attachments: Vec::new(),
             })
         })?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for message in &mut messages {
+        message.attachments = attached(connection, &id_text(message.id.0))?;
+    }
     Ok(Queue {
         revision,
         paused: paused.as_deref().map(PauseReason::parse),
@@ -635,21 +737,42 @@ fn read_queue(connection: &Connection, thread: &str) -> Result<Queue> {
 
 fn change_queue(tx: &Transaction, thread: &str, change: QueueChange) -> Result<bool> {
     let changed = match change {
-        QueueChange::Add(message) => tx.execute(
-            "INSERT INTO queued_messages (id, thread_id, seq, text)
+        QueueChange::Add(message) => {
+            let id = id_text(message.id.0);
+            let added = tx.execute(
+                "INSERT INTO queued_messages (id, thread_id, seq, text)
              SELECT ?1, id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM queued_messages
                              WHERE thread_id = ?2), ?3
              FROM threads WHERE id = ?2 AND archived_at IS NULL",
-            params![id_text(message.id.0), thread, message.text],
-        )?,
-        QueueChange::Edit(message) => tx.execute(
-            "UPDATE queued_messages SET text = ?3 WHERE id = ?1 AND thread_id = ?2",
-            params![id_text(message.id.0), thread, message.text],
-        )?,
-        QueueChange::Remove(id) => tx.execute(
-            "DELETE FROM queued_messages WHERE id = ?1 AND thread_id = ?2",
-            [&id_text(id.0), thread],
-        )?,
+                params![id, thread, message.text],
+            )?;
+            if added == 1 {
+                attach(tx, &id, message.attachments)?;
+            }
+            added
+        }
+        QueueChange::Edit(message) => {
+            let id = id_text(message.id.0);
+            let edited = tx.execute(
+                "UPDATE queued_messages SET text = ?3 WHERE id = ?1 AND thread_id = ?2",
+                params![id, thread, message.text],
+            )?;
+            if edited == 1 {
+                attach(tx, &id, message.attachments)?;
+            }
+            edited
+        }
+        QueueChange::Remove(id) => {
+            let id = id_text(id.0);
+            let removed = tx.execute(
+                "DELETE FROM queued_messages WHERE id = ?1 AND thread_id = ?2",
+                [&id, thread],
+            )?;
+            if removed == 1 {
+                attach(tx, &id, Vec::new())?;
+            }
+            removed
+        }
         QueueChange::Pause(reason) => {
             pause_queue(tx, thread, reason)?;
             return Ok(true);
@@ -668,8 +791,13 @@ fn change_queue(tx: &Transaction, thread: &str, change: QueueChange) -> Result<b
     Ok(changed == 1)
 }
 
-/// Moves the first message from the queue to a running turn.
-fn start_queued(tx: &Transaction, thread: &str) -> Result<Option<QueuedMessage>> {
+/// Moves the first message from the queue to a running turn. Its attachments
+/// stay under the same id.
+fn start_queued(
+    tx: &Transaction,
+    thread: &str,
+    expected: &QueuedMessage,
+) -> Result<Option<QueuedMessage>> {
     let queue = read_queue(tx, thread)?;
     if !queue.live() {
         return Ok(None);
@@ -690,7 +818,7 @@ fn start_queued(tx: &Transaction, thread: &str) -> Result<Option<QueuedMessage>>
         pause_queue(tx, thread, reason)?;
         return Ok(None);
     }
-    let Some(message) = queue.messages.into_iter().next() else {
+    let Some(message) = queue.messages.into_iter().next().filter(|m| m == expected) else {
         return Ok(None);
     };
     let (id, at) = (id_text(message.id.0), now());
@@ -913,11 +1041,12 @@ impl StateStore for SqliteStore {
     fn start_queued(
         &self,
         thread: ThreadId,
+        expected: QueuedMessage,
     ) -> BoxFuture<'static, Result<(Option<QueuedMessage>, Queue)>> {
         self.call(move |connection| {
             let thread = id_text(thread.0);
             let tx = connection.transaction()?;
-            let message = start_queued(&tx, &thread)?;
+            let message = start_queued(&tx, &thread, &expected)?;
             let queue = read_queue(&tx, &thread)?;
             tx.commit()?;
             Ok((message, queue))
@@ -1078,6 +1207,7 @@ impl StateStore for SqliteStore {
                 history.push(StoredRun {
                     id: RunId(parse_id(&id)?),
                     prompt,
+                    attachments: attached(connection, &id)?,
                     answer,
                     status: parse_status(&status)
                         .with_context(|| t::unknown_turn_state(&status))?,

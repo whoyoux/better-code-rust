@@ -112,6 +112,13 @@ fn run() -> anyhow::Result<()> {
         &mut warning,
         t::read_color_mode(),
     )?;
+    // Copies left by discarded drafts. A trial database may yet be dropped.
+    if !trial
+        && let Some(sqlite) = &sqlite
+        && let (Ok(used), Ok(attachments)) = (sqlite.images_in_use(), bc_app::attachments())
+    {
+        let _ = attachments.retain(&used);
+    }
     let confirm_startup = confirmation.map(|pending| {
         let sqlite = sqlite.clone().expect("trial database");
         Box::new(move || {

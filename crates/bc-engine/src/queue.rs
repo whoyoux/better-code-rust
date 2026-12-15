@@ -2,6 +2,7 @@
 //! one writer orders every edit, removal and send, so an edit either reaches
 //! the message before it is sent or is refused. The pump takes the next
 //! message, the UI only shows snapshots.
+use crate::Attachment;
 use bc_core::RunId;
 use bc_i18n::engine as t;
 use std::fmt;
@@ -12,6 +13,8 @@ pub enum PauseReason {
     Stopped,
     /// The turn failed, was refused or ran into the account's limit.
     Failed,
+    /// The next message has an attachment that cannot be sent.
+    Attachment,
     /// The connection ended, so the result of the last turn may be unknown.
     Disconnected,
     Restarted,
@@ -20,9 +23,10 @@ pub enum PauseReason {
 }
 
 impl PauseReason {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Stopped,
         Self::Failed,
+        Self::Attachment,
         Self::Disconnected,
         Self::Restarted,
         Self::ProviderDisabled,
@@ -34,6 +38,7 @@ impl PauseReason {
         match self {
             Self::Stopped => "stopped",
             Self::Failed => "failed",
+            Self::Attachment => "attachment",
             Self::Disconnected => "disconnected",
             Self::Restarted => "restarted",
             Self::ProviderDisabled => "provider_disabled",
@@ -55,6 +60,7 @@ impl fmt::Display for PauseReason {
         f.write_str(match self {
             Self::Stopped => t::answer_stopped(),
             Self::Failed => t::answer_failed(),
+            Self::Attachment => t::attachment_not_sent(),
             Self::Disconnected => t::connection_lost(),
             Self::Restarted => t::app_restarted(),
             Self::ProviderDisabled => t::provider_off(),
@@ -68,6 +74,7 @@ pub struct QueuedMessage {
     /// Becomes the id of the turn, which can be started only once.
     pub id: RunId,
     pub text: String,
+    pub attachments: Vec<Attachment>,
 }
 
 /// The queue of one thread after some change.
@@ -93,7 +100,8 @@ impl Queue {
 pub enum QueueChange {
     /// Adds a message at the end. Refused when the thread is not stored.
     Add(QueuedMessage),
-    /// Refused when the message has already been sent or removed.
+    /// Replaces the text and the attachments. Refused when the message has
+    /// already been sent or removed.
     Edit(QueuedMessage),
     /// Refused when the message has already been sent or removed.
     Remove(RunId),
@@ -118,17 +126,20 @@ pub(crate) enum Control {
     Stop(RunId),
 }
 
-pub(crate) fn new_message(text: String) -> QueuedMessage {
+pub(crate) fn new_message(text: String, attachments: Vec<Attachment>) -> QueuedMessage {
     QueuedMessage {
         id: RunId(uuid::Uuid::now_v7().as_u128()),
         text,
+        attachments,
     }
 }
 
 /// Blank messages never enter the queue.
 pub(crate) fn acceptable(change: &QueueChange) -> bool {
     match change {
-        QueueChange::Add(message) | QueueChange::Edit(message) => !message.text.trim().is_empty(),
+        QueueChange::Add(message) | QueueChange::Edit(message) => {
+            !message.text.trim().is_empty() || !message.attachments.is_empty()
+        }
         _ => true,
     }
 }

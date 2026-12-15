@@ -14,8 +14,12 @@ tokio-util.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
+url = "2"
 
 [dev-dependencies]
+bc-platform.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

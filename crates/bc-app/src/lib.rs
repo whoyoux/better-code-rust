@@ -6,13 +6,23 @@ pub mod providers;
 
 pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> EngineHandle {
     let launcher: Arc<dyn Launcher> = Arc::new(bc_platform::LocalLauncher);
-    EngineHandle::new(
+    let engine = EngineHandle::new(
         runtime.handle().clone(),
         Arc::new(bc_agent::AcpDriver(launcher.clone())),
         store,
     )
     .with_providers(Arc::new(providers::LocalProviders(launcher)))
-    .with_files(Arc::new(bc_platform::files::LocalFiles))
+    .with_files(Arc::new(bc_platform::files::LocalFiles));
+    match attachments() {
+        Ok(attachments) => engine.with_attachments(Arc::new(attachments)),
+        Err(_) => engine,
+    }
+}
+
+/// Where attached images are kept.
+pub fn attachments() -> anyhow::Result<bc_platform::attachments::LocalAttachments> {
+    let data = bc_platform::data_dir()?;
+    Ok(bc_platform::attachments::LocalAttachments::new(&data))
 }
 
 /// The user's database, or an in-memory store with a warning to show when it

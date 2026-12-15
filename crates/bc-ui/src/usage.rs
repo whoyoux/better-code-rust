@@ -24,7 +24,7 @@ fn compact(count: i64) -> String {
 }
 
 /// The decimal separator of the current language: 1.5 or 1,5.
-fn decimal(number: &str) -> String {
+pub(super) fn decimal(number: &str) -> String {
     match bc_i18n::lang() {
         Lang::English => number.into(),
         Lang::Polish => number.replace('.', ","),

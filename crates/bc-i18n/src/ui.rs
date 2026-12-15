@@ -148,6 +148,16 @@ messages! {
     menu_minimize => { en: "Minimize", pl: "Minimalizuj" }
     menu_zoom => { en: "Zoom", pl: "Powiększ" }
 
+    // attachments.rs
+    attach => { en: "Attach files", pl: "Dołącz pliki" }
+    remove_attachment => { en: "Remove the attachment", pl: "Usuń załącznik" }
+    attaching(count) => { en: "Adding: {count}", pl: "Dodawanie: {count}" }
+    no_images(agent) => {
+        en: "{agent} does not accept images.",
+        pl: "{agent} nie przyjmuje obrazów.",
+    }
+    more_errors(count) => { en: "And more: {count}", pl: "I jeszcze: {count}" }
+
     // queue.rs
     already_sent => {
         en: "This message was already sent or removed.",

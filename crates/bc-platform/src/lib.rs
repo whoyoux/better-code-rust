@@ -5,6 +5,7 @@ use bc_i18n::platform as t;
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::process::Stdio;
 
+pub mod attachments;
 pub mod files;
 pub mod git;
 #[cfg(any(target_os = "macos", test))]

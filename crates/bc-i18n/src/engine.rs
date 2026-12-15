@@ -64,12 +64,34 @@ messages! {
         en: "The agent stopped its answer or reached a limit.",
         pl: "Agent przerwał odpowiedź lub osiągnął limit.",
     }
+    attachment_not_sent => {
+        en: "An attachment cannot be sent.",
+        pl: "Nie można wysłać załącznika.",
+    }
     app_restarted => {
         en: "The application was restarted.",
         pl: "Aplikacja została uruchomiona ponownie.",
     }
     provider_off => { en: "The provider is turned off.", pl: "Dostawca jest wyłączony." }
     was_archived => { en: "The chat was in the archive.", pl: "Rozmowa była w archiwum." }
+
+    // attachments.rs, pump.rs
+    no_attachments => {
+        en: "This build does not support attachments.",
+        pl: "Ta kompilacja nie obsługuje załączników.",
+    }
+    too_many_attachments(max) => {
+        en: "A message can have up to {max} attachments.",
+        pl: "Wiadomość może mieć najwyżej {max} załączników.",
+    }
+    images_too_large(max) => {
+        en: "The images of one message can have up to {max} MB together.",
+        pl: "Obrazy w jednej wiadomości mogą mieć razem najwyżej {max} MB.",
+    }
+    images_unsupported(name) => {
+        en: "{name} was not sent: this agent does not accept images.",
+        pl: "Nie wysłano {name}: ten agent nie przyjmuje obrazów.",
+    }
 
     // secrets.rs
     key_store_unavailable => {

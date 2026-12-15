@@ -106,4 +106,8 @@ messages! {
 
     // transcript.rs
     cut => { en: "… (shortened)", pl: "… (skrócono)" }
+    no_file_link(path) => {
+        en: "Could not make a link to the file {path}.",
+        pl: "Nie można utworzyć odnośnika do pliku {path}.",
+    }
 }

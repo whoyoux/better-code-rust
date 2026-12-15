@@ -15,22 +15,22 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest,
+            CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
             NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-            SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-            SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOption,
-            SessionConfigSelectOptions, SessionId, SessionModeState, SessionNotification,
-            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
-            TextContent,
+            RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
+            SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
+            SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelect,
+            SessionConfigSelectOption, SessionConfigSelectOptions, SessionId, SessionModeState,
+            SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+            SetSessionModeRequest, StopReason, TextContent,
         },
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
-    AgentDriver, Command, Event, Launcher, PermissionKind, PermissionOption, PermissionRequest,
-    Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
+    AgentDriver, Command, Content, Event, Launcher, PermissionKind, PermissionOption,
+    PermissionRequest, Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -534,6 +534,29 @@ where
     result
 }
 
+/// The message first, then its attachments in the user's order.
+fn blocks(text: String, content: Vec<Content>) -> Result<Vec<ContentBlock>> {
+    use base64::Engine as _;
+    let mut blocks = Vec::with_capacity(content.len() + 1);
+    if !text.trim().is_empty() {
+        blocks.push(ContentBlock::Text(TextContent::new(text)));
+    }
+    for item in content {
+        blocks.push(match item {
+            Content::File { name, path, size } => {
+                let uri = url::Url::from_file_path(&path)
+                    .map_err(|()| anyhow::anyhow!(t::no_file_link(path.display())))?;
+                ContentBlock::ResourceLink(ResourceLink::new(name, uri).size(size as i64))
+            }
+            Content::Image { kind, bytes } => ContentBlock::Image(ImageContent::new(
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                kind.mime(),
+            )),
+        });
+    }
+    Ok(blocks)
+}
+
 /// What the agent has reported in the turn in flight.
 type Turns = Arc<std::sync::Mutex<Transcript>>;
 
@@ -641,6 +664,7 @@ async fn conversation(
         ready.send(Event::Ready(Ready {
             session: live.session.0.to_string(),
             resumed,
+            images: init.agent_capabilities.prompt_capabilities.image,
             options: live.options.clone(),
         }));
         live.session.clone()
@@ -669,7 +693,7 @@ async fn conversation(
         let response = cx
             .send_request(PromptRequest::new(
                 session.clone(),
-                vec![ContentBlock::Text(TextContent::new(prompt.text))],
+                blocks(prompt.text, prompt.content)?,
             ))
             .block_task();
         tokio::pin!(response);

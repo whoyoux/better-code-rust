@@ -3,7 +3,7 @@
 use super::*;
 use crate::theme::{Palette, palette};
 use bc_core::RunId;
-use bc_engine::{PauseReason, Queue, QueueReply, QueuedMessage};
+use bc_engine::{Attachment, PauseReason, Queue, QueueReply, QueuedMessage};
 use bc_i18n::ui as t;
 use gpui_kit::{
     assets::IconName as Glyph,
@@ -32,8 +32,16 @@ pub(super) struct ChatQueue {
 pub(super) struct Edit {
     pub id: RunId,
     pub input: Entity<TextareaState>,
-    original: String,
+    pub attachments: Vec<Attachment>,
+    original: QueuedMessage,
     _submit: Subscription,
+}
+
+impl Edit {
+    fn unchanged(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim() == self.original.text
+            && self.attachments == self.original.attachments
+    }
 }
 
 impl ChatQueue {
@@ -47,9 +55,11 @@ impl ChatQueue {
             self.resuming = false;
         }
         // Sent while open but not changed: nothing to keep.
-        if self.edit.as_ref().is_some_and(|edit| {
-            !self.has(edit.id) && edit.input.read(cx).value().trim() == edit.original
-        }) {
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| !self.has(edit.id) && edit.unchanged(cx))
+        {
             self.edit = None;
         }
     }
@@ -118,11 +128,19 @@ pub(super) fn held_mark(
 }
 
 impl Workspace {
-    pub(super) fn enqueue(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enqueue(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let chat = &mut self.chats[self.active];
         chat.queue.adding += 1;
         chat.queue.note = None;
-        let request = self.engine.enqueue(chat.thread, text.clone());
+        let request = self
+            .engine
+            .enqueue(chat.thread, text.clone(), attachments.clone());
         let key = chat.key;
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
@@ -143,37 +161,13 @@ impl Workspace {
                 };
                 if let Some(reason) = failed {
                     chat.queue.note = Some(t::not_queued(&reason));
-                    this.give_back(key, text, window, cx);
+                    this.give_back(key, text, attachments, window, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
-    }
-
-    /// Puts text that could not be sent in front of the chat's draft.
-    fn give_back(&mut self, key: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.chats.iter().position(|c| c.key == key) else {
-            return;
-        };
-        let join = |draft: &str| {
-            if draft.trim().is_empty() {
-                text.clone()
-            } else {
-                format!("{text}\n\n{draft}")
-            }
-        };
-        if index == self.active {
-            let draft = join(&self.input.read(cx).value());
-            self.input.update(cx, |s, cx| {
-                s.set_value(draft, window, cx);
-                s.focus(window, cx);
-            });
-        } else {
-            let chat = &mut self.chats[index];
-            chat.draft = join(&chat.draft);
-        }
     }
 
     /// Reads the queue again, e.g. after the session ended.
@@ -282,7 +276,8 @@ impl Workspace {
         self.chats[self.active].queue.edit = Some(Edit {
             id,
             input,
-            original: text,
+            attachments: message.attachments.clone(),
+            original: message.clone(),
             _submit: submit,
         });
         cx.notify();
@@ -292,15 +287,20 @@ impl Workspace {
         let chat = &mut self.chats[self.active];
         let Some(edit) = &chat.queue.edit else { return };
         let (id, text) = (edit.id, edit.input.read(cx).value().trim().to_owned());
-        if text.is_empty() || !chat.queue.has(id) {
+        if (text.is_empty() && edit.attachments.is_empty()) || !chat.queue.has(id) {
             return;
         }
-        if text == edit.original {
+        if edit.unchanged(cx) {
             chat.queue.edit = None;
             cx.notify();
             return;
         }
-        let request = self.engine.edit_queued(chat.thread, id, text);
+        let message = QueuedMessage {
+            id,
+            text,
+            attachments: edit.attachments.clone(),
+        };
+        let request = self.engine.edit_queued(chat.thread, message);
         self.changed(request, Some(id), cx);
     }
 
@@ -439,7 +439,13 @@ impl Workspace {
         let editable = message.clone();
         // One line is enough to recognize it; the editor shows all of it.
         let line: String = message.text.chars().take(300).collect();
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let attached = message.attachments.len();
+        let names = message.attachments.iter().take(20).map(|a| a.name.as_str());
+        let names = names.collect::<Vec<_>>().join(", ");
+        if line.is_empty() {
+            line.clone_from(&names);
+        }
         h_flex()
             .id(("queued", i))
             .w_full()
@@ -466,6 +472,19 @@ impl Workspace {
                     .text_color(p.text)
                     .child(line),
             )
+            .when(attached > 0, |s| {
+                s.child(
+                    h_flex()
+                        .id(("queued-attachments", i))
+                        .flex_shrink_0()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(Icon::new(Glyph::Paperclip).xsmall())
+                        .child(attached.to_string())
+                        .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx)),
+                )
+            })
             .child(
                 Button::new(("edit-queued", i))
                     .ghost()
@@ -490,7 +509,7 @@ impl Workspace {
     /// `late`: the message left the queue while it was being edited.
     fn edit_box(&self, edit: &Edit, late: bool, cx: &Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let blank = edit.input.read(cx).value().trim().is_empty();
+        let blank = edit.input.read(cx).value().trim().is_empty() && edit.attachments.is_empty();
         v_flex()
             .w_full()
             .flex_shrink_0()
@@ -506,6 +525,35 @@ impl Workspace {
                     .text_sm()
                     .child(Textarea::new(&edit.input).appearance(false)),
             )
+            .when(!edit.attachments.is_empty(), |s| {
+                s.child(
+                    h_flex()
+                        .id("edited-attachments")
+                        .w_full()
+                        .max_h(px(104.))
+                        .overflow_y_scroll()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .children(edit.attachments.iter().enumerate().map(|(i, attachment)| {
+                            attachments::tile(&self.engine, ("edited", i), attachment, p).child(
+                                Button::new(("detach-edited", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Glyph::X))
+                                    .tooltip(t::remove_attachment())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let queue = &mut this.chats[this.active].queue;
+                                        if let Some(edit) = &mut queue.edit
+                                            && i < edit.attachments.len()
+                                        {
+                                            edit.attachments.remove(i);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })),
+                )
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -542,7 +590,7 @@ impl Workspace {
                                 let key = chat.key;
                                 if let Some(edit) = chat.queue.edit.take() {
                                     let text = edit.input.read(cx).value().to_string();
-                                    this.give_back(key, text, w, cx);
+                                    this.give_back(key, text, edit.attachments, w, cx);
                                 }
                                 cx.notify();
                             }))

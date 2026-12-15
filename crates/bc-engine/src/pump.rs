@@ -3,8 +3,8 @@
 //! result before the UI does, and streamed text in short batches. It also
 //! starts the thread's queued messages, one after each completed turn.
 use crate::{
-    Command, Event, PauseReason, PermissionRequest, Picks, Prompt, Queue, QueueChange,
-    SessionOptions, Setting, ToolCall,
+    Attachment, Attachments, Command, Content, Event, PauseReason, PermissionRequest, Picks,
+    Prompt, Queue, QueueChange, SessionOptions, Setting, ToolCall,
     queue::Control,
     store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
     usage::Meter,
@@ -51,6 +51,7 @@ pub(crate) struct Pump {
     pub ui: mpsc::Sender<Event>,
     pub to_driver: mpsc::Sender<Command>,
     pub closing: Arc<AtomicBool>,
+    pub attachments: Option<Arc<dyn Attachments>>,
 }
 
 pub(crate) async fn run(
@@ -69,8 +70,12 @@ fn unsaved(error: anyhow::Error) -> String {
     t::chat_not_saved(&error)
 }
 
-fn title(prompt: &str) -> String {
-    let line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+fn title(prompt: &str, attachments: &[Attachment]) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .or_else(|| Some(&attachments.first()?.name))
+        .unwrap_or_default();
     line.trim().chars().take(80).collect()
 }
 
@@ -156,6 +161,7 @@ impl Pump {
         mut from_driver: mpsc::Receiver<Event>,
     ) -> Result<(), String> {
         let mut ready = false;
+        let mut images = false;
         let mut meter = Meter::default();
         // A stored prompt waiting for the agent to finish connecting.
         let mut held: Option<Prompt> = None;
@@ -164,8 +170,8 @@ impl Pump {
         let mut tools = Tools::default();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
         // Thread settings to remember (agent session, mode, model, effort);
-        // repeated with the next stored prompt because a new thread only
-        // exists from then on.
+        // repeated with every stored prompt because a new thread only exists
+        // from then on, and is gone again if its only prompt is withdrawn.
         let mut bind: Option<Change> = None;
         let mut known = Picks::default();
         let mut flush = tokio::time::interval(FLUSH);
@@ -230,7 +236,7 @@ impl Pump {
                         thread: ThreadInfo {
                             id: self.thread,
                             profile: self.profile.to_owned(),
-                            title: title(&prompt.text),
+                            title: title(&prompt.text, &prompt.attachments),
                             updated_at: now(),
                             project: self.project.clone(),
                             agent_session: None,
@@ -239,16 +245,17 @@ impl Pump {
                         },
                         run: prompt.id,
                         prompt: prompt.text.clone(),
+                        attachments: prompt.attachments.clone(),
                     }];
-                    changes.extend(bind.take());
+                    changes.extend(bind.clone());
                     changes.extend(self.remember(&known));
                     self.commit(changes).await?;
                     active = Some(prompt.id);
                     stopping = false;
-                    if ready {
-                        self.forward(prompt).await?;
-                    } else {
+                    if !ready {
                         held = Some(prompt);
+                    } else if !self.deliver(prompt, images).await? {
+                        active = None;
                     }
                 }
                 // With a place for it, so a message is not taken for an agent
@@ -261,12 +268,33 @@ impl Pump {
                     check = false;
                     // The driver's last event says what happened.
                     let Ok(place) = place else { continue };
+                    let queue = self.store.queue(self.thread).await.map_err(unsaved)?;
+                    let Some(next) = queue.messages.first().filter(|_| queue.live()) else {
+                        self.show(queue).await;
+                        continue;
+                    };
+                    let next = next.clone();
+                    // Before the message leaves the queue, so a missing file
+                    // does not cost it its place.
+                    let content = match self.load(&next.attachments, images).await {
+                        Ok(content) => content,
+                        Err(reason) => {
+                            self.change_queue(QueueChange::Pause(PauseReason::Attachment))
+                                .await?;
+                            if self.ui.send(Event::NotSent(None, reason)).await.is_err() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    };
                     let (message, queue) = self
                         .store
-                        .start_queued(self.thread)
+                        .start_queued(self.thread, next)
                         .await
                         .map_err(unsaved)?;
                     let Some(message) = message else {
+                        // Edited or removed meanwhile: look again.
+                        check = queue.live();
                         self.show(queue).await;
                         continue;
                     };
@@ -274,6 +302,8 @@ impl Pump {
                     let prompt = Prompt {
                         id: message.id,
                         text: message.text.clone(),
+                        attachments: message.attachments.clone(),
+                        content,
                         cancel: receiver,
                     };
                     active = Some(prompt.id);
@@ -334,9 +364,7 @@ impl Pump {
                             };
                             meter.open(info.resumed, baseline, self.cost_may_restart);
                             ready = true;
-                            if let Some(prompt) = held.take() {
-                                self.forward(prompt).await?;
-                            }
+                            images = info.images;
                         }
                         Event::Started(run) if current(run) => meter.started = true,
                         Event::ChangeFailed(..) => {}
@@ -482,6 +510,12 @@ impl Pump {
                     if paused {
                         self.show_queue().await?;
                     }
+                    if ready
+                        && let Some(prompt) = held.take()
+                        && !self.deliver(prompt, images).await?
+                    {
+                        active = None;
+                    }
                 }
             }
         }
@@ -525,8 +559,44 @@ impl Pump {
             .await;
     }
 
-    async fn forward(&self, prompt: Prompt) -> Result<(), String> {
-        self.send(Command::Prompt(prompt)).await
+    /// Reads the attachments as they are now. The error is for the user.
+    async fn load(&self, attachments: &[Attachment], images: bool) -> Result<Vec<Content>, String> {
+        if !images && let Some(image) = attachments.iter().find(|a| a.is_image()) {
+            return Err(t::images_unsupported(&image.name));
+        }
+        let mut content = Vec::with_capacity(attachments.len());
+        for attachment in attachments {
+            let Some(ops) = &self.attachments else {
+                return Err(t::no_attachments().into());
+            };
+            let loaded = ops.load(attachment.clone()).await;
+            content.push(loaded.map_err(|error| format!("{error:#}"))?);
+        }
+        Ok(content)
+    }
+
+    /// Hands a stored prompt over to the agent. `false` when an attachment
+    /// cannot be sent: the agent got nothing and the turn is undone.
+    async fn deliver(&self, mut prompt: Prompt, images: bool) -> Result<bool, String> {
+        match self.load(&prompt.attachments, images).await {
+            Ok(content) => {
+                prompt.content = content;
+                self.send(Command::Prompt(prompt)).await?;
+                Ok(true)
+            }
+            Err(reason) => {
+                self.commit(vec![
+                    Change::WithdrawRun(prompt.id),
+                    // Messages added after this one must not overtake it.
+                    Change::PauseQueue(self.thread, PauseReason::Attachment),
+                ])
+                .await?;
+                // A closed window ends the loop at its next event.
+                let _ = self.ui.send(Event::NotSent(Some(prompt.id), reason)).await;
+                self.show_queue().await?;
+                Ok(false)
+            }
+        }
     }
 
     async fn send(&self, command: Command) -> Result<(), String> {

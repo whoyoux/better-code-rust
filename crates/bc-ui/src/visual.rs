@@ -16,6 +16,13 @@
 //! the data directory of a `busy` run, `restored` shows what came back and
 //! `resumed` sends it. Optional `BC_UI_LIGHT=1`.
 //!
+//! `BC_UI_ATTACH` drives attachments (CMP-04) the same way, with the files of
+//! `BC_UI_PASTE` (a path list) pasted into the composer: `draft` before
+//! sending, `sent` in the history, `queue` in a waiting message, `edit` with
+//! that message open, `refused` an agent without images (`BC_MOCK_NO_IMAGES=1`)
+//! and `missing` after the first file was DELETED. `restored` and `resumed`
+//! need `BC_UI_HISTORY=1` and the data directory of a `queue` run.
+//!
 //! The saved model catalog is checked in two runs on one disposable
 //! `BETTER_CODE_DATA_DIR` (and an empty `BETTER_CODE_AGENTS_DIR`, so no agent
 //! can start): `BC_UI_SEED_CATALOG=1` saves sample lists, then
@@ -297,6 +304,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             drive_queue(view, step, output, window, cx);
             return;
         }
+        if let Ok(step) = std::env::var("BC_UI_ATTACH") {
+            drive_attachments(view, step, output, window, cx);
+            return;
+        }
         save_when_loaded(view, output, window, cx);
         window.refresh();
         cx.refresh_windows();
@@ -434,6 +445,147 @@ fn drive_queue(
             }
             cx.background_executor()
                 .timer(Duration::from_millis(300))
+                .await;
+            if let Err(error) = cx.update(|window, cx| save_frame(output, window, cx)) {
+                fail(error);
+            }
+        })
+        .detach();
+}
+
+fn drive_attachments(
+    view: Entity<Workspace>,
+    step: String,
+    output: std::ffi::OsString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let files: Vec<PathBuf> = std::env::var_os("BC_UI_PASTE")
+        .map(|list| std::env::split_paths(&list).collect())
+        .unwrap_or_default();
+    let light = std::env::var_os("BC_UI_LIGHT").is_some();
+    window
+        .spawn(cx, async move |cx| {
+            macro_rules! act {
+                ($f:expr) => {
+                    if let Err(error) = view.update_in(cx, $f) {
+                        fail(error);
+                    }
+                };
+            }
+            macro_rules! wait {
+                ($f:expr) => {
+                    while !view.read_with(cx, $f) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(20))
+                            .await;
+                    }
+                };
+            }
+            fn active(workspace: &Workspace) -> &Chat {
+                &workspace.chats[workspace.active]
+            }
+            act!(|ws, _, cx| {
+                ws.color_mode = if light {
+                    ColorMode::Light
+                } else {
+                    ColorMode::Dark
+                };
+                theme::apply(!light, cx);
+            });
+            let count = files.len();
+            if matches!(step.as_str(), "restored" | "resumed") {
+                wait!(|ws, _| matches!(active(ws).history, History::Ready));
+                act!(|ws, _, _| {
+                    let waiting = &active(ws).queue.known.messages;
+                    assert_eq!(waiting.len(), 1);
+                    assert_eq!(waiting[0].attachments.len(), count);
+                });
+                if step == "resumed" {
+                    act!(|ws, _, cx| ws.resume_queue(cx));
+                    wait!(|ws, _| !active(ws).busy() && active(ws).queue.known.messages.is_empty());
+                    act!(|ws, _, _| {
+                        let turn = active(ws).turns.last().expect("the queued turn");
+                        assert_eq!(turn.attachments.len(), count);
+                        assert!(turn.notice.is_none());
+                    });
+                }
+            } else {
+                let queue = matches!(step.as_str(), "queue" | "edit");
+                act!(|ws, window, cx| {
+                    let Some(&kilo) = ws.profiles.iter().find(|p| p.name == "Kilo Code") else {
+                        fail("BC_UI_ATTACH needs the Kilo Code profile");
+                    };
+                    let chat = ws.active;
+                    ws.chats[chat].profile = kilo;
+                    ws.chats[chat].picks = Picks::default();
+                    if queue {
+                        ws.input
+                            .update(cx, |s, cx| s.set_value("Count from 1 to 100", window, cx));
+                        ws.send(window, cx);
+                    }
+                });
+                let paths = files.clone();
+                act!(|ws, window, cx| {
+                    ws.input.update(cx, |s, cx| {
+                        s.set_value("What is wrong in these files?", window, cx);
+                        s.focus(window, cx);
+                    });
+                    // Never touch the user's own clipboard.
+                    let text = ClipboardItem::new_string("pasted text".into());
+                    assert!(!ws.paste(&text, cx), "text is left to the field");
+                    let item = ClipboardItem {
+                        entries: vec![
+                            ClipboardEntry::ExternalPaths(ExternalPaths(
+                                paths.into_iter().collect(),
+                            )),
+                            ClipboardEntry::String(ClipboardString::new("names".into())),
+                        ],
+                    };
+                    assert!(ws.paste(&item, cx));
+                });
+                wait!(|ws, _| active(ws).tray.adding == 0);
+                act!(|ws, _, _| assert_eq!(active(ws).tray.list.len(), count));
+                if step == "missing"
+                    && let Err(error) = std::fs::remove_file(&files[0])
+                {
+                    fail(error);
+                }
+                if step != "draft" {
+                    act!(|ws, window, cx| ws.send(window, cx));
+                }
+                match step.as_str() {
+                    "draft" => {}
+                    "sent" => {
+                        wait!(|ws, _| !active(ws).busy());
+                        act!(|ws, _, _| {
+                            assert!(active(ws).tray.empty());
+                            assert_eq!(active(ws).turns[0].attachments.len(), count);
+                        });
+                    }
+                    "queue" | "edit" => {
+                        wait!(|ws, _| !active(ws).queue.known.messages.is_empty());
+                        if step == "edit" {
+                            act!(|ws, window, cx| {
+                                let message = active(ws).queue.known.messages[0].clone();
+                                ws.edit_queued(&message, window, cx);
+                            });
+                        }
+                    }
+                    "refused" | "missing" => {
+                        wait!(|ws, cx| active(ws).tray.note.is_some()
+                            && !ws.input.read(cx).value().is_empty());
+                        act!(|ws, _, _| {
+                            assert_eq!(active(ws).tray.list.len(), count);
+                            assert!(!active(ws).started() && !active(ws).busy());
+                        });
+                    }
+                    _ => fail(format_args!("unknown BC_UI_ATTACH: {step}")),
+                }
+            }
+            // Thumbnails load in the background.
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
                 .await;
             if let Err(error) = cx.update(|window, cx| save_frame(output, window, cx)) {
                 fail(error);

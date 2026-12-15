@@ -1,5 +1,6 @@
 mod activity;
 mod assets;
+mod attachments;
 mod diff;
 mod failure;
 pub use failure::{StartupFailure, show_failure};
@@ -176,6 +177,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
 struct Turn {
     usage: bc_engine::usage::RunUsage,
     question: String,
+    attachments: Vec<bc_engine::Attachment>,
     /// The answer, split where a tool call or a question came in between.
     parts: Vec<Part>,
     plain: String,
@@ -279,6 +281,7 @@ impl Turn {
         Self {
             usage: Default::default(),
             question,
+            attachments: Vec::new(),
             parts: vec![Part::new(0, "", cx)],
             plain: String::new(),
             tools: Vec::new(),
@@ -329,6 +332,7 @@ impl Turn {
         Self {
             usage: run.usage,
             question: run.prompt,
+            attachments: run.attachments,
             parts,
             notice: outcome_notice(run.status, answer.is_empty()),
             plain: answer,
@@ -436,6 +440,7 @@ struct Chat {
     session: Option<Session>,
     turns: Vec<Turn>,
     draft: String,
+    tray: attachments::Tray,
     queue: queue::ChatQueue,
     scroll: Entity<MessageScrollerState>,
     listener: Option<Task<()>>,
@@ -463,6 +468,7 @@ impl Chat {
             session: None,
             turns: Vec::new(),
             draft: String::new(),
+            tray: Default::default(),
             queue: Default::default(),
             scroll: cx.new(|cx| MessageScrollerState::new(0, cx)),
             listener: None,
@@ -504,13 +510,10 @@ impl Chat {
         self.turns.first().map_or_else(
             || t::new_chat().into(),
             |turn| {
-                turn.question
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(80)
-                    .collect()
+                let line = turn.question.lines().next();
+                let name = || turn.attachments.first().map(|a| a.name.as_str());
+                let title = line.or_else(name).unwrap_or_default();
+                title.chars().take(80).collect()
             },
         )
     }
@@ -631,8 +634,9 @@ impl Chat {
     }
 
     /// Shows a turn that has just been handed over to be sent.
-    fn begin(&mut self, text: String, cx: &mut App) {
+    fn begin(&mut self, text: String, attachments: Vec<bc_engine::Attachment>, cx: &mut App) {
         let mut turn = Turn::new(text, cx);
+        turn.attachments = attachments;
         turn.fresh_session = std::mem::take(&mut self.fresh_on_send);
         self.turns.push(turn);
         self.updated_at = Some(bc_engine::store::now());
@@ -663,7 +667,7 @@ impl Chat {
             }
             Event::Dequeued(message, queue) => {
                 self.queue.update(queue.clone(), cx);
-                self.begin(message.text.clone(), cx);
+                self.begin(message.text.clone(), message.attachments.clone(), cx);
                 return;
             }
             Event::Usage(None, update) => {
@@ -781,6 +785,7 @@ impl Chat {
             | Event::Changed(..)
             | Event::Queue(_)
             | Event::Dequeued(..)
+            | Event::NotSent(..)
             | Event::ChangeFailed(..) => {}
         }
         self.scroll.update(cx, |s, cx| {
@@ -799,6 +804,9 @@ struct Workspace {
     next_key: usize,
     /// What each agent last offered, to choose settings before connecting.
     options_seen: HashMap<&'static str, SessionOptions>,
+    /// Whether each agent takes images, known once it has opened a session.
+    images_accepted: HashMap<&'static str, bool>,
+    window: AnyWindowHandle,
     /// Models each provider's last session offered, also in earlier runs of the
     /// application. Their `current` value is not used.
     catalogs: HashMap<String, Choices>,
@@ -949,6 +957,8 @@ impl Workspace {
             next_key: key + 1,
             chats,
             options_seen: HashMap::new(),
+            images_accepted: HashMap::new(),
+            window: window.window_handle(),
             catalogs: HashMap::new(),
             preferred,
             collapsed: HashSet::new(),
@@ -1053,7 +1063,9 @@ impl Workspace {
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chats[self.active].started() && self.input.read(cx).value().trim().is_empty() {
+        let chat = &self.chats[self.active];
+        let blank = self.input.read(cx).value().trim().is_empty() && chat.tray.empty();
+        if !chat.started() && blank {
             self.input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
@@ -1237,7 +1249,9 @@ impl Workspace {
                 // Known once the model is in effect.
                 effort: None,
             });
-            if let Some(preview) = self.preview.take() {
+            if let Some(mut preview) = self.preview.take() {
+                // The draft goes to the chosen model's chat.
+                preview.tray = std::mem::take(&mut self.chats[self.active].tray);
                 // Nothing is known yet about one that is still opening.
                 if preview.options != SessionOptions::default() {
                     self.options_seen
@@ -1391,6 +1405,17 @@ impl Workspace {
 
     fn receive(&mut self, key: usize, event: Event, cx: &mut Context<Self>) {
         self.receive_quota(key, &event);
+        let event = match event {
+            Event::NotSent(run, reason) => return self.not_sent(key, run, reason, cx),
+            Event::Ready(info) => {
+                let known = self.chats.iter().chain(&self.preview);
+                if let Some(chat) = known.into_iter().find(|chat| chat.key == key) {
+                    self.images_accepted.insert(chat.profile.name, info.images);
+                }
+                Event::Ready(info)
+            }
+            event => event,
+        };
         if matches!(event, Event::Disconnected(_)) {
             self.reload_queue(key, cx);
         }
@@ -1618,19 +1643,27 @@ impl Workspace {
         }
     }
 
+    fn take_attachments(&mut self) -> Vec<bc_engine::Attachment> {
+        let tray = &mut self.chats[self.active].tray;
+        tray.note = None;
+        std::mem::take(&mut tray.list)
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
         let chat = &self.chats[self.active];
         if self.preview.is_some()
             || !self.provider_enabled(chat.profile.name)
-            || text.is_empty()
+            || (text.is_empty() && chat.tray.list.is_empty())
+            || chat.tray.adding > 0
             || !matches!(chat.history, History::Ready)
         {
             return;
         }
         if chat.queues() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
-            self.enqueue(text, window, cx);
+            let attachments = self.take_attachments();
+            self.enqueue(text, attachments, window, cx);
             return;
         }
         if chat.connecting() || chat.session.as_ref().is_some_and(Session::switching) {
@@ -1639,12 +1672,16 @@ impl Workspace {
         self.open_menu = None;
         self.connect(cx);
         let chat = &mut self.chats[self.active];
-        if let Err(err) = chat.session.as_mut().unwrap().send(text.clone()) {
+        let attachments = chat.tray.list.clone();
+        let session = chat.session.as_mut().unwrap();
+        if let Err(err) = session.send_with(text.clone(), attachments) {
             chat.error = Some(err.to_string());
             cx.notify();
             return;
         }
-        chat.begin(text, cx);
+        let attachments = self.take_attachments();
+        let chat = &mut self.chats[self.active];
+        chat.begin(text, attachments, cx);
         chat.scroll.update(cx, |s, cx| s.scroll_to_end(cx));
         self.input.update(cx, |s, cx| {
             s.set_value("", window, cx);

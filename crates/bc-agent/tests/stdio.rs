@@ -8,9 +8,10 @@ use anyhow::Result;
 use bc_agent::{AcpDriver, PROFILES};
 use bc_core::{AgentOutcome, RunId, RunStatus};
 use bc_engine::{
-    Change, EngineHandle, Event, Launcher, MemoryStore, PauseReason, PermissionRequest, Picks,
-    Place, Process, Profile, Queue, QueueReply, Ready, Session, SessionPlan, Setting, StateStore,
-    StoredRun, ToolCall, ToolContent, ToolKind, ToolStatus, Workdir, usage::Cost,
+    Attachment, Change, EngineHandle, Event, Launcher, MemoryStore, PauseReason, PermissionRequest,
+    Picks, Place, Process, Profile, Queue, QueueReply, QueuedMessage, Ready, Session, SessionPlan,
+    Setting, StateStore, StoredRun, ToolCall, ToolContent, ToolKind, ToolStatus, Workdir,
+    usage::Cost,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -41,6 +42,8 @@ struct TestChat {
     session: Session,
     events: mpsc::Receiver<Event>,
     peer: BufReader<DuplexStream>,
+    /// The user's files; the application's copies are in `data`.
+    files: tempfile::TempDir,
 }
 
 impl TestChat {
@@ -66,11 +69,14 @@ impl TestChat {
     ) -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
+        let files = tempfile::tempdir().unwrap();
+        let copies = bc_platform::attachments::LocalAttachments::new(&files.path().join("data"));
         let engine = EngineHandle::new(
             Handle::current(),
             Arc::new(AcpDriver(launch)),
             Arc::new(store.clone()),
-        );
+        )
+        .with_attachments(Arc::new(copies));
         let (session, events) = engine.connect(
             thread,
             Profile {
@@ -90,6 +96,7 @@ impl TestChat {
             session,
             events,
             peer: BufReader::new(peer),
+            files,
         }
     }
 
@@ -131,9 +138,13 @@ impl TestChat {
     }
 
     async fn start_session(&mut self, config: Value) {
+        self.start_with(config, json!({})).await;
+    }
+
+    async fn start_with(&mut self, config: Value, capabilities: Value) {
         let init = self.read().await;
         assert_eq!(init["method"], "initialize");
-        self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})).await;
+        self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":capabilities}})).await;
         let new = self.read().await;
         assert_eq!(new["method"], "session/new");
         assert_eq!(new["params"]["mcpServers"], json!([]));
@@ -1534,9 +1545,20 @@ async fn claude_spend_that_restarts_after_a_resume_belongs_to_the_new_turn() {
     }
 }
 
+fn reworded(message: &QueuedMessage, text: &str) -> QueuedMessage {
+    QueuedMessage {
+        text: text.into(),
+        ..message.clone()
+    }
+}
+
 impl TestChat {
     async fn enqueue(&mut self, text: &str) -> QueueReply {
-        let reply = self.engine.enqueue(self.thread, text.into()).await.unwrap();
+        let reply = self
+            .engine
+            .enqueue(self.thread, text.into(), Vec::new())
+            .await
+            .unwrap();
         self.session.check_queue();
         reply
     }
@@ -1595,14 +1617,14 @@ async fn queued_messages_go_out_once_and_in_order() {
     }
     assert!(
         chat.engine
-            .enqueue(chat.thread, "  \n".into())
+            .enqueue(chat.thread, "  \n".into(), Vec::new())
             .await
             .is_err()
     );
     let waiting = chat.queue().await.messages;
     let edit = chat
         .engine
-        .edit_queued(chat.thread, waiting[1].id, "b, changed".into());
+        .edit_queued(chat.thread, reworded(&waiting[1], "b, changed"));
     assert!(edit.await.unwrap().accepted);
     let remove = chat.engine.remove_queued(chat.thread, waiting[2].id);
     assert!(remove.await.unwrap().accepted);
@@ -1614,7 +1636,7 @@ async fn queued_messages_go_out_once_and_in_order() {
     }
     let late = chat
         .engine
-        .edit_queued(chat.thread, waiting[3].id, "too late".into());
+        .edit_queued(chat.thread, reworded(&waiting[3], "too late"));
     assert!(!late.await.unwrap().accepted);
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
     chat.silent().await;
@@ -1760,7 +1782,10 @@ async fn a_failed_write_keeps_the_message_from_the_agent() {
     let mut chat = TestChat::new();
     let prompt = start_turn(&mut chat).await;
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
-    let added = chat.engine.enqueue(chat.thread, "next".into()).await;
+    let added = chat
+        .engine
+        .enqueue(chat.thread, "next".into(), Vec::new())
+        .await;
     assert!(added.unwrap().accepted);
     chat.store.fail_commits();
     chat.session.check_queue();
@@ -1838,4 +1863,197 @@ async fn a_queued_message_uses_the_settings_chosen_before_it_is_sent() {
         .await;
     let sent = chat.read().await;
     assert_eq!(sent["params"]["prompt"][0]["text"], "next");
+}
+
+/// One black pixel, and the same in base64.
+const PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0,
+    0, 0, 58, 126, 155, 85, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 96, 0, 0, 0, 2, 0, 1, 72,
+    175, 164, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+const PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+
+impl TestChat {
+    async fn attach(&self, name: &str, bytes: &[u8]) -> Attachment {
+        let path = self.files.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        self.engine.attach_file(path).await.unwrap()
+    }
+
+    fn delete(&self, name: &str) {
+        std::fs::remove_file(self.files.path().join(name)).unwrap();
+    }
+
+    async fn initialize_with_images(&mut self) {
+        let images = json!({"promptCapabilities":{"image":true}});
+        self.start_with(json!([]), images).await;
+        assert!(matches!(self.event().await, Event::Ready(ready) if ready.images));
+    }
+
+    async fn enqueue_with(&mut self, text: &str, attachments: Vec<Attachment>) {
+        let reply = self.engine.enqueue(self.thread, text.into(), attachments);
+        assert!(reply.await.unwrap().accepted);
+        self.session.check_queue();
+    }
+
+    async fn not_sent(&mut self, run: Option<RunId>, name: &str) {
+        match self.event().await {
+            Event::NotSent(id, reason) => {
+                assert_eq!(id, run);
+                assert!(reason.contains(name), "{reason}");
+            }
+            other => panic!("expected a message that was not sent, got {other:?}"),
+        }
+    }
+}
+
+fn is_link(block: &Value, name: &str) {
+    assert_eq!(block["type"], "resource_link", "{block}");
+    assert_eq!(block["name"], name);
+    let path = url::Url::parse(block["uri"].as_str().unwrap()).unwrap();
+    let path = path.to_file_path().unwrap();
+    assert_eq!(path.file_name().unwrap(), name);
+    assert!(path.is_file(), "the link leads to the user's own file");
+}
+
+#[tokio::test]
+async fn the_agent_gets_exactly_the_chosen_files() {
+    let mut chat = TestChat::new();
+    chat.initialize_with_images().await;
+    chat.attach("not chosen.txt", b"no").await;
+    let chosen = vec![
+        chat.attach("za\u{17c}\u{f3}\u{142}\u{107} #1.txt", b"hello")
+            .await,
+        chat.attach("shot.png", PNG).await,
+    ];
+    // The image was copied, so it does not need the original any more.
+    chat.delete("shot.png");
+    let run = chat
+        .session
+        .send_with("look".into(), chosen.clone())
+        .unwrap();
+    let sent = chat.read().await;
+    let blocks = sent["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0], json!({"type":"text","text":"look"}));
+    is_link(&blocks[1], &chosen[0].name);
+    assert_eq!(blocks[1]["size"], 5);
+    assert_eq!(blocks[2]["type"], "image");
+    assert_eq!(blocks[2]["mimeType"], "image/png");
+    assert_eq!(blocks[2]["data"], PNG_BASE64);
+    assert_eq!(chat.stored_run(run).await.attachments, chosen);
+}
+
+#[tokio::test]
+async fn a_message_can_be_only_attachments() {
+    let mut chat = TestChat::new();
+    chat.initialize().await;
+    assert!(chat.session.send_with(" ".into(), Vec::new()).is_err());
+    let file = chat.attach("a.txt", b"a").await;
+    assert!(
+        chat.session
+            .send_with("".into(), vec![file.clone(); 101])
+            .is_err(),
+        "over the limit"
+    );
+    chat.session.send_with("".into(), vec![file]).unwrap();
+    let sent = chat.read().await;
+    assert_eq!(sent["params"]["prompt"].as_array().unwrap().len(), 1);
+    is_link(&sent["params"]["prompt"][0], "a.txt");
+    assert_eq!(chat.store.threads().await.unwrap()[0].title, "a.txt");
+}
+
+#[tokio::test]
+async fn an_image_for_an_agent_without_images_goes_back_to_the_user() {
+    let mut chat = TestChat::new();
+    let image = chat.attach("shot.png", PNG).await;
+    // Sent before anyone knows what the agent takes.
+    let run = chat.session.send_with("look".into(), vec![image]).unwrap();
+    chat.initialize().await;
+    chat.not_sent(Some(run), "shot.png").await;
+    assert!(!chat.session.busy());
+    assert!(chat.store.threads().await.unwrap().is_empty());
+    chat.silent().await;
+    // The session still works and the thread can be resumed later.
+    chat.session.send("without it".into()).unwrap();
+    chat.prompted("without it").await;
+    let threads = chat.store.threads().await.unwrap();
+    assert_eq!(threads[0].agent_session.as_deref(), Some("chat"));
+}
+
+#[tokio::test]
+async fn a_file_that_disappeared_stops_the_whole_message() {
+    let mut chat = TestChat::new();
+    chat.initialize().await;
+    let files = vec![
+        chat.attach("kept.txt", b"a").await,
+        chat.attach("gone.txt", b"b").await,
+    ];
+    chat.delete("gone.txt");
+    let run = chat.session.send_with("look".into(), files).unwrap();
+    chat.not_sent(Some(run), "gone.txt").await;
+    chat.silent().await;
+    assert!(chat.stored().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_queued_message_with_a_missing_file_waits_for_the_user() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let files = vec![
+        chat.attach("kept.txt", b"a").await,
+        chat.attach("gone.txt", b"b").await,
+    ];
+    chat.enqueue_with("look", files).await;
+    chat.enqueue("after").await;
+    chat.delete("gone.txt");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.paused(PauseReason::Attachment).await;
+    chat.not_sent(None, "gone.txt").await;
+    chat.silent().await;
+    let mut first = chat.queue().await.messages[0].clone();
+    assert_eq!((&*first.text, first.attachments.len()), ("look", 2));
+    // Resuming tries again; without the file the message goes out.
+    chat.resume().await;
+    chat.paused(PauseReason::Attachment).await;
+    chat.not_sent(None, "gone.txt").await;
+    first.attachments.pop();
+    let edit = chat.engine.edit_queued(chat.thread, first);
+    assert!(edit.await.unwrap().accepted);
+    chat.resume().await;
+    let Event::Dequeued(message, _) = chat.event().await else {
+        panic!("expected the edited message");
+    };
+    let sent = chat.read().await;
+    is_link(&sent["params"]["prompt"][1], "kept.txt");
+    assert_eq!(sent["params"]["prompt"].as_array().unwrap().len(), 2);
+    let stored = chat.stored_run(message.id).await;
+    assert_eq!(stored.attachments, message.attachments);
+    assert_eq!(chat.queue().await.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn queued_attachments_are_sent_after_a_restart() {
+    let mut chat = TestChat::new();
+    start_turn(&mut chat).await;
+    let file = chat.attach("a.txt", b"a").await;
+    chat.enqueue_with("", vec![file]).await;
+    let mut next = TestChat::open(
+        chat.store.clone(),
+        chat.thread,
+        Some("chat"),
+        Picks::default(),
+    );
+    drop(chat.session);
+    match next.event().await {
+        Event::Queue(queue) => assert!(queue.paused.is_some()),
+        other => panic!("expected a paused queue, got {other:?}"),
+    }
+    next.initialize().await;
+    next.silent().await;
+    next.resume().await;
+    assert!(matches!(next.event().await, Event::Dequeued(..)));
+    let sent = next.read().await;
+    is_link(&sent["params"]["prompt"][0], "a.txt");
 }

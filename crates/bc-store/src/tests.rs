@@ -27,6 +27,7 @@ fn start(thread_id: u128, run: u128, prompt: &str, at: i64) -> Change {
         thread: thread(thread_id, prompt, at),
         run: RunId(run),
         prompt: prompt.into(),
+        attachments: Vec::new(),
     }
 }
 
@@ -274,6 +275,7 @@ fn project_agent_session_and_settings_are_kept() {
             thread: info.clone(),
             run: RunId(10),
             prompt: "hi".into(),
+            attachments: Vec::new(),
         },
         Change::BindSession {
             thread: ThreadId(1),
@@ -829,7 +831,15 @@ fn message(id: u128, text: &str) -> QueuedMessage {
     QueuedMessage {
         id: RunId(id),
         text: text.into(),
+        attachments: Vec::new(),
     }
+}
+
+/// As the pump does: look at the first message, then take it.
+fn take_next(store: &SqliteStore, thread: ThreadId) -> (Option<QueuedMessage>, Queue) {
+    let queue = block(store.queue(thread)).unwrap();
+    let first = queue.messages.first().cloned();
+    block(store.start_queued(thread, first.unwrap_or(message(0, "none")))).unwrap()
 }
 
 fn queue_op(store: &SqliteStore, change: QueueChange) -> QueueReply {
@@ -871,7 +881,7 @@ fn queued_messages_start_once_in_order_and_in_their_latest_version() {
     );
     let mut revision = edited.queue.revision;
     for (id, text) in [(20, "a"), (22, "c, changed"), (23, "d")] {
-        let (taken, queue) = block(store.start_queued(ThreadId(1))).unwrap();
+        let (taken, queue) = take_next(&store, ThreadId(1));
         assert_eq!(taken, Some(message(id, text)));
         assert!(queue.revision > revision);
         revision = queue.revision;
@@ -880,7 +890,7 @@ fn queued_messages_start_once_in_order_and_in_their_latest_version() {
         assert!(!late.accepted);
         assert!(!queue_op(&store, QueueChange::Remove(RunId(id))).accepted);
     }
-    assert_eq!(block(store.start_queued(ThreadId(1))).unwrap().0, None);
+    assert_eq!(take_next(&store, ThreadId(1)).0, None);
     let prompts: Vec<_> = block(store.history(ThreadId(1)))
         .unwrap()
         .into_iter()
@@ -900,7 +910,7 @@ fn a_queue_waits_for_the_user_after_a_restart() {
         add(&store, 20, "a");
         add(&store, 21, "b");
         // The application dies right after taking the first message.
-        block(store.start_queued(ThreadId(1))).unwrap();
+        take_next(&store, ThreadId(1));
     }
     let store = SqliteStore::open(dir.path()).unwrap();
     let queue = block(store.queue(ThreadId(1))).unwrap();
@@ -912,9 +922,9 @@ fn a_queue_waits_for_the_user_after_a_restart() {
     let runs = block(store.history(ThreadId(1))).unwrap();
     assert_eq!(runs[1].prompt, "a");
     assert_eq!(runs[1].status, RunStatus::Interrupted);
-    assert_eq!(block(store.start_queued(ThreadId(1))).unwrap().0, None);
+    assert_eq!(take_next(&store, ThreadId(1)).0, None);
     assert!(queue_op(&store, QueueChange::Resume).queue.live());
-    let (taken, _) = block(store.start_queued(ThreadId(1))).unwrap();
+    let (taken, _) = take_next(&store, ThreadId(1));
     assert_eq!(taken, Some(message(21, "b")));
 }
 
@@ -954,7 +964,7 @@ fn archived_threads_and_disabled_providers_send_nothing() {
         enabled,
     };
     block(store.commit(vec![switch(false)])).unwrap();
-    let (taken, queue) = block(store.start_queued(ThreadId(1))).unwrap();
+    let (taken, queue) = take_next(&store, ThreadId(1));
     assert_eq!(
         (taken, queue.paused),
         (None, Some(PauseReason::ProviderDisabled))
@@ -964,7 +974,7 @@ fn archived_threads_and_disabled_providers_send_nothing() {
     let queue = block(store.queue(ThreadId(1))).unwrap();
     assert_eq!(queue.paused, Some(PauseReason::Archived));
     queue_op(&store, QueueChange::Resume);
-    assert_eq!(block(store.start_queued(ThreadId(1))).unwrap().0, None);
+    assert_eq!(take_next(&store, ThreadId(1)).0, None);
     assert!(!add(&store, 21, "b").accepted);
     assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 1);
 }
@@ -981,7 +991,7 @@ fn a_message_that_cannot_become_a_turn_stays_queued() {
         )?)
     }))
     .unwrap();
-    assert!(block(store.start_queued(ThreadId(1))).is_err());
+    assert!(block(store.start_queued(ThreadId(1), message(20, "a"))).is_err());
     let queue = block(store.queue(ThreadId(1))).unwrap();
     assert_eq!(queue.messages, [message(20, "a")]);
     assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 1);
@@ -1026,5 +1036,134 @@ fn version_12_keeps_its_data_and_gains_an_empty_queue() {
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .any(|name| name.starts_with("state-v12-"));
+    assert!(backup);
+}
+
+fn attachments() -> Vec<Attachment> {
+    vec![
+        Attachment {
+            name: "zażółć.txt".into(),
+            size: 5,
+            source: Source::File("/tmp/zażółć.txt".into()),
+        },
+        Attachment {
+            name: "shot.webp".into(),
+            size: 9,
+            source: Source::Image {
+                sha256: "ab".repeat(32),
+                kind: ImageKind::Webp,
+            },
+        },
+    ]
+}
+
+#[test]
+fn attachments_go_from_the_queue_to_the_history_and_survive_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |id, text: &str, attachments| QueuedMessage {
+        attachments,
+        ..message(id, text)
+    };
+    let sent = with(20, "", attachments());
+    {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        let Change::StartRun { thread, .. } = start(1, 10, "first", 100) else {
+            unreachable!()
+        };
+        block(store.commit(vec![Change::StartRun {
+            thread,
+            run: RunId(10),
+            prompt: "first".into(),
+            attachments: attachments(),
+        }]))
+        .unwrap();
+        assert!(queue_op(&store, QueueChange::Add(sent.clone())).accepted);
+        let other = with(21, "other", attachments());
+        assert!(queue_op(&store, QueueChange::Add(other)).accepted);
+        // The second message loses one of them, the third all with itself.
+        let edited = with(21, "other", attachments()[1..].to_vec());
+        let reply = queue_op(&store, QueueChange::Edit(edited.clone()));
+        assert_eq!(reply.queue.messages, [sent.clone(), edited]);
+        queue_op(&store, QueueChange::Add(with(22, "x", attachments())));
+        queue_op(&store, QueueChange::Remove(RunId(22)));
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    queue_op(&store, QueueChange::Resume);
+    // A message checked in an older version is not taken.
+    let stale = with(20, "", attachments()[1..].to_vec());
+    let (none, queue) = block(store.start_queued(ThreadId(1), stale)).unwrap();
+    assert!(none.is_none() && queue.live());
+    assert_eq!(take_next(&store, ThreadId(1)).0, Some(sent));
+    let runs = block(store.history(ThreadId(1))).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|run| run.attachments == attachments()));
+    assert_eq!(store.images_in_use().unwrap().len(), 1);
+    let rows: i64 = block(store.call(|connection| {
+        Ok(connection.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))?)
+    }))
+    .unwrap();
+    assert_eq!(rows, 5);
+}
+
+#[test]
+fn a_withdrawn_turn_leaves_no_trace_but_keeps_a_used_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let withdraw = |run| block(store.commit(vec![Change::WithdrawRun(RunId(run))])).unwrap();
+    block(store.commit(vec![start(1, 10, "a", 1), start(2, 20, "b", 1)])).unwrap();
+    block(store.commit(vec![start(2, 21, "c", 2), start(3, 30, "d", 1)])).unwrap();
+    block(store.change_queue(ThreadId(3), QueueChange::Add(message(31, "e")))).unwrap();
+    for run in [10, 21, 30, 99] {
+        withdraw(run);
+    }
+    let mut threads: Vec<_> = block(store.threads()).unwrap();
+    threads.sort_by_key(|thread| thread.id.0);
+    let ids: Vec<_> = threads.iter().map(|thread| thread.id.0).collect();
+    assert_eq!(ids, [2, 3]);
+    assert_eq!(block(store.history(ThreadId(2))).unwrap().len(), 1);
+    assert_eq!(block(store.queue(ThreadId(3))).unwrap().messages.len(), 1);
+}
+
+#[test]
+fn version_14_keeps_its_messages_and_takes_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..14] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 14).unwrap();
+        let ids = [id_text(1), id_text(10), id_text(20)];
+        for sql in [
+            "INSERT INTO threads (id, profile, title, created_at, updated_at)
+             VALUES (?1, 'Codex', 'old', 1, 1)",
+            "INSERT INTO runs (id, thread_id, seq, prompt, status, started_at)
+             VALUES (?2, ?1, 1, 'question', 'completed', 1)",
+            "INSERT INTO queued_messages (id, thread_id, seq, text) VALUES (?3, ?1, 1, 'waits')",
+        ] {
+            let mut insert = connection.prepare(sql).unwrap();
+            let used = insert.parameter_count();
+            insert
+                .execute(rusqlite::params_from_iter(&ids[..used]))
+                .unwrap();
+        }
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let runs = block(store.history(ThreadId(1))).unwrap();
+    assert_eq!(
+        (&*runs[0].prompt, runs[0].attachments.len()),
+        ("question", 0)
+    );
+    let queue = block(store.queue(ThreadId(1))).unwrap();
+    assert_eq!(queue.messages, [message(20, "waits")]);
+    let edited = QueuedMessage {
+        attachments: attachments(),
+        ..message(20, "waits")
+    };
+    assert!(queue_op(&store, QueueChange::Edit(edited)).accepted);
+    let backup = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .any(|name| name.starts_with("state-v14-"));
     assert!(backup);
 }

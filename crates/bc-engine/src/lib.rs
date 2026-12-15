@@ -1,4 +1,5 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
+pub mod attachments;
 pub mod files;
 pub mod providers;
 mod pump;
@@ -30,6 +31,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
 pub use files::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallPlan, Installation, LoginOutcome,
@@ -222,6 +224,9 @@ pub trait Launcher: Send + Sync {
 pub struct Prompt {
     pub id: RunId,
     pub text: String,
+    pub attachments: Vec<Attachment>,
+    /// The attachments as the agent gets them; filled just before sending.
+    pub content: Vec<Content>,
     pub cancel: oneshot::Receiver<()>,
 }
 
@@ -322,6 +327,8 @@ pub struct Ready {
     pub session: String,
     /// True when the agent loaded the saved session with its earlier turns.
     pub resumed: bool,
+    /// The agent takes images in a message.
+    pub images: bool,
     pub options: SessionOptions,
 }
 
@@ -351,6 +358,10 @@ pub enum Event {
     Queue(Queue),
     /// The next queued message became a turn; it is already stored.
     Dequeued(QueuedMessage, Queue),
+    /// An attachment could not be sent; the reason is for the user. The agent
+    /// got nothing. The turn named here is undone and its message goes back
+    /// to the composer; without one the message is still first in the queue.
+    NotSent(Option<RunId>, String),
     /// Everything the session offers after a change we asked for (a new
     /// model can bring other effort levels).
     Options(SessionOptions),
@@ -381,6 +392,7 @@ pub struct EngineHandle {
     store: Arc<dyn StateStore>,
     providers: Option<Arc<dyn Providers>>,
     files: Option<Arc<dyn ProjectFiles>>,
+    attachments: Option<Arc<dyn Attachments>>,
     /// Set when the application quits: no queue starts another turn.
     closing: Arc<AtomicBool>,
 }
@@ -393,6 +405,7 @@ impl EngineHandle {
             store,
             providers: None,
             files: None,
+            attachments: None,
             closing: Arc::default(),
         }
     }
@@ -401,6 +414,38 @@ impl EngineHandle {
     pub fn with_files(mut self, files: Arc<dyn ProjectFiles>) -> Self {
         self.files = Some(files);
         self
+    }
+
+    /// Adds files and images in messages (see [`attachments`]).
+    pub fn with_attachments(mut self, attachments: Arc<dyn Attachments>) -> Self {
+        self.attachments = Some(attachments);
+        self
+    }
+
+    fn attachment_ops(&self) -> Result<Arc<dyn Attachments>> {
+        self.attachments
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!(t::no_attachments()))
+    }
+
+    /// Prepares a file the user chose for a message.
+    pub fn attach_file(&self, path: PathBuf) -> BoxFuture<'static, Result<Attachment>> {
+        let ops = self.attachment_ops();
+        self.on_runtime(Box::pin(async move { ops?.add_file(path).await }))
+    }
+
+    /// Prepares a pasted image for a message.
+    pub fn attach_image(&self, bytes: Vec<u8>) -> BoxFuture<'static, Result<Attachment>> {
+        let ops = self.attachment_ops();
+        self.on_runtime(Box::pin(async move { ops?.add_image(bytes).await }))
+    }
+
+    /// The small image to show for an attachment; `None` for other files.
+    pub fn thumbnail(&self, attachment: &Attachment) -> Option<PathBuf> {
+        let Source::Image { sha256, .. } = &attachment.source else {
+            return None;
+        };
+        Some(self.attachments.as_ref()?.thumbnail(sha256))
     }
 
     fn file_ops(&self) -> Result<Arc<dyn ProjectFiles>> {
@@ -628,19 +673,22 @@ impl EngineHandle {
         &self,
         thread: ThreadId,
         text: String,
+        attachments: Vec<Attachment>,
     ) -> BoxFuture<'static, Result<QueueReply>> {
-        self.change_queue(thread, QueueChange::Add(queue::new_message(text)))
+        self.change_queue(
+            thread,
+            QueueChange::Add(queue::new_message(text, attachments)),
+        )
     }
 
-    /// The new text is sent, or the change is refused because the message is
+    /// The new version is sent, or the change is refused because the message is
     /// already on its way.
     pub fn edit_queued(
         &self,
         thread: ThreadId,
-        id: RunId,
-        text: String,
+        message: QueuedMessage,
     ) -> BoxFuture<'static, Result<QueueReply>> {
-        self.change_queue(thread, QueueChange::Edit(QueuedMessage { id, text }))
+        self.change_queue(thread, QueueChange::Edit(message))
     }
 
     pub fn remove_queued(
@@ -658,6 +706,11 @@ impl EngineHandle {
     ) -> BoxFuture<'static, Result<QueueReply>> {
         if !queue::acceptable(&change) {
             return Box::pin(std::future::ready(Err(anyhow::anyhow!(t::empty_message()))));
+        }
+        if let QueueChange::Add(message) | QueueChange::Edit(message) = &change
+            && let Err(error) = attachments::check(&message.attachments)
+        {
+            return Box::pin(std::future::ready(Err(error)));
         }
         self.on_runtime(self.store.change_queue(thread, change))
     }
@@ -687,6 +740,7 @@ impl EngineHandle {
         let (events, receiver) = mpsc::channel(128);
         let driver = self.driver.clone();
         let store = self.store.clone();
+        let attachments = self.attachments.clone();
         let task = self.runtime.spawn(async move {
             // A new session for a disabled provider is refused; its history stays.
             match store.disabled_providers().await {
@@ -728,6 +782,7 @@ impl EngineHandle {
                     ui: events,
                     to_driver,
                     closing,
+                    attachments,
                 },
                 prompts,
                 controls,
@@ -805,15 +860,23 @@ impl Session {
     }
 
     pub fn send(&mut self, text: String) -> Result<RunId> {
-        if self.closed || self.busy() || self.switching || text.trim().is_empty() {
+        self.send_with(text, Vec::new())
+    }
+
+    pub fn send_with(&mut self, text: String, attachments: Vec<Attachment>) -> Result<RunId> {
+        let empty = text.trim().is_empty() && attachments.is_empty();
+        if self.closed || self.busy() || self.switching || empty {
             bail!(t::cannot_send());
         }
+        attachments::check(&attachments)?;
         let id = RunId(uuid::Uuid::now_v7().as_u128());
         let (cancel, receiver) = oneshot::channel();
         self.sender
             .try_send(Command::Prompt(Prompt {
                 id,
                 text,
+                attachments,
+                content: Vec::new(),
                 cancel: receiver,
             }))
             .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))?;
@@ -880,7 +943,14 @@ impl Session {
                 self.run = Some(next);
                 self.cancel = None;
             }
-            Event::Queue(_) => {}
+            Event::NotSent(Some(id), _) => {
+                if !self.run.is_some_and(|run| run.id == *id) {
+                    return false;
+                }
+                self.run = None;
+                self.cancel = None;
+            }
+            Event::Queue(_) | Event::NotSent(None, _) => {}
             Event::Dequeued(message, _) => {
                 // The pump holds the cancel handle of a turn it starts.
                 self.cancel = None;

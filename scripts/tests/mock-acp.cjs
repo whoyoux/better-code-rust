@@ -1,7 +1,7 @@
 // Offline ACP fixture for the desktop smoke test. Never contacts a provider.
 const { createInterface } = require("node:readline");
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { join } = require("node:path");
 const memory = join(process.env.BETTER_CODE_DATA_DIR, "fixture.json");
 const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
@@ -39,7 +39,9 @@ createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);
   switch (method) {
     case "initialize":
-      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: true, quota: {} } });
+      return reply(id, { protocolVersion: 1, agentCapabilities: {
+        loadSession: true, quota: {}, promptCapabilities: { image: !process.env.BC_MOCK_NO_IMAGES },
+      } });
     case "quota/status":
       return reply(id, quota());
     case "session/new":
@@ -55,8 +57,12 @@ createInterface({ input: process.stdin }).on("line", line => {
       current[params.configId] = params.value;
       return reply(id, options());
     case "session/prompt": {
-      const prompt = params.prompt[0].text;
+      const prompt = params.prompt.find(block => block.type === "text")?.text ?? "";
       note("prompt", prompt);
+      for (const block of params.prompt) {
+        if (block.type === "resource_link") note("file", block.uri);
+        if (block.type === "image") note("image", `${block.mimeType} ${createHash("sha256").update(Buffer.from(block.data, "base64")).digest("hex")}`);
+      }
       // The second turn of acp_probe --live must be interrupted by session/cancel.
       if (prompt.startsWith("Count from")) {
         pending = id;
