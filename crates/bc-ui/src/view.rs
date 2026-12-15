@@ -3,6 +3,7 @@
 use super::*;
 use crate::activity::{permission_card, tool_row};
 use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
+use crate::queue::held_mark;
 use crate::theme::{Palette, palette};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -76,6 +77,12 @@ impl Workspace {
         let group = |(index, (project, members)): (usize, (Option<PathBuf>, Vec<usize>))| {
             let collapsed = self.collapsed.contains(&project);
             let count = members.len();
+            // Folded chats cannot show their own marks.
+            let held: usize = members
+                .iter()
+                .filter_map(|&i| self.chats[i].held())
+                .map(|(messages, _)| messages)
+                .sum();
             let name = project.as_ref().map_or_else(
                 || "Rozmowy".to_owned(),
                 |path| {
@@ -120,6 +127,10 @@ impl Workspace {
                         )
                         .child(mark)
                         .child(div().flex_1().min_w_0().truncate().child(name))
+                        .when(collapsed && held > 0, |s| {
+                            let hint = "Wstrzymane wiadomości w kolejkach rozmów.".to_owned();
+                            s.child(held_mark(("held-group", index), held, hint, &p))
+                        })
                         .when(collapsed, |s| {
                             s.child(
                                 div()
@@ -253,6 +264,10 @@ impl Workspace {
                     .child(model_mark(chat.profile.name, chat.model(), 14., p)),
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
+            .when_some(chat.held(), |s, (count, reason)| {
+                let hint = format!("Kolejka wstrzymana. {reason}");
+                s.child(held_mark(("held", chat.key), count, hint, p))
+            })
             .child(
                 h_flex()
                     .relative()

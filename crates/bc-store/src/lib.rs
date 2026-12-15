@@ -896,6 +896,22 @@ impl StateStore for SqliteStore {
         self.call(move |connection| read_queue(connection, &id_text(thread.0)))
     }
 
+    fn queues(&self) -> BoxFuture<'static, Result<Vec<(ThreadId, Queue)>>> {
+        self.call(|connection| {
+            let threads = connection
+                .prepare_cached(
+                    "SELECT id FROM threads WHERE archived_at IS NULL
+                     AND id IN (SELECT thread_id FROM queued_messages)",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            threads
+                .into_iter()
+                .map(|id| Ok((ThreadId(parse_id(&id)?), read_queue(connection, &id)?)))
+                .collect()
+        })
+    }
+
     fn change_queue(
         &self,
         thread: ThreadId,

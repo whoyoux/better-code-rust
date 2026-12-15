@@ -1,7 +1,7 @@
 //! Messages waiting for the end of the answer (CMP-07), above the composer.
 //! The engine owns the queue; a chat keeps its newest snapshot.
 use super::*;
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
 use bc_core::RunId;
 use bc_engine::{PauseReason, Queue, QueueReply, QueuedMessage};
 use gpui_kit::{
@@ -11,6 +11,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Textarea,
+        tooltip::Tooltip,
         v_flex,
     },
     prelude::FluentBuilder as _,
@@ -76,6 +77,12 @@ impl Chat {
             || (self.connected() && self.queue.known.live())
     }
 
+    /// Messages that wait for the user, for the mark in the sidebar.
+    pub(super) fn held(&self) -> Option<(usize, PauseReason)> {
+        let reason = self.queue_paused().filter(|_| !self.queue.resuming)?;
+        Some((self.queue.known.messages.len(), reason))
+    }
+
     /// Why the waiting messages are not sent. Without a session nothing is.
     fn queue_paused(&self) -> Option<PauseReason> {
         let known = &self.queue.known;
@@ -86,6 +93,29 @@ impl Chat {
             .paused
             .or((!self.connected()).then_some(PauseReason::Disconnected))
     }
+}
+
+/// A paused queue in the sidebar: how many messages wait, and `hint` on hover.
+pub(super) fn held_mark(
+    id: impl Into<ElementId>,
+    count: usize,
+    hint: String,
+    p: &Palette,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .flex_shrink_0()
+        .gap_1()
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(p.warning_foreground)
+        .child(
+            Icon::new(Glyph::Pause)
+                .xsmall()
+                .text_color(p.warning_foreground),
+        )
+        .child(count.to_string())
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
 }
 
 impl Workspace {

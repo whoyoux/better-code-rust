@@ -906,6 +906,8 @@ fn a_queue_waits_for_the_user_after_a_restart() {
     let queue = block(store.queue(ThreadId(1))).unwrap();
     assert_eq!(queue.paused, Some(PauseReason::Restarted));
     assert_eq!(queue.messages, [message(21, "b")]);
+    // The list of threads learns it without opening any of them.
+    assert_eq!(block(store.queues()).unwrap(), [(ThreadId(1), queue)]);
     assert_eq!(block(store.queue(ThreadId(2))).unwrap(), Queue::default());
     let runs = block(store.history(ThreadId(1))).unwrap();
     assert_eq!(runs[1].prompt, "a");

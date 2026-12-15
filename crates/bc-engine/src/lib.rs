@@ -613,6 +613,11 @@ impl EngineHandle {
         self.on_runtime(self.store.queue(thread))
     }
 
+    /// The queues with messages of all listed threads.
+    pub fn queues(&self) -> BoxFuture<'static, Result<Vec<(ThreadId, Queue)>>> {
+        self.on_runtime(self.store.queues())
+    }
+
     /// Adds a message at the end of the thread's queue, with or without an open
     /// session. Then call [`Session::check_queue`].
     pub fn enqueue(

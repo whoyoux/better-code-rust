@@ -874,6 +874,22 @@ impl Workspace {
             });
         })
         .detach();
+        let waiting = engine.queues();
+        cx.spawn(async move |this, cx| {
+            // Without them a queue shows when its chat is opened.
+            let Ok(waiting) = waiting.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                for (thread, queue) in waiting {
+                    if let Some(chat) = this.chats.iter_mut().find(|c| c.thread == thread) {
+                        chat.queue.update(queue, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         // The window knows its appearance best; the system can change it any time.
         theme::follow(startup.color_mode, window.appearance(), cx);
         let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {

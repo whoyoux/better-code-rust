@@ -10,7 +10,9 @@
 //! a test adapter (`scripts/tests/mock-acp.cjs` as Kilo Code in a disposable
 //! `BETTER_CODE_AGENTS_DIR`), never a real one: `busy` shows three messages
 //! waiting during a turn, `edit` one of them open, `paused` the queue after
-//! Stop, `done` after it was resumed and emptied. With `BC_UI_HISTORY=1` and
+//! Stop, `done` after it was resumed and emptied, `hidden` the sidebar after
+//! the turn failed in a chat that is not open (the same directory without
+//! `BC_UI_QUEUE` shows the sidebar after a restart, `BC_UI_COLLAPSE=` folded). With `BC_UI_HISTORY=1` and
 //! the data directory of a `busy` run, `restored` shows what came back and
 //! `resumed` sends it. Optional `BC_UI_LIGHT=1`.
 //!
@@ -356,7 +358,12 @@ fn drive_queue(
                 });
                 wait!(|ws, _| !active(ws).busy());
                 // The test adapter answers this one only after Stop.
-                for text in ["Count from 1 to 100"].into_iter().chain(WAITING) {
+                let open = if step == "hidden" {
+                    "Fail after a moment"
+                } else {
+                    "Count from 1 to 100"
+                };
+                for text in [open].into_iter().chain(WAITING) {
                     act!(|ws, window, cx| {
                         ws.input.update(cx, |s, cx| s.set_value(text, window, cx));
                         ws.send(window, cx);
@@ -376,6 +383,17 @@ fn drive_queue(
             }
             match step.as_str() {
                 "busy" | "restored" => {}
+                "hidden" => {
+                    act!(|ws, window, cx| ws.new_chat(window, cx));
+                    wait!(|ws, _| ws.chats[ws.active - 1].held().is_some());
+                    act!(|ws, _, _| {
+                        assert!(!active(ws).started() && active(ws).held().is_none());
+                        assert_eq!(
+                            ws.chats[ws.active - 1].held(),
+                            Some((WAITING.len(), bc_engine::PauseReason::Disconnected))
+                        );
+                    });
+                }
                 "edit" => act!(|ws, window, cx| {
                     let message = active(ws).queue.known.messages[1].clone();
                     ws.edit_queued(&message, window, cx);

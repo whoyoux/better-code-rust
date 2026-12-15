@@ -206,6 +206,8 @@ pub trait StateStore: Send + Sync {
     fn history(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredRun>>>;
     /// The thread's waiting messages; empty for an unknown thread.
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>>;
+    /// Every queue with messages of the threads that are not archived.
+    fn queues(&self) -> BoxFuture<'static, Result<Vec<(ThreadId, Queue)>>>;
     /// A refusal is a reply, not an error.
     fn change_queue(
         &self,
@@ -466,6 +468,20 @@ impl StateStore for MemoryStore {
         Box::pin(async move {
             let memory = state.lock().unwrap();
             Ok(memory.queues.get(&thread).cloned().unwrap_or_default())
+        })
+    }
+
+    fn queues(&self) -> BoxFuture<'static, Result<Vec<(ThreadId, Queue)>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            Ok(memory
+                .threads
+                .iter()
+                .filter(|(_, archived)| !archived)
+                .filter_map(|(info, _)| Some((info.id, memory.queues.get(&info.id)?.clone())))
+                .filter(|(_, queue)| !queue.messages.is_empty())
+                .collect())
         })
     }
 

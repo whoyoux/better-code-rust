@@ -53,6 +53,11 @@ createInterface({ input: process.stdin }).on("line", line => {
         pending = id;
         return;
       }
+      // Long enough to queue more messages and open another chat.
+      if (prompt.startsWith("Fail after")) {
+        setTimeout(() => send({ id, error: { code: -32603, message: "Mock failure" } }), 3000);
+        return;
+      }
       turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);
       if (match) {
