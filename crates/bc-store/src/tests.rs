@@ -1009,6 +1009,21 @@ fn a_queue_waits_for_the_user_after_a_restart() {
 }
 
 #[test]
+fn a_dropped_store_has_closed_the_database_before_the_next_one_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    for id in 0..50 {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        // Not awaited: what was accepted is written before the store is gone.
+        drop(store.commit(vec![start(id, id, "text", 100)]));
+        drop(store);
+        // The last connection to close takes the write-ahead log with it.
+        assert!(!dir.path().join("state.db-wal").exists());
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.history(ThreadId(49))).unwrap().len(), 1);
+}
+
+#[test]
 fn a_pause_commits_with_the_turn_and_ends_when_the_user_sends() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();

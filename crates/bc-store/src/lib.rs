@@ -216,11 +216,33 @@ pub struct StoreLock {
 
 pub struct SqliteStore {
     trial_dir: Option<PathBuf>,
-    jobs: mpsc::Sender<Job>,
-    worker: std::thread::JoinHandle<Result<Connection>>,
+    worker: Worker,
     /// Held for the life of the store: a second instance would mark our
-    /// running turns as interrupted.
+    /// running turns as interrupted. Declared after the worker, so that it is
+    /// released only once the database is closed.
     lock: File,
+}
+
+/// The thread that owns the connection. Dropping it finishes the accepted
+/// jobs and closes the database: SQLite empties its log while closing, and
+/// whoever opens the database in that moment is refused as "locked".
+struct Worker {
+    jobs: Option<mpsc::Sender<Job>>,
+    thread: Option<std::thread::JoinHandle<Result<Connection>>>,
+}
+
+impl Worker {
+    /// `None` when the thread panicked.
+    fn finish(&mut self) -> Option<Result<Connection>> {
+        drop(self.jobs.take());
+        self.thread.take()?.join().ok()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 #[derive(Debug)]
@@ -301,7 +323,7 @@ impl SqliteStore {
             connection.pragma_update(None, "query_only", true)?;
         }
         let (jobs, queue) = mpsc::channel::<Job>();
-        let worker = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("bc-store".into())
             .spawn(move || {
                 let mut succeeded = true;
@@ -312,8 +334,10 @@ impl SqliteStore {
                 Ok(connection)
             })?;
         Ok(Self {
-            jobs,
-            worker,
+            worker: Worker {
+                jobs: Some(jobs),
+                thread: Some(thread),
+            },
             lock,
             trial_dir: trial.then_some(dir),
         })
@@ -357,12 +381,11 @@ impl SqliteStore {
     /// checkpoint and close SQLite, retaining the instance lock for the caller.
     pub fn close_for_update(self: Arc<Self>) -> Result<File> {
         let Self {
-            jobs, worker, lock, ..
+            mut worker, lock, ..
         } = Arc::try_unwrap(self).map_err(|_| anyhow!(t::database_in_use()))?;
-        drop(jobs);
         let connection = worker
-            .join()
-            .map_err(|_| anyhow!(t::writer_interrupted()))??;
+            .finish()
+            .ok_or_else(|| anyhow!(t::writer_interrupted()))??;
         let busy: i32 =
             connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
         ensure!(busy == 0, t::wal_not_emptied());
@@ -375,7 +398,7 @@ impl SqliteStore {
         work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> BoxFuture<'static, Result<T>> {
         let (reply, result) = oneshot::channel();
-        let sent = self.jobs.send(Box::new(move |connection| {
+        let job: Job = Box::new(move |connection| {
             let result = work(connection);
             let succeeded = result.is_ok();
             if let Err(error) = &result {
@@ -392,9 +415,14 @@ impl SqliteStore {
             }
             let _ = reply.send(result);
             succeeded
-        }));
+        });
+        let sent = self
+            .worker
+            .jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(job).is_ok());
         Box::pin(async move {
-            sent.map_err(|_| anyhow!(t::writer_closed()))?;
+            ensure!(sent, t::writer_closed());
             result.await.map_err(|_| anyhow!(t::write_interrupted()))?
         })
     }
