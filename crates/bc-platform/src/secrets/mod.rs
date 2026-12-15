@@ -30,6 +30,21 @@ impl SystemSecretStore {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
+        // Disposable desktop tests must not open the user's system keyring.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("BETTER_CODE_DATA_DIR").is_some()
+            && std::env::var_os("BETTER_CODE_AGENTS_DIR").is_some()
+            && std::env::var_os("BC_UI_CAPTURE").is_some()
+        {
+            let store = Arc::new(Self {
+                store: Mutex::new(
+                    keyring_core::mock::Store::new().map_err(|_| SecretError::Unavailable)?,
+                ),
+                modifiers: None,
+            });
+            *slot = Some(store.clone());
+            return Ok(store);
+        }
         let store = Arc::new(Self::new()?);
         *slot = Some(store.clone());
         Ok(store)

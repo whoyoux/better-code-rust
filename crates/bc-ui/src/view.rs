@@ -1229,7 +1229,9 @@ impl Render for Workspace {
                 t::starts_session(&error, next)
             })
             .or_else(|| chat.setting_error.clone());
+        let setup = self.offer_setup();
         let intro = match chat.folder_name() {
+            _ if setup => t::setup_intro().to_owned(),
             Some(folder) => t::works_in_folder(&folder),
             None => t::pick_hint().to_owned(),
         };
@@ -1307,6 +1309,7 @@ impl Render for Workspace {
                                                 .text_color(p.text_muted)
                                                 .child(intro),
                                         )
+                                        .when(setup, |s| s.child(self.setup_choices(&p, cx)))
                                 })
                                 .when(!empty, |s| match loading.clone() {
                                     Some(text) => s.child(

@@ -1088,6 +1088,7 @@ impl Workspace {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.setup = None;
         self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.preview = None;
@@ -1431,6 +1432,7 @@ impl Workspace {
     }
 
     fn start_in(&mut self, project: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.setup = None;
         self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.preview = None;
@@ -1621,6 +1623,7 @@ impl Workspace {
         let panel = cx.new(|cx| files::FilePanel::new(engine, root, window, cx));
         cx.subscribe(&panel, |this, _, _: &files::Attention, cx| {
             this.files_open = true;
+            this.settings.setup = None;
             this.settings_open = false;
             cx.notify();
         })

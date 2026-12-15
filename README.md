@@ -77,7 +77,10 @@ Interfejs używa tych samych czcionek co T3 Code: na macOS systemowej (SF), na W
 i Linuksie dołączonego Intera (SIL OFL, [`crates/bc-ui/fonts`](crates/bc-ui/fonts/OFL.txt)).
 Kod: pierwsza zainstalowana z SF Mono, Menlo, Consolas, Liberation Mono.
 
-Agentów instalujesz w aplikacji: **Ustawienia → Dostawcy** (przycisk na dole paska
+Przy pierwszym starcie wybierz dostawcę nad polem wiadomości. Sprawdź listę plików
+i warunki, potwierdź pobranie i zaloguj się w narzędziu dostawcy. Jeśli otworzy się
+terminal, polecenie uruchomi się samo po potwierdzeniu. Wróć do aplikacji i kliknij
+**Napisz wiadomość**. Możesz też przejść do **Ustawienia → Dostawcy** (przycisk na dole paska
 bocznego, Ctrl+, / ⌘,). Na macOS i Windows Claude i Kilo Code nie potrzebują niczego
 więcej: aplikacja pobiera oficjalne programy z wydań ich twórców. Codex działa na
 Node.js 22+ z npm, który instalujesz samodzielnie z [nodejs.org](https://nodejs.org/en/download);
@@ -117,6 +120,8 @@ bez logowania i bez promptu: `--providers`, z próbnym otwarciem sesji: `--provi
 Instalacja do `BETTER_CODE_AGENTS_DIR` (zmienna wymagana): `--install`.
 Całość bez Node.js, z atrapą w miejscu Kilo Code: `cargo build -p bc-app --examples`,
 potem `bash scripts/tests/without-node.sh`.
+Pierwszy start na czystym profilu (macOS i Windows, kompilacja debug z `bc-ui/visual-test`):
+`node scripts/tests/first-start.cjs target/debug/better-code` (na Windows z końcówką `.exe`).
 Pełna tura i Stop: dodaj `--live`. Zgoda na narzędzie (odczyt README spoza katalogu
 sesji, sonda wybiera pierwszą opcję „zezwól”): `--permission`. Wznowienie sesji
 i pamięć poprzedniej tury: `--resume`. Model, rozumowanie i tryb (listy, przełączenie

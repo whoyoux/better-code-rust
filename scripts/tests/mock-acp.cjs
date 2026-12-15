@@ -3,6 +3,10 @@ const { createInterface } = require("node:readline");
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { createHash, randomUUID } = require("node:crypto");
 const { join } = require("node:path");
+if (process.argv.slice(2).join(" ") === "auth list") {
+  console.log("└  1 credentials");
+  process.exit(0);
+}
 const memory = join(process.env.BETTER_CODE_DATA_DIR, "fixture.json");
 const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
 const reply = (id, result) => send({ id, result });

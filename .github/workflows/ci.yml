@@ -49,6 +49,11 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: bash scripts/tests/without-node.sh
+      - name: First message in a clean Windows profile
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p bc-app --features bc-ui/visual-test --bin better-code
+          node scripts/tests/first-start.cjs target/debug/better-code.exe
       - name: Prepare offline Linux desktop tests
         if: runner.os == 'Linux'
         run: |

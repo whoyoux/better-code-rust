@@ -306,6 +306,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             let side = |text: &str| px(text.parse().unwrap_or_else(|e| fail(e)));
             window.resize(gpui_kit::size(side(w), side(h)));
         }
+        if std::env::var_os("BC_UI_WELCOME").is_some() {
+            let light = std::env::var_os("BC_UI_LIGHT").is_some();
+            theme::apply(!light, cx);
+            view.update(cx, |ws,_| ws.color_mode = if light {ColorMode::Light} else {ColorMode::Dark});
+        }
         if let Ok(mode) = std::env::var("BC_UI_SETTINGS") {
             let light = std::env::var_os("BC_UI_LIGHT").is_some();
             theme::apply(!light, cx);
@@ -322,6 +327,9 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                         fail(format_args!("unknown provider: {name}"));
                     };
                     workspace.settings.selected = index;
+                }
+                if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "setup") {
+                    workspace.settings.setup = Some(workspace.settings.selected);
                 }
                 if std::env::var("BC_UI_PAGE").is_ok_and(|page| page == "general") {
                     workspace.settings.page = settings::Page::General;
@@ -474,7 +482,39 @@ fn drive_queue(
                 };
                 theme::apply(!light, cx);
             });
-            if matches!(step.as_str(), "restored" | "resumed") {
+            if matches!(step.as_str(),"setup" | "review") {
+                let index = view.read_with(cx, |ws, _| {
+                    ws.profiles.iter().position(|p| p.id == "kilo").unwrap()
+                });
+                act!(|ws, _, cx| {
+                    assert!(ws.offer_setup());
+                    ws.begin_setup(index, cx);
+                });
+                wait!(|ws, _| ws.settings.providers[index].checking.is_none());
+                if step == "review" {
+                    act!(|ws,_,_| {
+                        assert!(matches!(&ws.settings.providers[index].step,settings::Step::ConfirmInstall(plan) if plan.profile.id=="kilo" && !plan.files.is_empty()));
+                    });
+                    if let Err(error) = cx.update(|window,cx|save_frame(output,window,cx)) {fail(error);}
+                    return;
+                }
+                act!(|ws, window, cx| {
+                    let status = ws.settings.providers[index].status.as_ref().unwrap();
+                    assert_eq!(status.state, bc_engine::ProviderState::Ready);
+                    ws.finish_setup(index, window, cx);
+                    assert!(!ws.settings_open && !ws.offer_setup());
+                    assert_eq!(active(ws).profile.id, "kilo");
+                    ws.input.update(cx, |s, cx| {
+                        s.set_value("Remember the code word AMBER", window, cx)
+                    });
+                    ws.send(window, cx);
+                });
+                wait!(|ws, _| !active(ws).busy() && !active(ws).turns.is_empty());
+                act!(|ws, _, _| {
+                    assert!(active(ws).error.is_none());
+                    assert!(active(ws).turns.iter().next().unwrap().notice.is_none());
+                });
+            } else if matches!(step.as_str(), "restored" | "resumed") {
                 wait!(|ws, _| matches!(active(ws).history, History::Ready));
                 act!(|ws, _, _| {
                     let queue = &active(ws).queue.known;
@@ -521,7 +561,7 @@ fn drive_queue(
                 });
             }
             match step.as_str() {
-                "busy" | "restored" => {}
+                "busy" | "restored" | "setup" => {}
                 "hidden" => {
                     act!(|ws, window, cx| ws.new_chat(window, cx));
                     wait!(|ws, _| ws.chats[ws.active - 1].held().is_some());

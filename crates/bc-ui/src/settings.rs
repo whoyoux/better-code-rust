@@ -64,6 +64,10 @@ impl Page {
 /// running when the user goes back to a conversation.
 pub(crate) struct Settings {
     pub(crate) page: Page,
+    pub(crate) setup: Option<usize>,
+    setup_done: bool,
+    login_after_install: bool,
+    details: bool,
     /// Index into the profiles of the selected provider.
     pub(crate) selected: usize,
     /// One per profile, in the same order.
@@ -124,6 +128,10 @@ impl Settings {
             _key_subscription: subscription,
             page,
             selected: 0,
+            setup: None,
+            setup_done: false,
+            login_after_install: false,
+            details: false,
             providers: (0..count).map(|_| Provider::default()).collect(),
             log_scroll: ScrollHandle::new(),
             themes,
@@ -305,6 +313,27 @@ fn checked_ago(at: bc_engine::Millis) -> String {
     }
 }
 
+// Never run a terminal command without displaying it first. Offer a choice
+// when the adapter advertises multiple account types.
+fn setup_login(status: &ProviderStatus) -> Option<AuthMethod> {
+    if status.state != ProviderState::NotSignedIn {
+        return None;
+    }
+    if status.profile == "Codex" {
+        return status
+            .auth_methods
+            .iter()
+            .find(|m| m.id == "chat-gpt" && matches!(m.kind, AuthKind::Agent))
+            .cloned();
+    }
+    let mut methods = status
+        .auth_methods
+        .iter()
+        .filter(|m| matches!(m.kind, AuthKind::Terminal(_)));
+    let first = methods.next()?;
+    methods.next().is_none().then(|| first.clone())
+}
+
 fn installed(status: &ProviderStatus) -> bool {
     !matches!(
         status.state,
@@ -320,6 +349,9 @@ impl Workspace {
     /// Opens Settings → Providers, optionally on one provider, and checks
     /// every provider that is not busy (passive check, off the UI thread).
     pub(crate) fn open_settings(&mut self, select: Option<usize>, cx: &mut Context<Self>) {
+        if self.settings.setup.take().is_some() {
+            self.settings_open = false;
+        }
         self.open_menu = None;
         self.preview = None;
         if let Some(index) = select {
@@ -338,6 +370,7 @@ impl Workspace {
     }
 
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.setup = None;
         self.settings.clear_key(window, cx);
         self.settings_open = false;
         self.input.update(cx, |s, cx| s.focus(window, cx));
@@ -357,7 +390,15 @@ impl Workspace {
                 .status
                 .as_ref()
                 .is_some_and(|s| matches!(s.state, ProviderState::NodeMissing { .. }));
-            if waits && provider.checking.is_none() && matches!(provider.step, Step::Idle) {
+            let returning = self.settings.setup == Some(index)
+                && provider
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.state == ProviderState::NotSignedIn);
+            if (waits || returning)
+                && provider.checking.is_none()
+                && matches!(provider.step, Step::Idle)
+            {
                 self.check_provider(index, false, cx);
                 cx.notify();
             }
@@ -373,12 +414,30 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let provider = &mut this.settings.providers[index];
                 provider.checking = None;
+                let first = provider
+                    .status
+                    .as_ref()
+                    .is_none_or(|s| matches!(s.state, ProviderState::NodeMissing { .. }));
                 provider.status = Some(result.unwrap_or_else(|error| {
                     ProviderStatus::new(
                         profile.name,
                         ProviderState::NeedsAttention(t::check_failed(&error)),
                     )
                 }));
+                if this.settings.setup == Some(index) && matches!(provider.step, Step::Idle) {
+                    let status = provider.status.as_ref().unwrap();
+                    let login = std::mem::take(&mut this.settings.login_after_install);
+                    if login {
+                        provider.note = None;
+                        if let Some(method) = setup_login(status) {
+                            this.ask_login(index, method, cx);
+                        }
+                    } else if first && status.state == ProviderState::NotInstalled {
+                        this.ask_install(index, cx);
+                    } else if status.state == ProviderState::Ready {
+                        provider.note = None;
+                    }
+                }
                 cx.notify();
             });
         });
@@ -491,6 +550,9 @@ impl Workspace {
                         }
                         InstallEvent::Finished(result) => {
                             provider.step = Step::Idle;
+                            if this.settings.setup == Some(index) {
+                                this.settings.login_after_install = result.is_ok();
+                            }
                             provider.note = Some(match result {
                                 Ok(()) => Note::info(t::installed_checking()),
                                 Err(error) => Note::error(error),
@@ -596,9 +658,130 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn offer_setup(&self) -> bool {
+        !self.settings.setup_done
+            && self.chats.len() == 1
+            && !self.chats[self.active].started()
+            && !self.chats[self.active].connected()
+            && self.default_model.is_none()
+            && self.profiles.iter().any(|p| self.provider_enabled(p.name))
+    }
+
+    pub(crate) fn setup_choices(&self, p: &Palette, cx: &Context<Self>) -> Div {
+        h_flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_2()
+            .mb_6()
+            .children(
+                self.profiles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, profile)| self.provider_enabled(profile.name))
+                    .map(|(index, profile)| {
+                        Button::new(("setup-provider", index))
+                            .outline()
+                            .child(agent_mark(profile.name, 18., p))
+                            .label(agent_label(profile.name).to_owned())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.begin_setup(index, cx)),
+                            )
+                    }),
+            )
+    }
+
+    pub(crate) fn begin_setup(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.preview = None;
+        self.open_menu = None;
+        self.settings_open = true;
+        self.settings.selected = index;
+        self.settings.setup = Some(index);
+        self.settings.login_after_install = false;
+        self.settings.details = false;
+        let provider = &mut self.settings.providers[index];
+        if matches!(provider.step, Step::Idle) {
+            provider.status = None;
+            provider.note = None;
+            self.check_provider(index, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn finish_setup(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = self.profiles[index];
+        let picks = self.picks_for(profile);
+        let chat = &mut self.chats[self.active];
+        if chat.started() || chat.connected() || self.settings.setup != Some(index) {
+            return;
+        }
+        chat.reset_connection();
+        chat.profile = profile;
+        chat.picks = picks;
+        chat.agent_session = None;
+        self.settings.setup_done = true;
+        self.close_settings(window, cx);
+    }
+
+    fn setup_view(&self, index: usize, p: &Palette, cx: &Context<Self>) -> Div {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                h_flex().p_3().child(
+                    Button::new("setup-back")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Glyph::ArrowLeft))
+                        .label(t::back_to_chat())
+                        .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
+                ),
+            )
+            .child(
+                div()
+                    .id("setup-scroll")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        h_flex().w_full().justify_center().child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(760.))
+                                .px_5()
+                                .pb_6()
+                                .gap_3()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .rounded(px(12.))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .bg(p.card)
+                                        .child(self.provider_detail(index, p, cx)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.secondary_label)
+                                        .child(t::not_affiliated()),
+                                ),
+                        ),
+                    ),
+            )
+    }
+
     /// The main pane while Settings is open.
     pub(crate) fn settings_view(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx).clone();
+        if let Some(index) = self.settings.setup {
+            return self.setup_view(index, &p, cx);
+        }
         let current = self.settings.page;
         let tabs = Page::ALL.into_iter().enumerate().map(|(i, page)| {
             let selected = page == current;
@@ -1252,25 +1435,49 @@ impl Workspace {
             );
         let mut sections: Vec<AnyElement> = Vec::new();
         if let Some(status) = status.filter(|_| enabled) {
-            let install =
-                (!node_missing).then(|| self.install_section(index, status, p, mono.clone(), cx));
-            let key = profile
-                .api_key_env()
-                .map(|_| self.api_key_section(index, status, p, cx));
             // The next thing to do, or to confirm, comes first.
             let install_first = status.state == ProviderState::NotInstalled
                 || matches!(provider.step, Step::ConfirmInstall(_) | Step::Installing(_));
-            sections.extend(
-                if install_first {
-                    [install, key]
-                } else {
-                    [key, install]
+            if self.settings.setup == Some(index) {
+                if status.state == ProviderState::Ready {
+                    sections.push(
+                        h_flex()
+                            .child(
+                                Button::new("setup-write")
+                                    .primary()
+                                    .label(t::setup_write())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.finish_setup(index, window, cx)
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                } else if !node_missing {
+                    if installed(status) && !install_first {
+                        sections.push(self.sign_in_section(index, status, p, mono.clone(), cx));
+                    }
+                    if install_first || matches!(status.state, ProviderState::NeedsAttention(_)) {
+                        sections.push(self.install_section(index, status, p, mono.clone(), cx));
+                    }
                 }
-                .into_iter()
-                .flatten(),
-            );
-            if installed(status) {
-                sections.push(self.sign_in_section(index, status, p, mono.clone(), cx));
+            } else {
+                let install = (!node_missing)
+                    .then(|| self.install_section(index, status, p, mono.clone(), cx));
+                let key = profile
+                    .api_key_env()
+                    .map(|_| self.api_key_section(index, status, p, cx));
+                sections.extend(
+                    if install_first {
+                        [install, key]
+                    } else {
+                        [key, install]
+                    }
+                    .into_iter()
+                    .flatten(),
+                );
+                if installed(status) {
+                    sections.push(self.sign_in_section(index, status, p, mono.clone(), cx));
+                }
             }
         }
         v_flex()
@@ -1326,7 +1533,35 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .child(t::install_question(label)),
                 )
-                .child(install_details(plan, p, &mono))
+                .child(install_details(
+                    plan,
+                    p,
+                    &mono,
+                    self.settings.setup.is_none() || self.settings.details,
+                ))
+                .when(self.settings.setup.is_some(), |s| {
+                    s.child(
+                        Button::new("setup-details")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(if self.settings.details {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            }))
+                            .label(t::setup_details())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.details = !this.settings.details;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child(t::setup_next()),
+                    )
+                })
                 .child(
                     h_flex()
                         .gap_2()
@@ -1391,7 +1626,7 @@ impl Workspace {
                 })
                 .into_any_element(),
         };
-        let log = (!provider.log.is_empty()).then(|| {
+        let log = (!provider.log.is_empty() && self.settings.setup.is_none()).then(|| {
             div()
                 .id("install-log")
                 .track_scroll(&self.settings.log_scroll)
@@ -1984,7 +2219,12 @@ fn megabytes(bytes: u64) -> u64 {
 
 /// Everything the user confirms before a download (§6.15 rule 5): what it is,
 /// who made it, every file with its address and checksum, and where it goes.
-pub(crate) fn install_details(plan: &InstallPlan, p: &Palette, mono: &SharedString) -> Div {
+pub(crate) fn install_details(
+    plan: &InstallPlan,
+    p: &Palette,
+    mono: &SharedString,
+    details: bool,
+) -> Div {
     let label = |text: String| div().text_sm().text_color(p.text_muted).child(text);
     let files = plan.files.iter().map(|file| {
         v_flex()
@@ -2044,28 +2284,30 @@ pub(crate) fn install_details(plan: &InstallPlan, p: &Palette, mono: &SharedStri
                             )),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap_3()
-                        .text_sm()
-                        .child(
-                            div()
-                                .w(px(96.))
-                                .flex_shrink_0()
-                                .text_color(p.text_muted)
-                                .child(t::target_folder()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(mono.clone())
-                                .text_xs()
-                                .child(plan.target.display().to_string()),
-                        ),
-                ),
+                .when(details, |s| {
+                    s.child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap_3()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .w(px(96.))
+                                    .flex_shrink_0()
+                                    .text_color(p.text_muted)
+                                    .child(t::target_folder()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(mono.clone())
+                                    .text_xs()
+                                    .child(plan.target.display().to_string()),
+                            ),
+                    )
+                }),
         )
         .child(
             v_flex()
@@ -2088,7 +2330,7 @@ pub(crate) fn install_details(plan: &InstallPlan, p: &Palette, mono: &SharedStri
                         .children(files),
                 ),
         )
-        .when_some(plan.command.as_ref(), |s, command| {
+        .when_some(plan.command.as_ref().filter(|_| details), |s, command| {
             s.child(
                 v_flex()
                     .w_full()
@@ -2277,6 +2519,26 @@ mod tests {
     use super::{
         NODE_MAJOR, ProviderState, ProviderStatus, agent_label, agent_terms, installed, summary,
     };
+
+    #[test]
+    fn setup_uses_only_the_official_browser_method_when_signed_out() {
+        use super::{AuthKind, AuthMethod, setup_login};
+        let mut status = ProviderStatus::new("Codex", ProviderState::NotSignedIn);
+        let mut method = AuthMethod {
+            id: "api-key".into(),
+            name: String::new(),
+            description: None,
+            kind: AuthKind::ApiKey,
+        };
+        status.auth_methods.push(method.clone());
+        assert!(setup_login(&status).is_none());
+        method.id = "chat-gpt".into();
+        method.kind = AuthKind::Agent;
+        status.auth_methods.push(method);
+        assert_eq!(setup_login(&status).unwrap().id, "chat-gpt");
+        status.state = ProviderState::Ready;
+        assert!(setup_login(&status).is_none());
+    }
 
     #[test]
     fn labels_keep_stored_profile_names() {

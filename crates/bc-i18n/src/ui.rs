@@ -712,6 +712,16 @@ messages! {
         en: "The agent will work in the folder {folder}.",
         pl: "Agent będzie pracował w folderze {folder}.",
     }
+    setup_intro => {
+        en: "Choose a provider. You can review each file before anything downloads.",
+        pl: "Wybierz dostawcę. Przed pobraniem możesz sprawdzić każdy plik.",
+    }
+    setup_write => { en: "Write a message", pl: "Napisz wiadomość" }
+    setup_details => { en: "Technical details", pl: "Szczegóły techniczne" }
+    setup_next => {
+        en: "After installation, sign in with the provider’s tool. You won’t need to type any commands.",
+        pl: "Po instalacji zalogujesz się w narzędziu dostawcy. Nie musisz wpisywać żadnych poleceń.",
+    }
     pick_hint => {
         en: "Click the logo below the message to choose a provider and model.",
         pl: "Kliknij logo pod wiadomością, żeby wybrać dostawcę i model.",
