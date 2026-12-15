@@ -120,7 +120,8 @@ pub fn run_pack(root: &Path, folder: &Path, out: &Path, version: &str, triple: &
         .context("Cannot run vpk. Install it or set VPK to its path")?;
     ensure!(
         String::from_utf8_lossy(&help.stdout).contains(&format!("Velopack CLI {VPK_VERSION},")),
-        "vpk {VPK_VERSION} is required: dotnet tool install vpk --version {VPK_VERSION} --tool-path DIR"
+        "vpk {VPK_VERSION} is required: dotnet tool install vpk --version {VPK_VERSION} --tool-path DIR\n{}",
+        String::from_utf8_lossy(&help.stderr).trim()
     );
     let status = vpk()
         .args(pack_args(root, folder, out, version, triple))

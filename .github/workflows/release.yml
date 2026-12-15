@@ -61,6 +61,13 @@ jobs:
           dotnet tool install vpk --version 1.2.161 --tool-path "$RUNNER_TEMP/vpk"
           tool="$RUNNER_TEMP/vpk/vpk"
           if [[ "$RUNNER_OS" == Windows ]]; then tool+=".exe"; fi
+          # The macOS image has .NET in ~/.dotnet without telling the tool launcher.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            DOTNET_ROOT=$(dirname "$(realpath "$(command -v dotnet)")")
+            export DOTNET_ROOT
+            echo "DOTNET_ROOT=$DOTNET_ROOT" >> "$GITHUB_ENV"
+          fi
+          "$tool" --skip-updates -h >/dev/null
           echo "VPK=$tool" >> "$GITHUB_ENV"
       - name: Build native archive
         if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
