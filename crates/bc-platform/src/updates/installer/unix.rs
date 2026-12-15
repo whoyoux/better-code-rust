@@ -2,6 +2,7 @@
 //! platform channel and version before enabling installation or recovery.
 use super::{private_folder, rejected};
 use bc_engine::UpdateError;
+use bc_i18n::platform as t;
 use std::{
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
@@ -10,7 +11,7 @@ use std::{
 use velopack::locator::VelopackLocatorConfig;
 
 fn invalid() -> UpdateError {
-    rejected("brak zgodnej instalacji Velopack")
+    rejected(t::no_velopack())
 }
 
 fn executable(path: &Path) -> bool {

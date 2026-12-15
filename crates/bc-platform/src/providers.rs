@@ -11,6 +11,7 @@ use bc_engine::{
     CommandLine, InstallPlan, Profile,
     providers::{NODE_MAJOR, NodeCheck, SignIn},
 };
+use bc_i18n::platform as t;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use std::{
     ffi::OsString,
@@ -29,7 +30,7 @@ pub fn agents_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("BETTER_CODE_AGENTS_DIR") {
         return Ok(dir.into());
     }
-    let base = directories::BaseDirs::new().context("Brak katalogu danych użytkownika.")?;
+    let base = directories::BaseDirs::new().context(t::no_user_data_folder())?;
     Ok(base.data_local_dir().join("BetterCode").join("agents"))
 }
 
@@ -145,12 +146,8 @@ pub fn find_node() -> std::result::Result<Node, NodeCheck> {
 /// A message for the user when Node.js 22+ is missing.
 pub fn node_error(check: NodeCheck) -> anyhow::Error {
     match check {
-        NodeCheck::TooOld(version) => anyhow::anyhow!(
-            "Better Code wymaga Node.js {NODE_MAJOR}+, a znaleziono {version}. Zainstaluj nowszą wersję z nodejs.org."
-        ),
-        _ => anyhow::anyhow!(
-            "Nie znaleziono Node.js. Zainstaluj Node.js {NODE_MAJOR}+ z nodejs.org."
-        ),
+        NodeCheck::TooOld(version) => anyhow::anyhow!(t::node_too_old(NODE_MAJOR, &version)),
+        _ => anyhow::anyhow!(t::node_missing(NODE_MAJOR)),
     }
 }
 
@@ -197,7 +194,7 @@ pub async fn sign_in(node: &Node, adapter: &Adapter, profile: Profile) -> SignIn
     let check = profile.sign_in;
     let script = adapter.script(check.script);
     if !script.is_file() {
-        return SignIn::Unknown("Brak polecenia stanu logowania w instalacji adaptera.".into());
+        return SignIn::Unknown(t::no_status_command().into());
     }
     let mut command = CommandWrap::with_new(&node.program, |cmd| {
         node.apply_path(cmd);
@@ -212,7 +209,7 @@ pub async fn sign_in(node: &Node, adapter: &Adapter, profile: Profile) -> SignIn
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return SignIn::Unknown(format!("Nie udało się sprawdzić logowania: {error}."));
+            return SignIn::Unknown(t::sign_in_unchecked(&error));
         }
     };
     match tokio::time::timeout(
@@ -226,10 +223,8 @@ pub async fn sign_in(node: &Node, adapter: &Adapter, profile: Profile) -> SignIn
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
         ),
-        Ok(Err(error)) => SignIn::Unknown(format!("Nie udało się sprawdzić logowania: {error}.")),
-        Err(_) => {
-            SignIn::Unknown("Polecenie stanu logowania nie odpowiedziało w ciągu 20 s.".into())
-        }
+        Ok(Err(error)) => SignIn::Unknown(t::sign_in_unchecked(&error)),
+        Err(_) => SignIn::Unknown(t::status_timeout().into()),
     }
 }
 
@@ -277,13 +272,10 @@ fn staging(target: &Path) -> PathBuf {
 pub fn install_plan(profile: Profile) -> Result<InstallPlan> {
     ensure!(
         manifest(profile).is_some(),
-        "Brak przypiętych wersji adaptera {}.",
-        profile.name
+        t::no_pinned_versions_for(profile.name)
     );
     let node = find_node().map_err(node_error)?;
-    let npm = find_npm(&node).with_context(|| {
-        format!("Nie znaleziono npm. Zainstaluj Node.js {NODE_MAJOR}+ z nodejs.org (npm jest w zestawie).")
-    })?;
+    let npm = find_npm(&node).with_context(|| t::npm_missing(NODE_MAJOR))?;
     let target = agents_dir()?.join("v2").join(profile.id);
     Ok(InstallPlan {
         profile,
@@ -323,16 +315,9 @@ pub async fn install(
     output: mpsc::Sender<String>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let (package, lock) = manifest(plan.profile).context("Brak przypiętych wersji adaptera.")?;
-    let staging = plan
-        .command
-        .cwd
-        .clone()
-        .context("Brak katalogu instalacji.")?;
-    ensure!(
-        staging == self::staging(&plan.target),
-        "Nieprawidłowy plan instalacji."
-    );
+    let (package, lock) = manifest(plan.profile).context(t::no_pinned_versions())?;
+    let staging = plan.command.cwd.clone().context(t::no_install_folder())?;
+    ensure!(staging == self::staging(&plan.target), t::invalid_plan());
     let node = find_node().map_err(node_error)?;
     prepare(&staging, package, lock)?;
     let result = run_npm(&plan.command, &node, &output, &mut cancel).await;
@@ -342,8 +327,7 @@ pub async fn install(
                 .join("node_modules")
                 .join(plan.profile.entry)
                 .is_file(),
-            "npm zakończył pracę, ale brakuje pliku adaptera {}.",
-            plan.profile.entry
+            t::adapter_file_missing(plan.profile.entry)
         );
         replace(&staging, &plan.target)
     });
@@ -356,15 +340,10 @@ pub async fn install(
 /// A clean staging folder with the pinned files.
 fn prepare(staging: &Path, package: &str, lock: &str) -> Result<()> {
     if staging.exists() {
-        std::fs::remove_dir_all(staging).with_context(|| {
-            format!(
-                "Nie można usunąć poprzedniej próby instalacji {}.",
-                staging.display()
-            )
-        })?;
+        std::fs::remove_dir_all(staging)
+            .with_context(|| t::staging_not_removed(staging.display()))?;
     }
-    std::fs::create_dir_all(staging)
-        .with_context(|| format!("Nie można utworzyć katalogu {}.", staging.display()))?;
+    std::fs::create_dir_all(staging).with_context(|| t::folder_not_created(staging.display()))?;
     std::fs::write(staging.join("package.json"), package)?;
     std::fs::write(staging.join("package-lock.json"), lock)?;
     Ok(())
@@ -374,23 +353,16 @@ fn prepare(staging: &Path, package: &str, lock: &str) -> Result<()> {
 fn replace(staging: &Path, target: &Path) -> Result<()> {
     let old = target.with_extension("old");
     if old.exists() {
-        std::fs::remove_dir_all(&old)
-            .with_context(|| format!("Nie można usunąć {}.", old.display()))?;
+        std::fs::remove_dir_all(&old).with_context(|| t::not_removed(old.display()))?;
     }
     if target.exists() {
-        std::fs::rename(target, &old).with_context(|| {
-            format!(
-                "Nie można zastąpić {}. Zamknij rozmowy z tym dostawcą i spróbuj ponownie.",
-                target.display()
-            )
-        })?;
+        std::fs::rename(target, &old).with_context(|| t::not_replaced(target.display()))?;
     }
     if let Err(error) = std::fs::rename(staging, target) {
         if old.exists() {
             let _ = std::fs::rename(&old, target);
         }
-        return Err(error)
-            .with_context(|| format!("Nie można przenieść instalacji do {}.", target.display()));
+        return Err(error).with_context(|| t::not_moved(target.display()));
     }
     let _ = std::fs::remove_dir_all(&old);
     Ok(())
@@ -412,22 +384,22 @@ async fn run_npm(
             .stderr(Stdio::piped());
     });
     hidden(&mut npm);
-    let mut child = npm.spawn().with_context(|| {
-        format!("Nie udało się uruchomić npm. Zainstaluj Node.js {NODE_MAJOR}+ z nodejs.org.")
-    })?;
+    let mut child = npm
+        .spawn()
+        .with_context(|| t::npm_not_started(NODE_MAJOR))?;
     let (lines_tx, mut lines) = mpsc::channel(64);
     forward(
-        child.stdout().take().context("Brak stdout")?,
+        child.stdout().take().context(t::no_stdout())?,
         lines_tx.clone(),
     );
-    forward(child.stderr().take().context("Brak stderr")?, lines_tx);
+    forward(child.stderr().take().context(t::no_stderr())?, lines_tx);
     let mut network = false;
     loop {
         tokio::select! {
             _ = &mut *cancel => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                bail!("Anulowano instalację.");
+                bail!(t::install_cancelled());
             }
             line = lines.recv() => match line {
                 Some(line) => {
@@ -442,7 +414,7 @@ async fn run_npm(
         _ = &mut *cancel => {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            bail!("Anulowano instalację.");
+            bail!(t::install_cancelled());
         }
         status = child.wait() => status?,
     };
@@ -450,11 +422,9 @@ async fn run_npm(
         return Ok(());
     }
     if network {
-        bail!(
-            "Brak połączenia z rejestrem npm (registry.npmjs.org). Sprawdź internet lub proxy i spróbuj ponownie."
-        );
+        bail!(t::npm_offline());
     }
-    bail!("npm ci zakończył się błędem ({status}). Szczegóły są w dzienniku instalacji.")
+    bail!(t::npm_failed(status))
 }
 
 fn forward(
@@ -486,10 +456,7 @@ pub fn open_terminal(command: &CommandLine) -> Result<bool> {
     ));
     std::fs::write(&script, windows_script(command)?)?;
     let path = script.to_string_lossy();
-    ensure!(
-        !path.contains(['"', '%']),
-        "Nieobsługiwana ścieżka katalogu tymczasowego."
-    );
+    ensure!(!path.contains(['"', '%']), t::temp_path_unsupported());
     let mut cmd = std::process::Command::new("cmd.exe");
     cmd.raw_arg(format!(
         "/d /c start \"Better Code\" cmd.exe /d /k \"{path}\""
@@ -502,10 +469,8 @@ pub fn open_terminal(command: &CommandLine) -> Result<bool> {
     if let Some(cwd) = &command.cwd {
         cmd.current_dir(cwd);
     }
-    let status = cmd
-        .status()
-        .context("Nie udało się otworzyć okna terminala.")?;
-    ensure!(status.success(), "Nie udało się otworzyć okna terminala.");
+    let status = cmd.status().context(t::terminal_window_failed())?;
+    ensure!(status.success(), t::terminal_window_failed());
     Ok(true)
 }
 
@@ -524,11 +489,8 @@ pub fn open_terminal(command: &CommandLine) -> Result<bool> {
         .args(["-a", "Terminal"])
         .arg(&script)
         .status()
-        .context("Nie udało się otworzyć aplikacji Terminal.")?;
-    ensure!(
-        status.success(),
-        "Nie udało się otworzyć aplikacji Terminal."
-    );
+        .context(t::terminal_app_failed())?;
+    ensure!(status.success(), t::terminal_app_failed());
     Ok(true)
 }
 
@@ -571,10 +533,7 @@ fn windows_script(command: &CommandLine) -> Result<String> {
     let program = command.program.to_string_lossy();
     let mut line = String::new();
     for part in std::iter::once(program.as_ref()).chain(command.args.iter().map(String::as_str)) {
-        ensure!(
-            !part.contains(['"', '\r', '\n']),
-            "Tego polecenia nie można bezpiecznie uruchomić w oknie cmd. Uruchom je samodzielnie."
-        );
+        ensure!(!part.contains(['"', '\r', '\n']), t::unsafe_for_cmd());
         if !line.is_empty() {
             line.push(' ');
         }
@@ -598,7 +557,7 @@ fn unix_script(command: &CommandLine) -> Result<String> {
     for (key, value) in &command.env {
         ensure!(
             !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
-            "Nieprawidłowa nazwa zmiennej środowiskowej."
+            t::invalid_variable()
         );
         script.push_str(&format!("export {key}={}\n", quote(value)));
     }
@@ -773,7 +732,7 @@ mod tests {
         };
         assert_eq!(
             format!("{:#}", result.unwrap_err()),
-            "Anulowano instalację."
+            "Installation cancelled."
         );
         assert_eq!(lines, ["fetching"]);
         assert!(!staging(&target).exists() && !target.exists());
@@ -789,7 +748,7 @@ mod tests {
         else {
             return;
         };
-        assert!(format!("{:#}", result.unwrap_err()).contains("Brak połączenia z rejestrem npm"));
+        assert!(format!("{:#}", result.unwrap_err()).contains("No connection to the npm registry"));
         assert_eq!(lines, ["npm error code ECONNREFUSED"]);
         assert!(!staging(&target).exists() && !target.exists());
 
@@ -797,7 +756,7 @@ mod tests {
         let (result, _, target, _dir) = fake_npm("console.log('added 0 packages')", None)
             .await
             .unwrap();
-        assert!(format!("{:#}", result.unwrap_err()).contains("brakuje pliku adaptera"));
+        assert!(format!("{:#}", result.unwrap_err()).contains("but the adapter file"));
         assert!(!staging(&target).exists() && !target.exists());
     }
 

@@ -34,7 +34,10 @@ pub fn stage(
         (
             "Better Code.app",
             "⌘+,",
-            "Status podpisu i notaryzacji znajdziesz w MACOS.txt.",
+            [
+                "MACOS.txt has the state of the signature and notarization.",
+                "Status podpisu i notaryzacji znajdziesz w MACOS.txt.",
+            ],
         )
     } else {
         let (executable, command) = if cfg!(windows) {
@@ -43,11 +46,35 @@ pub fn stage(
             ("better-code", "./better-code")
         };
         fs::copy(artifact, folder.join(executable))?;
-        (command, "Ctrl+,", "Ta wersja nie ma podpisu wydawcy.")
+        (
+            command,
+            "Ctrl+,",
+            [
+                "This version has no publisher signature.",
+                "Ta wersja nie ma podpisu wydawcy.",
+            ],
+        )
     };
 
+    let [signing_en, signing_pl] = signing;
+    // English first, as in the application, then the same in Polish.
     let readme = format!(
         "Better Code {version}
+
+1. Install Node.js 22 or newer with npm.
+2. Start {app} and open Settings → Providers ({shortcut}).
+3. Install the adapters of the agents you want and sign in with the providers' tools.
+
+Better Code is not affiliated with Anthropic, OpenAI or Kilo Code. Prompts go
+directly to the provider you choose, under its terms.
+
+{signing_en}
+
+Inter font: SIL Open Font License 1.1, text in LICENSE-Inter.txt.
+
+---
+
+Polski: język aplikacji zmienisz w Settings → General → Language.
 
 1. Zainstaluj Node.js 22 lub nowszy wraz z npm.
 2. Uruchom {app} i otwórz Ustawienia → Dostawcy ({shortcut}).
@@ -56,7 +83,7 @@ pub fn stage(
 Better Code nie jest powiązany z Anthropic, OpenAI ani Kilo Code. Prompty trafiają
 bezpośrednio do wybranego dostawcy na jego warunkach.
 
-{signing}
+{signing_pl}
 
 Czcionka Inter: SIL Open Font License 1.1, tekst w LICENSE-Inter.txt.
 "

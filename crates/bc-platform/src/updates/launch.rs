@@ -2,6 +2,7 @@
 //! Rust gets a chance to enter main. Only watch an outstanding upgrade.
 use super::{StartupAction, installer, recovery::failure_message};
 use anyhow::{Result, bail, ensure};
+use bc_i18n::platform as t;
 use std::{ffi::OsString, path::Path, process::Command, time::Duration};
 
 #[cfg(windows)]
@@ -56,7 +57,7 @@ pub(super) fn ui_command(exe: &Path, args: &[OsString]) -> Result<Option<Command
     ensure!(
         !exe.file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case(UI)),
-        "Nieprawidłowa nazwa programu startowego."
+        t::invalid_launcher()
     );
     let mut command = Command::new(exe.with_file_name(UI));
     command.args(args);
@@ -106,7 +107,7 @@ pub(super) fn supervise<G>(
                 if status.success() {
                     return Ok(());
                 }
-                break anyhow::anyhow!("Aplikacja zakończyła się błędem ({status}).");
+                break anyhow::anyhow!(t::app_failed(status));
             }
             // No timeout: a slow startup is not a failed startup. Once the
             // UI records its own attempt, leave it free to update on exit.

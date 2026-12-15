@@ -45,10 +45,10 @@ fn failure_message_announces_the_rollback_only_before_the_third_start() {
     let first = failure_message("0.4.0", 1);
     assert_eq!(
         first,
-        "Wersja 0.4.0 nie uruchomiła się. Uruchom Better Code ponownie."
+        "Version 0.4.0 failed to start. Start Better Code again."
     );
     let second = failure_message("0.4.0", 2);
-    assert!(second.contains("0.4.0") && second.contains("przywróci poprzednią wersję"));
+    assert!(second.contains("0.4.0") && second.contains("restore the previous version"));
 }
 
 fn lock(data: &Path) -> anyhow::Result<fs::File> {

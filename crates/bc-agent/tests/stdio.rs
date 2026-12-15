@@ -248,7 +248,7 @@ async fn nothing_reaches_the_agent_without_a_saved_prompt() {
     let Event::Disconnected(reason) = chat.event().await else {
         panic!("expected disconnect");
     };
-    assert!(reason.contains("Nie udało się zapisać"), "{reason}");
+    assert!(reason.contains("Could not save"), "{reason}");
     let mut line = String::new();
     let read = timeout(Duration::from_millis(200), chat.peer.read_line(&mut line)).await;
     assert!(
@@ -593,7 +593,7 @@ async fn a_refused_initial_mode_closes_the_session_before_the_prompt() {
     let set = chat.read().await;
     chat.send(json!({"jsonrpc":"2.0","id":set["id"],"error":{"code":-32603,"message":"nope"}}))
         .await;
-    assert!(matches!(chat.event().await, Event::Disconnected(reason) if reason.contains("trybu")));
+    assert!(matches!(chat.event().await, Event::Disconnected(reason) if reason.contains("mode")));
     let run = chat.stored().await.remove(0);
     assert_eq!(run.status, RunStatus::Interrupted);
 }
@@ -1191,7 +1191,7 @@ async fn a_tool_without_content_asks_with_its_arguments_and_does_not_store_them(
         arguments.contains(r#""title": "only-in-memory""#),
         "{arguments}"
     );
-    assert!(arguments.contains("(skrócono)") && arguments.len() < 4 * 1024 + 100);
+    assert!(arguments.contains("(shortened)") && arguments.len() < 4 * 1024 + 100);
     assert!(request.answer("allow"));
     assert_eq!(chat.read().await["id"], 7);
     assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
@@ -1281,7 +1281,7 @@ async fn a_silent_agent_is_still_disconnected() {
     let Event::Disconnected(reason) = chat.event().await else {
         panic!("expected disconnect");
     };
-    assert!(reason.contains("Brak aktywności"), "{reason}");
+    assert!(reason.contains("No activity"), "{reason}");
 }
 
 #[tokio::test]
@@ -1764,9 +1764,7 @@ async fn a_failed_write_keeps_the_message_from_the_agent() {
     assert!(added.unwrap().accepted);
     chat.store.fail_commits();
     chat.session.check_queue();
-    assert!(
-        matches!(chat.event().await, Event::Disconnected(reason) if reason.contains("zapisać"))
-    );
+    assert!(matches!(chat.event().await, Event::Disconnected(reason) if reason.contains("save")));
     let mut line = String::new();
     let read = timeout(Duration::from_millis(100), chat.peer.read_line(&mut line)).await;
     assert!(!matches!(read, Ok(Ok(n)) if n > 0), "agent got {line}");

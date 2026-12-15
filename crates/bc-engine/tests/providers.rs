@@ -3,7 +3,7 @@ use anyhow::Result;
 use bc_engine::{
     AgentDriver, AuthKind, AuthMethod, Command, EngineHandle, Event, InstallEvent, InstallPlan,
     LoginOutcome, LogoutOutcome, MemoryStore, Picks, Profile, ProviderState, ProviderStatus,
-    Providers, SessionPlan, SignInCheck, SignInReply, Workdir, providers::DISABLED,
+    Providers, SessionPlan, SignInCheck, SignInReply, Workdir,
 };
 use futures::future::BoxFuture;
 use std::{sync::Arc, time::Duration};
@@ -67,7 +67,7 @@ impl Providers for FakeProviders {
         Box::pin(async move {
             output.send("added 14 packages".into()).await?;
             let _ = cancel.await;
-            anyhow::bail!("Anulowano instalację.")
+            anyhow::bail!("Installation cancelled.")
         })
     }
     /// Waits for the browser for ever; `SIGNING_IN` is held meanwhile.
@@ -125,7 +125,7 @@ async fn a_disabled_provider_is_not_probed_or_started() {
         .unwrap()
         .unwrap();
     assert!(session.apply(&event));
-    assert!(matches!(event, Event::Disconnected(reason) if reason == DISABLED));
+    assert!(matches!(event, Event::Disconnected(reason) if reason.contains("turned off")));
     assert!(session.closed());
 
     engine
@@ -152,7 +152,7 @@ async fn installation_streams_output_and_stops_on_cancel() {
     install.cancel();
     assert_eq!(
         next(&mut install).await,
-        InstallEvent::Finished(Err("Anulowano instalację.".into()))
+        InstallEvent::Finished(Err("Installation cancelled.".into()))
     );
 }
 

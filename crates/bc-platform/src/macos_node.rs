@@ -1,5 +1,6 @@
 //! Finder and Dock launches may omit user-installed tools from PATH.
 use anyhow::{Context, Result};
+use bc_i18n::platform as t;
 use std::{
     env::{join_paths, split_paths},
     ffi::{OsStr, OsString},
@@ -41,7 +42,7 @@ pub(super) fn resolve(
             .max_by_key(|(version, _)| *version)
             .map(|(_, dir)| dir)
     })
-    .context("Nie znaleziono Node.js. Zainstaluj Node.js 22+ lub uruchom Better Code z terminala z dostępnym poleceniem node.")?;
+    .context(t::node_missing_mac())?;
     let node = fallback.join("node");
     // Some tools launched by the adapter use #!/usr/bin/env node.
     dirs.push(fallback);

@@ -104,7 +104,7 @@ fn kilo_keys_require_a_reviewed_adapter_and_cannot_redirect_the_gateway() {
         let key = AdapterKey::read(&store, KILO).unwrap().unwrap();
         let command = CommandWrap::with_new("missing-better-code-adapter-test", |_| {});
         let error = spawn_adapter(command, Some(&key)).unwrap_err();
-        assert!(error.to_string().contains("bez adresu serwera"));
+        assert!(error.to_string().contains("without a server address"));
         assert!(!format!("{error:?}").contains(url));
     }
 }

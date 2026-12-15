@@ -10,6 +10,7 @@ use bc_engine::{
     DisabledReason, DownloadEvent, Schedule, UpdateError, UpdateMode, UpdateSource, UpdateSummary,
     Updates, updates::UpdateInstaller,
 };
+use bc_i18n::platform as t;
 use bc_update::{
     ARCHIVE_INSTALLATION, MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VELOPACK_INSTALLATION,
     VerifiedManifest, VerifyError, verify_manifest,
@@ -259,7 +260,7 @@ impl GitHubSource {
         self.http
             .get_or_init(|| {
                 client::Http::new(self.config.allow_loopback_http)
-                    .map_err(|_| "brak certyfikatów systemowych".to_owned())
+                    .map_err(|_| t::no_system_certificates().to_owned())
             })
             .as_ref()
             .map_err(|error| UpdateError::Network(error.clone()))
@@ -307,11 +308,9 @@ impl GitHubSource {
         }
         let body = client::read_limited(response, RELEASE_LIMIT).await?;
         let release: Value = serde_json::from_slice(&body)
-            .map_err(|_| UpdateError::Network("nieprawidłowa odpowiedź GitHuba".into()))?;
+            .map_err(|_| UpdateError::Network(t::invalid_github_response().into()))?;
         let Some(release) = GitHubRelease::parse(&release) else {
-            return Err(UpdateError::Network(
-                "nieprawidłowa odpowiedź GitHuba".into(),
-            ));
+            return Err(UpdateError::Network(t::invalid_github_response().into()));
         };
         // Skip what can never apply before downloading anything else.
         if release.draft || release.prerelease {
@@ -363,17 +362,13 @@ impl GitHubSource {
         let asset = release
             .asset(package.name())
             .filter(|asset| asset.size == package.size())
-            .ok_or_else(|| {
-                UpdateError::Verification("paczka nie zgadza się z manifestem".into())
-            })?;
+            .ok_or_else(|| UpdateError::Verification(t::package_mismatch().into()))?;
         let index_url = match verified.index() {
             Some(index) => Some(
                 release
                     .asset(index.name())
                     .filter(|asset| asset.size == index.size())
-                    .ok_or_else(|| {
-                        UpdateError::Verification("indeks nie zgadza się z manifestem".into())
-                    })?
+                    .ok_or_else(|| UpdateError::Verification(t::index_mismatch().into()))?
                     .url
                     .clone(),
             ),

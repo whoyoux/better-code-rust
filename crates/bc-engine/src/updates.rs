@@ -6,6 +6,7 @@
 //! through an [`UpdateSource`]. Installing goes through an
 //! [`UpdateInstaller`], only from `Ready` and only when nothing in
 //! [`Activity`] defers it.
+use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use std::{
     fmt,
@@ -67,10 +68,10 @@ pub enum DisabledReason {
 impl fmt::Display for DisabledReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::DevelopmentBuild => "Wersja deweloperska nie pobiera aktualizacji.",
-            Self::NoTrustedKey => "Aktualizacje są wyłączone: brak przypiętego klucza podpisu.",
-            Self::UnsupportedPlatform => "Brak paczek aktualizacji dla tego systemu.",
-            Self::NoDataDirectory => "Brak katalogu danych na pobrane aktualizacje.",
+            Self::DevelopmentBuild => t::development_build(),
+            Self::NoTrustedKey => t::no_trusted_key(),
+            Self::UnsupportedPlatform => t::no_packages(),
+            Self::NoDataDirectory => t::no_data_folder(),
         })
     }
 }
@@ -90,12 +91,10 @@ pub enum UpdateError {
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Network(detail) => write!(f, "Nie udało się sprawdzić aktualizacji: {detail}"),
-            Self::RateLimited { .. } => {
-                f.write_str("GitHub tymczasowo ogranicza zapytania. Spróbujemy później.")
-            }
-            Self::Verification(detail) => write!(f, "Aktualizacja odrzucona: {detail}"),
-            Self::Storage(detail) => write!(f, "Nie można zapisać aktualizacji: {detail}"),
+            Self::Network(detail) => f.write_str(&t::check_failed(detail)),
+            Self::RateLimited { .. } => f.write_str(t::rate_limited()),
+            Self::Verification(detail) => f.write_str(&t::update_rejected(detail)),
+            Self::Storage(detail) => f.write_str(&t::update_not_stored(detail)),
         }
     }
 }
@@ -180,16 +179,14 @@ impl Activity {
 
 impl fmt::Display for DeferReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::ActiveTurns(1) => f.write_str("Agent wciąż pracuje nad odpowiedzią."),
-            Self::ActiveTurns(n) => write!(f, "Agenci wciąż pracują w {n} rozmowach."),
-            Self::PendingApprovals(1) => f.write_str("Agent czeka na Twoją zgodę."),
-            Self::PendingApprovals(n) => write!(f, "{n} prośby o zgodę czekają na decyzję."),
-            Self::LiveQueues(1) => f.write_str("Kolejka ma jeszcze wiadomości do wysłania."),
-            Self::LiveQueues(n) => {
-                write!(f, "Kolejki w {n} rozmowach mają wiadomości do wysłania.")
-            }
-        }
+        f.write_str(&match *self {
+            Self::ActiveTurns(1) => t::agent_answering().to_owned(),
+            Self::ActiveTurns(n) => t::agents_answering(n as u64),
+            Self::PendingApprovals(1) => t::agent_asks().to_owned(),
+            Self::PendingApprovals(n) => t::agents_ask(n as u64),
+            Self::LiveQueues(1) => t::queue_waiting().to_owned(),
+            Self::LiveQueues(n) => t::queues_waiting(n as u64),
+        })
     }
 }
 
@@ -972,6 +969,23 @@ mod tests {
         assert!(installer.calls.lock().unwrap().is_empty());
         for reason in &reasons {
             assert!(!reason.to_string().is_empty());
+        }
+        let polish =
+            |reason: DeferReason| bc_i18n::with_lang(bc_i18n::Lang::Polish, || reason.to_string());
+        for (n, english, text) in [
+            (
+                2,
+                "2 requests wait for your permission.",
+                "2 prośby o zgodę czekają na decyzję.",
+            ),
+            (
+                5,
+                "5 requests wait for your permission.",
+                "5 próśb o zgodę czeka na decyzję.",
+            ),
+        ] {
+            assert_eq!(DeferReason::PendingApprovals(n).to_string(), english);
+            assert_eq!(polish(DeferReason::PendingApprovals(n)), text);
         }
         let waiting = Activity {
             pending_approvals: 1,

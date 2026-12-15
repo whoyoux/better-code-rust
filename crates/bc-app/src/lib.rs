@@ -1,4 +1,5 @@
 use bc_engine::{EngineHandle, Launcher, MemoryStore, StateStore};
+use bc_i18n::app as t;
 use std::sync::Arc;
 
 pub mod providers;
@@ -21,9 +22,7 @@ pub fn open_store() -> (Arc<dyn StateStore>, Option<String>) {
         Ok(store) => (Arc::new(store), None),
         Err(error) => (
             Arc::new(MemoryStore::default()),
-            Some(format!(
-                "Rozmowy z tego okna nie zostaną zapisane. {error:#}"
-            )),
+            Some(t::chats_not_saved(&error)),
         ),
     }
 }

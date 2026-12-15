@@ -7,6 +7,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use bc_engine::ReadyUpdate;
+use bc_i18n::platform as t;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,10 +32,7 @@ fn normal(warning: Option<String>) -> StartupAction {
 }
 
 fn digest(path: &Path) -> Result<String> {
-    ensure!(
-        fs::symlink_metadata(path)?.is_file(),
-        "Nieprawidłowy plik bazy."
-    );
+    ensure!(fs::symlink_metadata(path)?.is_file(), t::invalid_database());
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 65536];
@@ -59,12 +57,12 @@ fn unchanged(data: &Path, hash: &str) -> Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         ensure!(
             !data.join(format!("state.db{suffix}")).try_exists()?,
-            "Baza zawiera dziennik. Zachowano obie wersje do naprawy."
+            t::database_has_wal()
         );
     }
     ensure!(
         digest(&data.join("state.db"))? == hash,
-        "Baza zmieniła się po rozpoczęciu aktualizacji. Zachowano obie wersje do naprawy."
+        t::database_changed()
     );
     Ok(())
 }
@@ -101,11 +99,13 @@ impl Confirmation {
     pub fn confirm(mut self, promote: impl FnOnce() -> Result<()>) -> Result<()> {
         unchanged(
             &self.data,
-            self.attempt["sha256"].as_str().context("Brak sumy bazy.")?,
+            self.attempt["sha256"]
+                .as_str()
+                .context(t::no_database_hash())?,
         )?;
         ensure!(
             self.data.join("update-trial.db").is_file(),
-            "Brak próbnej bazy."
+            t::no_trial_database()
         );
         self.attempt["promoting"] = true.into();
         self.save()?;
@@ -124,9 +124,7 @@ pub(super) async fn cache_previous(config: &UpdateConfig) -> Result<(), UpdateEr
     if !fs::symlink_metadata(&root).map_err(storage)?.is_dir()
         || root.join("attempt.json").try_exists().map_err(storage)?
     {
-        return Err(UpdateError::Storage(
-            "Nie można przygotować katalogu odzyskiwania.".into(),
-        ));
+        return Err(UpdateError::Storage(t::recovery_folder_failed().into()));
     }
     let previous = GitHubSource::new(UpdateConfig {
         installed: Version::new(0, 0, 0),
@@ -144,11 +142,7 @@ pub(super) async fn cache_previous(config: &UpdateConfig) -> Result<(), UpdateEr
         .check_release()
         .await?
         .filter(|o| o.verified.version() == &config.installed)
-        .ok_or_else(|| {
-            UpdateError::Verification(
-                "Brak podpisanej kopii bieżącej wersji do odzyskiwania.".into(),
-            )
-        })?;
+        .ok_or_else(|| UpdateError::Verification(t::no_signed_copy().into()))?;
     download::package(
         previous.http()?,
         &previous.config.directory,
@@ -191,23 +185,14 @@ fn recovery_package(expected: &Expected, from: &Version, name: &str) -> Result<C
 }
 
 pub(super) fn stage(expected: &Expected, target: &Version) -> Result<()> {
-    let data = expected
-        .directory
-        .parent()
-        .context("Brak katalogu danych.")?;
+    let data = expected.directory.parent().context(t::no_data_folder())?;
     let root = data.join("recovery");
-    ensure!(
-        fs::symlink_metadata(&root)?.is_dir(),
-        "Brak kopii poprzedniej wersji."
-    );
+    ensure!(fs::symlink_metadata(&root)?.is_dir(), t::no_previous_copy());
     ensure!(
         !root.join("attempt.json").try_exists()?,
-        "Trwa poprzednia aktualizacja."
+        t::update_running()
     );
-    ensure!(
-        !blocked(&expected.directory, target)?,
-        "Zablokowano wadliwe wydanie."
-    );
+    ensure!(!blocked(&expected.directory, target)?, t::release_blocked());
     let name = String::from_utf8(installer::read_file(&root.join("package-name"), 1024)?)?;
     recovery_package(expected, &expected.installed, &name)?;
     let db = data.join("state.db");
@@ -221,10 +206,7 @@ pub(super) fn stage(expected: &Expected, target: &Version) -> Result<()> {
     std::io::copy(&mut File::open(db)?, &mut output)?;
     output.sync_all()?;
     drop(output);
-    ensure!(
-        digest(&snapshot)? == hash,
-        "Nie udało się potwierdzić kopii bazy."
-    );
+    ensure!(digest(&snapshot)? == hash, t::copy_unconfirmed());
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos()
@@ -250,11 +232,9 @@ pub(super) fn blocked(directory: &Path, version: &Version) -> std::io::Result<bo
 /// start restores the previous version.
 pub(super) fn failure_message(version: &str, starts: u64) -> String {
     if starts >= 2 {
-        format!(
-            "Wersja {version} znowu się nie uruchomiła. Następne uruchomienie Better Code przywróci poprzednią wersję."
-        )
+        t::failed_again(version)
     } else {
-        format!("Wersja {version} nie uruchomiła się. Uruchom Better Code ponownie.")
+        t::failed_once(version)
     }
 }
 
@@ -292,7 +272,7 @@ pub fn begin_startup(data: &Path, version: &str) -> Result<StartupAction> {
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = version;
-    anyhow::bail!("Dokończ aktualizację w zainstalowanej wersji Better Code.")
+    anyhow::bail!(t::finish_update())
 }
 
 pub(super) fn begin(
@@ -303,32 +283,28 @@ pub(super) fn begin(
     let root = data.join("recovery");
     ensure!(
         fs::symlink_metadata(&root)?.is_dir(),
-        "Katalog odzyskiwania jest nieprawidłowy."
+        t::invalid_recovery_folder()
     );
     let bytes = installer::read_file(&root.join("attempt.json"), 4096)?;
     let mut state = Confirmation {
         data: data.to_owned(),
         attempt: serde_json::from_slice(&bytes)?,
     };
-    let field = |key: &str| {
-        state.attempt[key]
-            .as_str()
-            .context("Nieprawidłowy znacznik aktualizacji.")
-    };
+    let field = |key: &str| state.attempt[key].as_str().context(t::invalid_marker());
     let from = Version::parse(field("from")?)?;
     let to = Version::parse(field("to")?)?;
     ensure!(
         from < to && !field("id")?.is_empty(),
-        "Nieprawidłowy kierunek aktualizacji."
+        t::invalid_direction()
     );
     if state.attempt["promoting"]
         .as_bool()
-        .context("Brak fazy próby.")?
+        .context(t::no_trial_phase())?
         && !data.join("update-trial.db").try_exists()?
     {
         ensure!(
             expected.installed == to && data.join("state.db").is_file(),
-            "Podmiana bazy wymaga naprawy."
+            t::swap_needs_repair()
         );
         state.finish()?;
         return Ok(normal(None));
@@ -337,26 +313,21 @@ pub(super) fn begin(
     unchanged(data, hash)?;
     if expected.installed == from {
         let warning = if blocked(&expected.directory, &to)? {
-            format!(
-                "Wersja {to} nie uruchomiła się. Przywrócono {from} i zablokowano wadliwą aktualizację."
-            )
+            t::rolled_back(&to, &from)
         } else {
-            format!("Nie udało się zainstalować wersji {to}.")
+            t::version_not_installed(&to)
         };
         state.finish()?;
         return Ok(normal(Some(warning)));
     }
-    ensure!(
-        expected.installed == to,
-        "Próba aktualizacji dotyczy innej wersji."
-    );
+    ensure!(expected.installed == to, t::other_version());
     let starts = state.attempt["starts"]
         .as_u64()
-        .context("Brak licznika prób.")?;
+        .context(t::no_attempt_count())?;
     if starts >= 2 {
         ensure!(
             digest(&root.join("snapshot.db"))? == hash,
-            "Uszkodzona kopia bazy."
+            t::damaged_copy()
         );
         let checked = recovery_package(expected, &from, field("package")?)?;
         let marker = root.join(format!("blocked-v{to}"));

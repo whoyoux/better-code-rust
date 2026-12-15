@@ -1,5 +1,6 @@
 //! Read-only access to the selected workspace. Run filesystem operations off the UI thread.
 
+use bc_i18n::platform as t;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use cap_std::{ambient_authority, time::SystemTime};
@@ -84,7 +85,7 @@ impl DocumentService {
         if !root.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the workspace root must be absolute",
+                t::root_not_absolute(),
             ));
         }
         let root = Dir::open_ambient_dir(root, ambient_authority())?;
@@ -135,7 +136,7 @@ impl DocumentService {
         if expected.workspace_id != self.workspace_id || expected.path != path {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the revision belongs to another document",
+                t::foreign_revision(),
             ));
         }
         match self.read_relative(path) {
@@ -177,7 +178,7 @@ impl DocumentService {
         if before != after || after != current || after.len != bytes.len() as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "the document changed while it was being read",
+                t::changed_while_read(),
             ));
         }
 
@@ -261,19 +262,14 @@ fn reject_reparse_point(file: &std::fs::File) -> io::Result<()> {
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "workspace paths cannot use reparse points",
+            t::no_reparse_points(),
         ));
     }
     Ok(())
 }
 
 fn workspace_relative(path: &Path) -> io::Result<PathBuf> {
-    let invalid_path = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a valid workspace-relative path without parent components",
-        )
-    };
+    let invalid_path = || io::Error::new(io::ErrorKind::InvalidInput, t::relative_path_expected());
     let mut relative = PathBuf::new();
     for component in path.components() {
         match component {
@@ -297,7 +293,7 @@ fn not_regular_file(directory: bool) -> io::Error {
     } else {
         io::ErrorKind::InvalidInput
     };
-    io::Error::new(kind, "the path must name a regular file")
+    io::Error::new(kind, t::regular_file_expected())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

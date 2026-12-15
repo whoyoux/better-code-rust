@@ -1,6 +1,7 @@
 //! Native launch policy, separate from ACP and the UI.
 use anyhow::{Context, Result, ensure};
 use bc_engine::{Launcher, Process, Profile, Workdir};
+use bc_i18n::platform as t;
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::process::Stdio;
 
@@ -19,7 +20,7 @@ pub fn config_dir() -> Result<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("BETTER_CODE_DATA_DIR") {
         return Ok(std::path::PathBuf::from(dir).join("config"));
     }
-    let base = directories::BaseDirs::new().context("Brak katalogu konfiguracji.")?;
+    let base = directories::BaseDirs::new().context(t::no_config_folder())?;
     let config = base.config_dir();
     Ok(if cfg!(target_os = "macos") {
         config.join("BetterCode/config")
@@ -52,36 +53,13 @@ fn language_in(config: &std::path::Path) -> bc_i18n::Lang {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
-mod language_tests {
-    use super::language_in;
-    use bc_i18n::Lang;
-
-    #[test]
-    fn only_a_valid_choice_changes_the_language() {
-        let config = tempfile::tempdir().unwrap();
-        assert_eq!(language_in(config.path()), Lang::English);
-        for (text, lang) in [
-            (r#"{"language":"pl"}"#, Lang::Polish),
-            (r#"{"language":"en"}"#, Lang::English),
-            (r#"{"language":"de"}"#, Lang::English),
-            (r#"{"language":1}"#, Lang::English),
-            ("{}", Lang::English),
-            ("{broken", Lang::English),
-        ] {
-            std::fs::write(config.path().join("settings.json"), text).unwrap();
-            assert_eq!(language_in(config.path()), lang, "{text}");
-        }
-    }
-}
-
 /// Where `state.db` lives (the plan's `data` directory). `BETTER_CODE_DATA_DIR`
 /// overrides it, e.g. for a disposable profile.
 pub fn data_dir() -> Result<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("BETTER_CODE_DATA_DIR") {
         return Ok(dir.into());
     }
-    let base = directories::BaseDirs::new().context("Brak katalogu danych użytkownika.")?;
+    let base = directories::BaseDirs::new().context(t::no_user_data_folder())?;
     let local = base.data_local_dir();
     Ok(if cfg!(any(windows, target_os = "macos")) {
         local.join("BetterCode/data")
@@ -112,15 +90,14 @@ fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
         Workdir::Project(path) => {
             ensure!(
                 path.is_absolute() && path.is_dir(),
-                "Folder projektu {} nie istnieje.",
-                path.display()
+                t::project_missing(path.display())
             );
             Ok(path.clone())
         }
         Workdir::Scratch(thread) => {
             let path = scratch_dir(*thread)?;
             std::fs::create_dir_all(&path)
-                .with_context(|| format!("Nie można utworzyć katalogu {}.", path.display()))?;
+                .with_context(|| t::folder_not_created(path.display()))?;
             Ok(path)
         }
     }
@@ -154,16 +131,10 @@ impl LocalLauncher {
     ) -> Result<Process> {
         let directory = working_directory(workdir)?;
         let node = providers::find_node().map_err(providers::node_error)?;
-        let adapter = providers::find_adapter(profile)?.with_context(|| {
-            format!(
-                "Brak adaptera {}. Otwórz Ustawienia → Dostawcy i zainstaluj adapter.",
-                profile.name
-            )
-        })?;
+        let adapter =
+            providers::find_adapter(profile)?.with_context(|| t::adapter_missing(profile.name))?;
         if key.is_some() && !profile.supports_api_key_version(adapter.version(profile).as_deref()) {
-            anyhow::bail!(
-                "Aby użyć klucza API, zainstaluj obsługiwaną wersję adaptera w Ustawieniach → Dostawcy."
-            );
+            anyhow::bail!(t::adapter_for_key());
         }
         let mut command = CommandWrap::with_new(&node.program, |cmd| {
             node.apply_path(cmd);
@@ -185,9 +156,9 @@ impl LocalLauncher {
         providers::hidden(&mut command);
 
         let mut child = ChildGuard(secrets::spawn_adapter(command, key.as_ref())?);
-        let input = child.0.stdin().take().context("Brak stdin")?;
-        let output = child.0.stdout().take().context("Brak stdout")?;
-        let mut errors = child.0.stderr().take().context("Brak stderr")?;
+        let input = child.0.stdin().take().context(t::no_stdin())?;
+        let output = child.0.stdout().take().context(t::no_stdout())?;
+        let mut errors = child.0.stderr().take().context(t::no_stderr())?;
         // Never block a verbose child or persist credentials from its diagnostics.
         tokio::spawn(async move {
             let _ = tokio::io::copy(&mut errors, &mut tokio::io::sink()).await;
@@ -198,5 +169,28 @@ impl LocalLauncher {
             output: secrets::protect_output(output, key),
             exit: Box::pin(async move { child.0.wait().await }),
         })
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::language_in;
+    use bc_i18n::Lang;
+
+    #[test]
+    fn only_a_valid_choice_changes_the_language() {
+        let config = tempfile::tempdir().unwrap();
+        assert_eq!(language_in(config.path()), Lang::English);
+        for (text, lang) in [
+            (r#"{"language":"pl"}"#, Lang::Polish),
+            (r#"{"language":"en"}"#, Lang::English),
+            (r#"{"language":"de"}"#, Lang::English),
+            (r#"{"language":1}"#, Lang::English),
+            ("{}", Lang::English),
+            ("{broken", Lang::English),
+        ] {
+            std::fs::write(config.path().join("settings.json"), text).unwrap();
+            assert_eq!(language_in(config.path()), lang, "{text}");
+        }
     }
 }

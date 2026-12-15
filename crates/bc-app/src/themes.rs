@@ -1,5 +1,6 @@
 //! Read the user's configuration before launching GPUI, never from a project.
 use anyhow::{Context, Result, ensure};
+use bc_i18n::app as t;
 use bc_theme::{Appearance, Json, Overrides, Source, ThemeStore};
 use bc_ui::{Reloaded, ThemeFiles};
 use std::fs;
@@ -14,10 +15,7 @@ fn read(path: &Path) -> Result<String> {
     fs::File::open(path)?
         .take(MAX_FILE_BYTES + 1)
         .read_to_string(&mut buffer)?;
-    ensure!(
-        buffer.len() as u64 <= MAX_FILE_BYTES,
-        "Plik przekracza 256 KiB."
-    );
+    ensure!(buffer.len() as u64 <= MAX_FILE_BYTES, t::file_over_limit());
     Ok(buffer)
 }
 
@@ -50,7 +48,7 @@ fn collect_sources(config: &Path) -> (Vec<Source>, Vec<String>, bool) {
             continue;
         }
         if files.len() >= MAX_THEMES {
-            problems.push("themes: Przekroczono limit 128 motywów.".into());
+            problems.push(t::too_many_themes().into());
             break;
         }
         match read(&path) {
@@ -66,10 +64,10 @@ pub(crate) fn read_settings(config: &Path) -> Result<Option<Json>> {
     let path = config.join("settings.json");
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        other => ensure!(other?.is_file(), "Oczekiwano pliku settings.json."),
+        other => ensure!(other?.is_file(), t::settings_not_file()),
     }
     let settings = bc_theme::parse_json("settings.json", &read(&path)?)?;
-    ensure!(settings.is_object(), "settings.json musi zawierać obiekt.");
+    ensure!(settings.is_object(), t::settings_not_object());
     Ok(Some(settings))
 }
 
@@ -81,7 +79,7 @@ fn overrides(settings: &Json) -> Result<Overrides> {
                 .into_iter()
                 .next()
                 .map(anyhow::Error::new)
-                .unwrap_or_else(|| anyhow::anyhow!("Błędne pole theme_overrides."))
+                .unwrap_or_else(|| anyhow::anyhow!(t::bad_overrides()))
         }),
     }
 }
@@ -94,7 +92,7 @@ pub fn load(config: &Path) -> Result<ThemeStore> {
     let settings = read_settings(config)?;
     let selected = settings.as_ref().and_then(|settings| settings.get("theme"));
     if let Some(selected) = selected {
-        ensure!(selected.is_object(), "Pole theme musi zawierać obiekt.");
+        ensure!(selected.is_object(), t::theme_not_object());
     }
     let (files, issues, _) = collect_sources(config);
     if selected.is_some()
@@ -106,9 +104,7 @@ pub fn load(config: &Path) -> Result<ThemeStore> {
     if let Some(selected) = selected {
         for (slot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
             if let Some(value) = selected.get(slot) {
-                let id = value
-                    .as_str()
-                    .with_context(|| format!("Brak identyfikatora theme.{slot}"))?;
+                let id = value.as_str().with_context(|| t::theme_id_missing(slot))?;
                 if let Err(error) = themes.select(appearance, id) {
                     return match problems.first() {
                         Some(problem) => {
@@ -159,13 +155,11 @@ pub fn reload(config: &Path, current: ThemeStore) -> (ThemeStore, Vec<String>) {
                             problems.push(format!("settings.json: theme.{slot}: {problem}"));
                         }
                     }
-                    None => problems.push(format!(
-                        "settings.json: theme.{slot}: Oczekiwano identyfikatora motywu."
-                    )),
+                    None => problems.push(t::theme_id_expected(slot)),
                 }
             }
         }
-        Some(_) => problems.push("settings.json: theme: Pole musi zawierać obiekt.".into()),
+        Some(_) => problems.push(t::theme_field_not_object().into()),
     }
     match overrides(&settings) {
         Ok(overrides) => themes.set_overrides(overrides),
@@ -211,7 +205,7 @@ pub fn save_selection(config: &Path, appearance: Appearance, id: &str) -> Result
         if let Some(selected) = settings.get("theme") {
             ensure!(
                 selected.is_object() || selected.is_null(),
-                "Pole theme musi zawierać obiekt."
+                t::theme_not_object()
             );
         }
         let slot = match appearance {

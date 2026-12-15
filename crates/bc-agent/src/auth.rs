@@ -2,6 +2,7 @@
 //! trial `session/new`, `authenticate` and `logout`. Each call uses its own
 //! short-lived adapter process and never sends a prompt. Tokens and codes stay
 //! with the agent; account details in replies are never read.
+use bc_i18n::agent as t;
 use std::{path::Path, time::Duration};
 
 use agent_client_protocol::{
@@ -90,7 +91,7 @@ pub async fn inspect(
     let Reply::Inspected(init, session) =
         run(launcher, profile, folder, Action::Inspect { deep }).await?
     else {
-        bail!("Nieoczekiwana odpowiedź adaptera.");
+        bail!(t::unexpected_reply());
     };
     Ok(Inspection {
         methods: methods(&init, profile, adapter),
@@ -111,7 +112,7 @@ pub async fn authenticate(
     method: &str,
 ) -> Result<()> {
     if method == "api-key" {
-        bail!("Użyj pola „Klucz API” w ustawieniach dostawcy.");
+        bail!(t::use_key_field());
     }
     run(
         launcher,
@@ -152,8 +153,8 @@ async fn run(
         });
     let mut exit = process.exit;
     let result = tokio::select! {
-        status = &mut exit => bail!("Adapter {} zakończył pracę ({}).", profile.name, status?),
-        result = client => result.map_err(|_| anyhow::anyhow!("Utracono połączenie ACP z {}.", profile.name))?,
+        status = &mut exit => bail!(t::adapter_exited(profile.name, status?)),
+        result = client => result.map_err(|_| anyhow::anyhow!(t::acp_lost(profile.name)))?,
     };
     // The adapter ends when its input closes. Waiting lets the caller remove
     // its working folder, which Windows keeps locked while the process runs.
@@ -168,7 +169,7 @@ async fn talk(cx: &ConnectionTo<Agent>, cwd: &Path, action: Action) -> Result<Re
             .block_task(),
     )
     .await
-    .context("Adapter nie odpowiedział na initialize w ciągu 30 s.")?
+    .context(t::initialize_timeout())?
     .map_err(crate::explain)?;
     match action {
         Action::Inspect { deep } => {
@@ -180,7 +181,7 @@ async fn talk(cx: &ConnectionTo<Agent>, cwd: &Path, action: Action) -> Result<Re
                 )
                 .await;
                 Some(match opened {
-                    Err(_) => SessionProbe::Failed("Agent nie otworzył sesji w ciągu 45 s.".into()),
+                    Err(_) => SessionProbe::Failed(t::session_timeout().into()),
                     Ok(Ok(_)) => SessionProbe::Opened,
                     Ok(Err(error)) if error.code == ErrorCode::AUTH_REQUIRED => {
                         SessionProbe::AuthRequired
@@ -200,7 +201,7 @@ async fn talk(cx: &ConnectionTo<Agent>, cwd: &Path, action: Action) -> Result<Re
                     .block_task(),
             )
             .await
-            .context("Logowanie nie zakończyło się w ciągu 10 minut.")?
+            .context(t::sign_in_timeout())?
             .map_err(crate::explain)?;
             Ok(Reply::Done)
         }
@@ -212,7 +213,7 @@ async fn talk(cx: &ConnectionTo<Agent>, cwd: &Path, action: Action) -> Result<Re
                     .block_task(),
             )
             .await
-            .context("Adapter nie potwierdził wylogowania w ciągu 30 s.")?
+            .context(t::sign_out_timeout())?
             .map_err(crate::explain)?;
             Ok(Reply::Done)
         }

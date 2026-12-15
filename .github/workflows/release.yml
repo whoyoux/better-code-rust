@@ -187,7 +187,7 @@ jobs:
         run: |
           ls -l dist
           if [[ "$PRERELEASE" == true ]]; then
-            echo "Wersja testowa. Aplikacja nie proponuje jej jako aktualizacji." > notes.md
+            echo "Test version. The application does not offer it as an update. / Wersja testowa. Aplikacja nie proponuje jej jako aktualizacji." > notes.md
             echo >> notes.md
             kind=(--prerelease)
           else
@@ -199,6 +199,19 @@ jobs:
             kind=(--latest)
           fi
           cat >> notes.md <<'NOTES'
+          Better Code keeps its data on your computer. The macOS application is signed
+          with a Developer ID Application certificate and notarized by Apple.
+          The Windows and Linux packages have no publisher signature.
+
+          Install Node.js 22+ with npm. In the application open Settings → Providers,
+          install the ACP adapters you want and sign in with the providers' tools.
+          The archives contain `README.txt`. The `.sha256` files are checksums.
+          On macOS move the unpacked application to a writable Applications folder.
+          On Linux make the `.AppImage` file executable. These two versions install
+          updates after they close. Replace the tar.gz and Windows ZIP versions by hand.
+
+          ---
+
           Better Code zapisuje dane lokalnie. Aplikacja dla macOS ma podpis
           Developer ID Application i potwierdzoną notaryzację Apple.
           Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
@@ -212,10 +225,10 @@ jobs:
           wymagają ręcznej podmiany.
           NOTES
           if compgen -G "dist/*-Setup.exe" > /dev/null; then
-            echo "Plik \`*-Setup.exe\` instaluje Better Code dla Windows bez uprawnień administratora, z aktualizacjami po zamknięciu aplikacji. Pliki \`*-full.nupkg\` i \`releases.*.json\` służą aktualizacjom." >> notes.md
+            echo "\`*-Setup.exe\` installs Better Code for Windows without administrator rights and updates it after it closes. \`*-full.nupkg\` and \`releases.*.json\` serve updates. / Plik \`*-Setup.exe\` instaluje Better Code dla Windows bez uprawnień administratora, z aktualizacjami po zamknięciu aplikacji. Pliki \`*-full.nupkg\` i \`releases.*.json\` służą aktualizacjom." >> notes.md
           fi
           if [[ -f dist/update-v1.json ]]; then
-            echo "Pliki \`update-v1.json\` i \`update-v1.json.sig\` to podpisany manifest aktualizacji." >> notes.md
+            echo "\`update-v1.json\` and \`update-v1.json.sig\` are the signed update manifest. / Pliki \`update-v1.json\` i \`update-v1.json.sig\` to podpisany manifest aktualizacji." >> notes.md
           fi
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \

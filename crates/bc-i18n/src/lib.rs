@@ -57,7 +57,14 @@ macro_rules! messages {
     };
 }
 
+pub mod agent;
+pub mod app;
+pub mod engine;
+pub mod platform;
+pub mod store;
+pub mod theme;
 pub mod ui;
+pub mod update;
 
 /// A language of the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

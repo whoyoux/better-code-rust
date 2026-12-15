@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use bc_engine::{DisabledReason, MemoryStore, StateStore, UpdateError, Updates};
+use bc_i18n::app as t;
 use bc_platform::updates::{StartupAction, begin_startup};
 use bc_store::SqliteStore;
 use std::sync::Arc;
@@ -45,9 +46,7 @@ fn run() -> anyhow::Result<()> {
     });
     let opened = match locked {
         Ok((dir, lock)) => match begin_startup(&dir, version) {
-            Err(error) => {
-                Err(error.context("Aktualizacja wymaga naprawy. Dane pozostają na dysku."))
-            }
+            Err(error) => Err(error.context(t::update_needs_repair())),
             Ok(StartupAction::Restarting) => return Ok(()),
             Ok(StartupAction::Continue {
                 confirmation: pending,
@@ -67,9 +66,7 @@ fn run() -> anyhow::Result<()> {
         }
         Err(error) if confirmation.is_some() => return Err(error),
         Err(error) => {
-            warning = Some(format!(
-                "Rozmowy z tego okna nie zostaną zapisane. {error:#}"
-            ));
+            warning = Some(t::chats_not_saved(&error));
             (Arc::new(MemoryStore::default()), None)
         }
     };
@@ -81,7 +78,7 @@ fn run() -> anyhow::Result<()> {
             .as_ref()
             .is_some_and(|path| std::fs::remove_file(path).is_ok())
     {
-        warning = Some("Nie udało się zainstalować aktualizacji przy ostatnim wyjściu. Sprawdź aktualizacje ponownie w ustawieniach.".into());
+        warning = Some(t::update_not_installed().into());
     }
     // A trial must not acknowledge a version that cannot read the user's data.
     let trial = confirmation.is_some();
@@ -89,31 +86,31 @@ fn run() -> anyhow::Result<()> {
         runtime.block_on(store.threads()),
         trial,
         &mut warning,
-        "rozmów",
+        t::read_chats(),
     )?;
     let default_model = startup_read(
         runtime.block_on(store.default_model()),
         trial,
         &mut warning,
-        "ostatniego modelu",
+        t::read_last_model(),
     )?;
     let disabled_providers = startup_read(
         runtime.block_on(store.disabled_providers()),
         trial,
         &mut warning,
-        "ustawień dostawców",
+        t::read_providers(),
     )?;
     let choice_names = startup_read(
         runtime.block_on(store.choice_names()),
         trial,
         &mut warning,
-        "nazw ustawień",
+        t::read_names(),
     )?;
     let color_mode = startup_read(
         runtime.block_on(store.color_mode()),
         trial,
         &mut warning,
-        "trybu kolorów",
+        t::read_color_mode(),
     )?;
     let confirm_startup = confirmation.map(|pending| {
         let sqlite = sqlite.clone().expect("trial database");
@@ -123,11 +120,11 @@ fn run() -> anyhow::Result<()> {
                 .map_err(|error| {
                     let mut failure =
                         trial_failure(&error).unwrap_or_else(|| bc_ui::StartupFailure {
-                            message: "Nie udało się potwierdzić aktualizacji.".into(),
+                            message: t::update_unconfirmed().into(),
                             detail: format!("{error:#}"),
                         });
                     // This process still holds the database.
-                    failure.message += " Najpierw zamknij to okno.";
+                    failure.message += t::close_first();
                     failure
                 })
         }) as Box<dyn FnOnce() -> Result<(), bc_ui::StartupFailure>>
@@ -135,7 +132,7 @@ fn run() -> anyhow::Result<()> {
     let themes = bc_platform::config_dir()
         .and_then(|dir| themes::load(&dir))
         .unwrap_or_else(|error| {
-            warning.get_or_insert(format!("Nie udało się wczytać motywu. {error:#}"));
+            warning.get_or_insert(t::theme_not_loaded(&error));
             bc_theme::ThemeStore::new()
         });
     let theme_files = bc_platform::config_dir().ok().map(|dir| {
@@ -147,7 +144,7 @@ fn run() -> anyhow::Result<()> {
         .map(update_mode::load)
         .transpose()
         .unwrap_or_else(|error| {
-            warning.get_or_insert(format!("Ustawienia aktualizacji: {error:#}"));
+            warning.get_or_insert(t::update_settings(&error));
             None
         })
         .unwrap_or_default();
@@ -209,7 +206,7 @@ fn run() -> anyhow::Result<()> {
             #[cfg(target_os = "macos")]
             on_terminate: Some(Box::new(move || {
                 if let Err(error) = shutdown() {
-                    eprintln!("Nie udało się przekazać aktualizacji: {error:#}");
+                    eprintln!("{}", t::update_not_handed(&error));
                 }
             })),
         },
@@ -229,7 +226,7 @@ fn startup_read<T: Default>(
         Ok(value) => Ok(value),
         Err(error) if trial => Err(error),
         Err(error) => {
-            warning.get_or_insert_with(|| format!("Nie udało się odczytać {label}: {error:#}"));
+            warning.get_or_insert_with(|| t::not_read(label, &error));
             Ok(T::default())
         }
     }

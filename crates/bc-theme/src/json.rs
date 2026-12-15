@@ -1,5 +1,6 @@
 //! `serde_json::Value` silently keeps the last of two equal keys. Themes reject
 //! them instead, so that a repeated token is not ignored without a message.
+use bc_i18n::theme as t;
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
@@ -20,11 +21,7 @@ pub fn parse(source: &str, text: &str) -> Result<Value, Diagnostic> {
                 source,
                 "",
                 ErrorKind::Json,
-                format!(
-                    "Błędny JSON w wierszu {}, kolumnie {}: {error}",
-                    error.line(),
-                    error.column()
-                ),
+                t::invalid_json(error.line(), error.column(), &error),
             )
         })
 }
@@ -82,7 +79,7 @@ impl<'de> Visitor<'de> for Strict {
         let mut object = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             if object.contains_key(&key) {
-                return Err(A::Error::custom(format!("powtórzony klucz \"{key}\"")));
+                return Err(A::Error::custom(t::duplicate_key(&key)));
             }
             let value = map.next_value_seed(Strict)?;
             object.insert(key, value);

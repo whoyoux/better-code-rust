@@ -9,6 +9,7 @@
 //! A Velopack index is checked with [`verify_velopack_index`] before it is
 //! handed to the installer.
 
+use bc_i18n::update as t;
 use std::collections::HashSet;
 use std::io::Read;
 
@@ -52,21 +53,21 @@ pub struct Target {
 
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum VerifyError {
-    #[error("manifest signature did not match any trusted key")]
+    #[error("{}", t::signature_mismatch())]
     Signature,
-    #[error("invalid update-v1.json")]
+    #[error("{}", t::invalid_manifest())]
     Format,
-    #[error("manifest belongs to a different product or release")]
+    #[error("{}", t::release_mismatch())]
     ReleaseMismatch,
-    #[error("release is not stable")]
+    #[error("{}", t::not_stable())]
     Unstable,
-    #[error("release is not newer than the installed version")]
+    #[error("{}", t::not_newer())]
     NotNewer,
-    #[error("no package for this platform and installation")]
+    #[error("{}", t::no_package())]
     NoPackage,
-    #[error("file name, size or SHA-256 differs from the signed manifest")]
+    #[error("{}", t::file_mismatch())]
     FileMismatch,
-    #[error("the installer index does not list exactly the signed package")]
+    #[error("{}", t::index_mismatch())]
     IndexMismatch,
 }
 

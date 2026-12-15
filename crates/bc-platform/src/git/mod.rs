@@ -6,6 +6,7 @@
 
 use crate::providers::hidden;
 use anyhow::{Context, Result, bail, ensure};
+use bc_i18n::platform as t;
 use process_wrap::tokio::CommandWrap;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -76,12 +77,8 @@ pub enum State {
 /// A file moved into or out of the folder shows as added or deleted.
 /// Dropping the future kills Git.
 pub async fn status(directory: &Path) -> Result<Option<Status>> {
-    ensure!(
-        directory.is_dir(),
-        "Folder {} nie istnieje.",
-        directory.display()
-    );
-    let git = which::which("git").context("Nie znaleziono programu git.")?;
+    ensure!(directory.is_dir(), t::folder_missing(directory.display()));
+    let git = which::which("git").context(t::git_missing())?;
 
     // Porcelain paths start at the repository root, so ask where we are in it.
     let prefix = run(&git, directory, &["rev-parse", "--show-prefix"]).await?;
@@ -131,18 +128,17 @@ async fn run(git: &Path, directory: &Path, args: &[&str]) -> Result<Output> {
         }
     });
     hidden(&mut command);
-    let child = command.spawn().context("Nie udało się uruchomić git.")?;
+    let child = command.spawn().context(t::git_not_started())?;
     tokio::time::timeout(TIMEOUT, Box::into_pin(child.wait_with_output()))
         .await
-        .context("Git nie odpowiedział w wyznaczonym czasie.")?
-        .context("Nie udało się odczytać wyniku git.")
+        .context(t::git_timeout())?
+        .context(t::git_output())
 }
 
 fn failure(output: &Output) -> anyhow::Error {
-    anyhow::anyhow!(
-        "Git zakończył się błędem: {}",
+    anyhow::anyhow!(t::git_failed(
         String::from_utf8_lossy(&output.stderr).trim()
-    )
+    ))
 }
 
 /// Parses `git status --porcelain=v2 -z --branch`. `prefix` is the folder's
@@ -154,7 +150,7 @@ fn parse(output: &[u8], prefix: &[u8]) -> Result<Status> {
         match record[0] {
             b'#' => header(&mut status, &String::from_utf8_lossy(record))?,
             b'?' => status.entries.push(Entry {
-                path: relative(record.get(2..).context(MALFORMED)?, prefix)?,
+                path: relative(record.get(2..).context(t::git_format())?, prefix)?,
                 original_path: None,
                 index: State::Unmodified,
                 worktree: State::Untracked,
@@ -169,14 +165,14 @@ fn parse(output: &[u8], prefix: &[u8]) -> Result<Status> {
                     _ => 10,
                 };
                 let mut parts = record.splitn(fields + 1, |&b| b == b' ');
-                let xy = parts.nth(1).context(MALFORMED)?;
+                let xy = parts.nth(1).context(t::git_format())?;
                 let &[index, worktree] = xy else {
-                    bail!(MALFORMED);
+                    bail!(t::git_format());
                 };
-                let path = parts.nth(fields - 2).context(MALFORMED)?;
+                let path = parts.nth(fields - 2).context(t::git_format())?;
                 // With `-z` a rename's source is the following record.
                 let original_path = match kind {
-                    b'2' => Some(relative(records.next().context(MALFORMED)?, prefix)?),
+                    b'2' => Some(relative(records.next().context(t::git_format())?, prefix)?),
                     _ => None,
                 };
                 status.entries.push(Entry {
@@ -187,13 +183,11 @@ fn parse(output: &[u8], prefix: &[u8]) -> Result<Status> {
                     conflicted: kind == b'u',
                 });
             }
-            _ => bail!(MALFORMED),
+            _ => bail!(t::git_format()),
         }
     }
     Ok(status)
 }
-
-const MALFORMED: &str = "Nieznany format wyniku git status.";
 
 fn header(status: &mut Status, line: &str) -> Result<()> {
     let Some((name, value)) = line.strip_prefix("# ").and_then(|l| l.split_once(' ')) else {
@@ -215,8 +209,11 @@ fn header(status: &mut Status, line: &str) -> Result<()> {
                     behind.strip_prefix('-')?.parse().ok()?,
                 ))
             });
-            status.upstream.as_mut().context(MALFORMED)?.ahead_behind =
-                Some(counts.context(MALFORMED)?);
+            status
+                .upstream
+                .as_mut()
+                .context(t::git_format())?
+                .ahead_behind = Some(counts.context(t::git_format())?);
         }
         // Git may add headers; they are safe to skip.
         _ => {}
@@ -234,13 +231,13 @@ fn state(code: u8) -> Result<State> {
         b'R' => State::Renamed,
         b'C' => State::Copied,
         b'U' => State::Unmerged,
-        _ => bail!(MALFORMED),
+        _ => bail!(t::git_format()),
     })
 }
 
 fn relative(path: &[u8], prefix: &[u8]) -> Result<PathBuf> {
-    let path = path.strip_prefix(prefix).context(MALFORMED)?;
-    ensure!(!path.is_empty(), MALFORMED);
+    let path = path.strip_prefix(prefix).context(t::git_format())?;
+    ensure!(!path.is_empty(), t::git_format());
     Ok(os_path(path))
 }
 

@@ -1,4 +1,5 @@
 //! The theme file format (version 1) and `theme_overrides`.
+use bc_i18n::theme as t;
 use std::ops::RangeInclusive;
 
 use serde_json::{Map, Value};
@@ -108,10 +109,10 @@ pub(crate) fn parse_file(source: &Source) -> Result<ThemeFile, Rejected> {
         Some(v) if v.as_u64() == Some(FORMAT_VERSION) => {}
         found => {
             let (kind, message) = match found {
-                None => (ErrorKind::MissingField, "Brak pola.".to_owned()),
+                None => (ErrorKind::MissingField, t::missing_field().to_owned()),
                 Some(v) => (
                     ErrorKind::UnsupportedVersion,
-                    format!("Nieobsługiwana wersja {v}; oczekiwano {FORMAT_VERSION}."),
+                    t::unsupported_version(v, FORMAT_VERSION),
                 ),
             };
             check.fail("version", kind, message);
@@ -127,7 +128,7 @@ pub(crate) fn parse_file(source: &Source) -> Result<ThemeFile, Rejected> {
             key.as_str(),
             "$schema" | "version" | "id" | "name" | "extends" | "tokens" | "typography"
         ) {
-            check.fail(key, ErrorKind::UnknownField, "Nieznane pole.");
+            check.fail(key, ErrorKind::UnknownField, t::unknown_field());
         }
     }
 
@@ -135,12 +136,7 @@ pub(crate) fn parse_file(source: &Source) -> Result<ThemeFile, Rejected> {
     if let Some(id) = &id
         && !valid_id(id)
     {
-        check.fail(
-            "id",
-            ErrorKind::InvalidId,
-            "Identyfikator ma 1–64 znaki a–z, 0–9, \".\", \"_\" lub \"-\", zaczyna się \
-             literą lub cyfrą i nie może zaczynać się od \"builtin.\".",
-        );
+        check.fail("id", ErrorKind::InvalidId, t::invalid_id());
     }
     let name = check.string(root, "name");
     if let Some(name) = &name
@@ -149,7 +145,7 @@ pub(crate) fn parse_file(source: &Source) -> Result<ThemeFile, Rejected> {
         check.fail(
             "name",
             ErrorKind::OutOfRange,
-            format!("Nazwa ma 1–{MAX_NAME_CHARS} znaków bez znaków sterujących."),
+            t::invalid_name(MAX_NAME_CHARS),
         );
     }
     let extends = check.string(root, "extends");
@@ -221,7 +217,7 @@ impl<'a> Check<'a> {
     fn object<'v>(&mut self, path: &str, value: &'v Value) -> Option<&'v Map<String, Value>> {
         let object = value.as_object();
         if object.is_none() {
-            self.fail(path, ErrorKind::WrongType, "Oczekiwano obiektu JSON.");
+            self.fail(path, ErrorKind::WrongType, t::object_expected());
         }
         object
     }
@@ -229,25 +225,21 @@ impl<'a> Check<'a> {
     fn string(&mut self, root: &Map<String, Value>, key: &str) -> Option<String> {
         match root.get(key) {
             Some(Value::String(text)) => return Some(text.clone()),
-            Some(_) => self.fail(key, ErrorKind::WrongType, "Oczekiwano tekstu."),
-            None => self.fail(key, ErrorKind::MissingField, "Brak pola."),
+            Some(_) => self.fail(key, ErrorKind::WrongType, t::text_expected()),
+            None => self.fail(key, ErrorKind::MissingField, t::missing_field()),
         }
         None
     }
 
     fn color(&mut self, path: &str, key: &str, value: &Value, layer: &mut Layer) {
         let Some(token) = Token::from_name(key) else {
-            return self.fail(path, ErrorKind::UnknownToken, "Nieznany token.");
+            return self.fail(path, ErrorKind::UnknownToken, t::unknown_token());
         };
         match value.as_str().and_then(Color::parse) {
             Some(color) => {
                 layer.colors.insert(token, color);
             }
-            None => self.fail(
-                path,
-                ErrorKind::InvalidColor,
-                format!("Błędny kolor {value}; użyj #RGB, #RGBA, #RRGGBB lub #RRGGBBAA."),
-            ),
+            None => self.fail(path, ErrorKind::InvalidColor, t::invalid_color(value)),
         }
     }
 
@@ -257,19 +249,15 @@ impl<'a> Check<'a> {
             "mono_font.family" => self.family(path, value, &mut layer.mono_font_family),
             "font.size" => self.size(path, value, &mut layer.font_size),
             "mono_font.size" => self.size(path, value, &mut layer.mono_font_size),
-            _ => self.fail(path, ErrorKind::UnknownField, "Nieznane pole."),
+            _ => self.fail(path, ErrorKind::UnknownField, t::unknown_field()),
         }
     }
 
     fn family(&mut self, path: &str, value: &Value, target: &mut Option<String>) {
         match value.as_str() {
             Some(text) if valid_name(text) => *target = Some(text.into()),
-            Some(_) => self.fail(
-                path,
-                ErrorKind::OutOfRange,
-                format!("Nazwa czcionki ma 1–{MAX_NAME_CHARS} znaków."),
-            ),
-            None => self.fail(path, ErrorKind::WrongType, "Oczekiwano nazwy czcionki."),
+            Some(_) => self.fail(path, ErrorKind::OutOfRange, t::invalid_font(MAX_NAME_CHARS)),
+            None => self.fail(path, ErrorKind::WrongType, t::font_expected()),
         }
     }
 
@@ -279,13 +267,9 @@ impl<'a> Check<'a> {
             Some(number) => self.fail(
                 path,
                 ErrorKind::OutOfRange,
-                format!(
-                    "Rozmiar {number} poza zakresem {}–{}.",
-                    FONT_SIZES.start(),
-                    FONT_SIZES.end()
-                ),
+                t::size_out_of_range(number, FONT_SIZES.start(), FONT_SIZES.end()),
             ),
-            None => self.fail(path, ErrorKind::WrongType, "Oczekiwano liczby."),
+            None => self.fail(path, ErrorKind::WrongType, t::number_expected()),
         }
     }
 }

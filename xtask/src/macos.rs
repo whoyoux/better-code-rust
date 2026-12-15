@@ -29,11 +29,16 @@ impl Mode {
     fn status(self) -> &'static str {
         match self {
             Self::Adhoc => {
-                "Podpis ad hoc do testów lokalnych. Brak weryfikacji wydawcy przez Apple.\n"
+                "Ad hoc signature for local tests. Apple has not verified the publisher.\n\
+                 Podpis ad hoc do testów lokalnych. Brak weryfikacji wydawcy przez Apple.\n"
             }
-            Self::DeveloperId => "Podpis Developer ID Application. Paczka bez notaryzacji Apple.\n",
+            Self::DeveloperId => {
+                "Developer ID Application signature. The package is not notarized by Apple.\n\
+                 Podpis Developer ID Application. Paczka bez notaryzacji Apple.\n"
+            }
             Self::Notarized => {
-                "Podpis Developer ID Application i potwierdzona notaryzacja Apple.\n"
+                "Developer ID Application signature, notarized by Apple.\n\
+                 Podpis Developer ID Application i potwierdzona notaryzacja Apple.\n"
             }
         }
     }

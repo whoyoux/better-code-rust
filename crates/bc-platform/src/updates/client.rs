@@ -2,6 +2,7 @@
 //! provider, certificates verified against the system roots, HTTP/1.1,
 //! HTTPS on every redirect hop and no credentials of any kind.
 use bc_engine::UpdateError;
+use bc_i18n::platform as t;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Empty};
@@ -69,43 +70,41 @@ impl Http {
     ) -> Result<Response<Incoming>, UpdateError> {
         let mut uri: Uri = url
             .parse()
-            .map_err(|_| UpdateError::Network("nieprawidłowy adres".into()))?;
+            .map_err(|_| UpdateError::Network(t::invalid_address().into()))?;
         for _ in 0..=MAX_REDIRECTS {
             if !self.allowed(&uri) {
-                return Err(UpdateError::Network(
-                    "adres aktualizacji musi używać HTTPS".into(),
-                ));
+                return Err(UpdateError::Network(t::https_required().into()));
             }
             let mut request = Request::get(uri.clone())
                 .header(header::USER_AGENT, USER_AGENT)
                 .body(Empty::new())
-                .map_err(|_| UpdateError::Network("nieprawidłowe zapytanie".into()))?;
+                .map_err(|_| UpdateError::Network(t::invalid_request().into()))?;
             for (name, value) in headers {
                 request.headers_mut().insert(name, value.clone());
             }
             let response = timeout(RESPONSE_TIMEOUT, self.client.request(request))
                 .await
-                .map_err(|_| UpdateError::Network("przekroczono czas odpowiedzi".into()))?
+                .map_err(|_| UpdateError::Network(t::response_timeout().into()))?
                 .map_err(|error| UpdateError::Network(connection_error(&error)))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }
             uri = redirect(&uri, response.headers())?;
         }
-        Err(UpdateError::Network("zbyt wiele przekierowań".into()))
+        Err(UpdateError::Network(t::too_many_redirects().into()))
     }
 }
 
 fn connection_error(error: &hyper_util::client::legacy::Error) -> String {
     if error.is_connect() {
-        "brak połączenia z serwerem".into()
+        t::no_connection().into()
     } else {
-        "połączenie przerwane".into()
+        t::connection_broken().into()
     }
 }
 
 fn redirect(base: &Uri, headers: &HeaderMap) -> Result<Uri, UpdateError> {
-    let invalid = || UpdateError::Network("nieprawidłowe przekierowanie".into());
+    let invalid = || UpdateError::Network(t::invalid_redirect().into());
     let location = headers
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -149,7 +148,7 @@ pub(super) async fn read_limited(
     response: Response<Incoming>,
     limit: usize,
 ) -> Result<Vec<u8>, UpdateError> {
-    let too_large = || UpdateError::Verification("odpowiedź jest za duża".into());
+    let too_large = || UpdateError::Verification(t::response_too_large().into());
     if content_length(&response).is_some_and(|len| len > limit as u64) {
         return Err(too_large());
     }
@@ -179,10 +178,10 @@ pub(super) async fn next_chunk(body: &mut Incoming) -> Result<Option<Bytes>, Upd
     loop {
         let frame = timeout(IDLE_TIMEOUT, body.frame())
             .await
-            .map_err(|_| UpdateError::Network("pobieranie wstrzymane".into()))?;
+            .map_err(|_| UpdateError::Network(t::download_stalled().into()))?;
         match frame {
             None => return Ok(None),
-            Some(Err(_)) => return Err(UpdateError::Network("połączenie przerwane".into())),
+            Some(Err(_)) => return Err(UpdateError::Network(t::connection_broken().into())),
             Some(Ok(frame)) => {
                 if let Ok(data) = frame.into_data() {
                     return Ok(Some(data));

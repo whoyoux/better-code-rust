@@ -1,5 +1,6 @@
 //! PRV-07. Only API keys supplied by the user belong here. The agent's
 //! own sign-in credentials and subscription tokens stay with its CLI.
+use bc_i18n::engine as t;
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -38,9 +39,9 @@ pub enum SecretError {
 impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unavailable => "Nie można uzyskać dostępu do systemowego magazynu kluczy.",
-            Self::InvalidProvider => "Nieznany dostawca klucza API.",
-            Self::InvalidKey => "Nieprawidłowy klucz API.",
+            Self::Unavailable => t::key_store_unavailable(),
+            Self::InvalidProvider => t::unknown_key_provider(),
+            Self::InvalidKey => t::invalid_key(),
         })
     }
 }

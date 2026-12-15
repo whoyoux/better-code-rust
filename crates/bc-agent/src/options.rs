@@ -4,6 +4,7 @@
 use super::*;
 use acp::v1::schema::SessionConfigValueId;
 use bc_engine::{Choice, Choices, SessionOptions, Setting};
+use bc_i18n::agent as t;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Control {
@@ -194,12 +195,12 @@ pub(crate) async fn set(
 ) -> Result<()> {
     let (session, control) = {
         let live = shared.lock().unwrap();
-        let live = live.as_ref().context("Sesja nie jest otwarta.")?;
+        let live = live.as_ref().context(t::session_closed())?;
         let offered = live
             .options
             .get(setting)
             .is_some_and(|choices| choices.get(wanted).is_some());
-        ensure!(offered, "Agent nie oferuje tej opcji w tej sesji.");
+        ensure!(offered, t::not_offered());
         (live.session.clone(), live.controls.get(setting).cloned())
     };
     let (shared, events) = (shared.clone(), events.clone());
@@ -217,11 +218,11 @@ pub(crate) async fn set(
                 cx,
                 request,
                 LIMIT,
-                "Agent nie odpowiedział na zmianę ustawienia.",
+                t::setting_timeout(),
                 move |confirmed| async move {
                     let (switched, report) = {
                         let mut live = shared.lock().unwrap();
-                        let live = live.as_mut().context("Sesja nie jest otwarta.")?;
+                        let live = live.as_mut().context(t::session_closed())?;
                         live.refresh(&confirmed.config_options);
                         let current = live.options.get(setting).map(|c| c.current.as_str());
                         let switched = current == Some(wanted.as_str());
@@ -236,7 +237,7 @@ pub(crate) async fn set(
                     if let Some(report) = report {
                         events.send(report).await?;
                     }
-                    ensure!(switched, "Agent nie potwierdził zmiany ustawienia.");
+                    ensure!(switched, t::setting_unconfirmed());
                     Ok(())
                 },
             )
@@ -245,26 +246,20 @@ pub(crate) async fn set(
         Some(Control::LegacyMode) => {
             let request = SetSessionModeRequest::new(session, wanted.to_owned());
             let wanted = wanted.to_owned();
-            in_order(
-                cx,
-                request,
-                LIMIT,
-                "Agent nie odpowiedział na zmianę trybu.",
-                move |_| async move {
-                    let report = {
-                        let mut live = shared.lock().unwrap();
-                        let live = live.as_mut().context("Sesja nie jest otwarta.")?;
-                        live.set_mode(&wanted);
-                        live.announced.then(|| Event::Options(live.options.clone()))
-                    };
-                    if let Some(report) = report {
-                        events.send(report).await?;
-                    }
-                    Ok(())
-                },
-            )
+            in_order(cx, request, LIMIT, t::mode_timeout(), move |_| async move {
+                let report = {
+                    let mut live = shared.lock().unwrap();
+                    let live = live.as_mut().context(t::session_closed())?;
+                    live.set_mode(&wanted);
+                    live.announced.then(|| Event::Options(live.options.clone()))
+                };
+                if let Some(report) = report {
+                    events.send(report).await?;
+                }
+                Ok(())
+            })
             .await
         }
-        None => bail!("Agent nie udostępnia tego ustawienia."),
+        None => bail!(t::no_such_setting()),
     }
 }

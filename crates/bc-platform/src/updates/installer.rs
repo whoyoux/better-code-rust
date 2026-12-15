@@ -6,6 +6,7 @@
 //! checked against the pinned keys, so a file changed after the download
 //! blocks the installation. Nothing here uses the network.
 use bc_engine::{ReadyUpdate, UpdateError};
+use bc_i18n::platform as t;
 use bc_update::{
     MANIFEST_NAME, Release, SIGNATURE_SUFFIX, Target, VerifiedManifest, verify_manifest,
     verify_velopack_index,
@@ -48,7 +49,7 @@ fn rejected(detail: &str) -> UpdateError {
 
 /// A regular file (not a link) read with a size limit.
 pub(super) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UpdateError> {
-    let missing = || rejected("brak pliku aktualizacji");
+    let missing = || rejected(t::no_update_file());
     let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
     if !meta.is_file() {
         return Err(missing());
@@ -60,21 +61,21 @@ pub(super) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, UpdateErro
         .read_to_end(&mut bytes)
         .map_err(|error| UpdateError::Storage(error.kind().to_string()))?;
     if bytes.len() > limit {
-        return Err(rejected("plik aktualizacji jest za duży"));
+        return Err(rejected(t::update_file_too_large()));
     }
     Ok(bytes)
 }
 
 fn private_folder(folder: &Path) -> Result<(), UpdateError> {
-    let meta = fs::symlink_metadata(folder).map_err(|_| rejected("brak katalogu aktualizacji"))?;
+    let meta = fs::symlink_metadata(folder).map_err(|_| rejected(t::no_update_folder()))?;
     if !meta.is_dir() {
-        return Err(rejected("katalog aktualizacji nie jest zwykłym katalogiem"));
+        return Err(rejected(t::update_folder_not_regular()));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 {
-            return Err(rejected("katalog aktualizacji jest dostępny dla innych"));
+            return Err(rejected(t::update_folder_shared()));
         }
     }
     Ok(())
@@ -86,7 +87,7 @@ pub(crate) fn check(ready: &ReadyUpdate, expected: &Expected) -> Result<Checked,
     let tag = &ready.summary.tag;
     let folder = expected.directory.join(tag);
     if ready.package.parent() != Some(folder.as_path()) {
-        return Err(rejected("paczka leży poza katalogiem aktualizacji"));
+        return Err(rejected(t::package_outside()));
     }
     private_folder(&expected.directory)?;
     private_folder(&folder)?;
@@ -111,21 +112,21 @@ pub(crate) fn check(ready: &ReadyUpdate, expected: &Expected) -> Result<Checked,
     )
     .map_err(|error| UpdateError::Verification(error.to_string()))?;
     if verified.version().to_string() != ready.summary.version {
-        return Err(rejected("wersja nie zgadza się z pobraną"));
+        return Err(rejected(t::version_mismatch()));
     }
     let package = verified.package();
     if ready.package.file_name().and_then(|n| n.to_str()) != Some(package.name()) {
-        return Err(rejected("paczka nie zgadza się z manifestem"));
+        return Err(rejected(t::package_mismatch()));
     }
     let index = verified
         .index()
-        .ok_or_else(|| rejected("ta instalacja nie ma indeksu instalatora"))?;
+        .ok_or_else(|| rejected(t::installation_without_index()))?;
     let index_bytes = read_file(&folder.join(index.name()), INDEX_LIMIT)?;
     let channel = verify_velopack_index(index, &index_bytes, package, verified.version())
         .map_err(|error| UpdateError::Verification(error.to_string()))?
         .to_owned();
     if channel != expected.target.triple {
-        return Err(rejected("kanał instalatora nie pasuje do platformy"));
+        return Err(rejected(t::channel_mismatch()));
     }
     verify_package(&ready.package, &verified)?;
     Ok(Checked {
@@ -138,11 +139,11 @@ pub(crate) fn check(ready: &ReadyUpdate, expected: &Expected) -> Result<Checked,
 
 /// Hash a package file on disk against the signed manifest.
 pub(crate) fn verify_package(path: &Path, verified: &VerifiedManifest) -> Result<(), UpdateError> {
-    let meta = fs::symlink_metadata(path).map_err(|_| rejected("brak paczki"))?;
+    let meta = fs::symlink_metadata(path).map_err(|_| rejected(t::no_package()))?;
     if !meta.is_file() {
-        return Err(rejected("paczka nie jest zwykłym plikiem"));
+        return Err(rejected(t::package_not_regular()));
     }
-    let file = fs::File::open(path).map_err(|_| rejected("brak paczki"))?;
+    let file = fs::File::open(path).map_err(|_| rejected(t::no_package()))?;
     let package = verified.package();
     package
         .verify_reader(package.name(), io::BufReader::new(file))
@@ -198,9 +199,9 @@ mod velopack_installer {
     fn installer_error(error: velopack::Error) -> UpdateError {
         match error {
             velopack::Error::ChecksumInvalid(..) | velopack::Error::SizeInvalid(..) => {
-                rejected("instalator odrzucił paczkę")
+                rejected(t::installer_rejected())
             }
-            other => UpdateError::Storage(format!("instalator: {other}")),
+            other => UpdateError::Storage(t::installer_error(&other)),
         }
     }
 
@@ -269,7 +270,7 @@ mod velopack_installer {
             let packages = unix::prepare_cache(
                 config
                     .as_ref()
-                    .ok_or_else(|| rejected("brak konfiguracji instalatora"))?,
+                    .ok_or_else(|| rejected(t::no_installer_config()))?,
             )?;
             let options = UpdateOptions {
                 AllowVersionDowngrade: rollback,
@@ -284,11 +285,11 @@ mod velopack_installer {
             if manager.get_current_version() != self.expected.installed
                 || manager.get_app_id() != bc_update::VELOPACK_PACK_ID
             {
-                return Err(rejected("zmieniła się instalacja programu"));
+                return Err(rejected(t::installation_changed()));
             }
             let info = match manager.check_for_updates().map_err(installer_error)? {
                 UpdateCheck::UpdateAvailable(info) => info,
-                _ => return Err(rejected("instalator nie widzi zweryfikowanej wersji")),
+                _ => return Err(rejected(t::installer_blind())),
             };
             let package = checked.verified.package();
             let target = &info.TargetFullRelease;
@@ -298,7 +299,7 @@ mod velopack_installer {
                 || !info.DeltasToTarget.is_empty()
                 || info.IsDowngrade != rollback
             {
-                return Err(rejected("instalator wybrał inną paczkę"));
+                return Err(rejected(t::installer_other_package()));
             }
             // The updater applies the copy in `packages`. Check that copy too;
             // replace a stale or changed one once.

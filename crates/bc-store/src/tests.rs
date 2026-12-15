@@ -250,7 +250,7 @@ fn a_newer_schema_is_refused_without_changes() {
         .pragma_update(None, "user_version", SCHEMA + 1)
         .unwrap();
     let error = SqliteStore::open(dir.path()).err().unwrap();
-    assert!(format!("{error:#}").contains("nowszej wersji"), "{error:#}");
+    assert!(format!("{error:#}").contains("newer version"), "{error:#}");
     let version: i32 = Connection::open(&db)
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))

@@ -1,4 +1,5 @@
 //! ACP v1 over a private stdio connection. One connection per conversation.
+use bc_i18n::agent as t;
 use std::{
     path::PathBuf,
     sync::{
@@ -317,7 +318,7 @@ impl AgentDriver for AcpDriver {
                         let mut tool_call = req.tool_call;
                         let input = tool_call.fields.raw_input.take();
                         let (title, content, row) = asked.lock().unwrap().asked(tool_call);
-                        let title = title.unwrap_or_else(|| "Użycie narzędzia".to_owned());
+                        let title = title.unwrap_or_else(|| t::tool_use().to_owned());
                         let (request, answer) = PermissionRequest::new(id, title, options);
                         // Without a diff or text, the input is all there is to judge.
                         let arguments = input
@@ -373,8 +374,8 @@ impl AgentDriver for AcpDriver {
                     .await)
                 });
             tokio::select! {
-                status = process.exit => bail!("Proces {} zakończył pracę ({}).", profile.name, status?),
-                result = client => result.map_err(|_| anyhow::anyhow!("Utracono połączenie ACP z {}.", profile.name))?,
+                status = process.exit => bail!(t::process_exited(profile.name, status?)),
+                result = client => result.map_err(|_| anyhow::anyhow!(t::acp_lost(profile.name)))?,
             }
         })
     }
@@ -406,13 +407,13 @@ pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
     let hint = if is_limit(&error) {
         ""
     } else {
-        " Sprawdź logowanie i dostęp do modelu w CLI agenta."
+        t::check_sign_in()
     };
-    anyhow::anyhow!(
-        "Błąd ACP ({}): {}.{hint}",
+    anyhow::anyhow!(t::acp_error(
         error.code,
-        readable(&error).trim_end_matches('.')
-    )
+        readable(&error).trim_end_matches('.'),
+        hint
+    ))
 }
 
 /// Masks bearer tokens, `sk-`-style keys and long opaque token-like words.
@@ -461,7 +462,7 @@ async fn apply_picks(
                     .model
                     .as_ref()
                     .is_some_and(|m| m.get(&model).is_some()),
-                "Wybrany model nie jest dostępny w tej sesji ACP."
+                t::model_unavailable()
             );
             picks.model = Some(model);
         } else if options
@@ -487,9 +488,9 @@ async fn apply_picks(
         options::set(cx, opened, events, setting, wanted)
             .await
             .with_context(|| match setting {
-                Setting::Mode => "Nie udało się włączyć wybranego trybu agenta.",
-                Setting::Model => "Nie udało się wybrać modelu.",
-                Setting::Effort => "Nie udało się ustawić poziomu rozumowania.",
+                Setting::Mode => t::mode_not_set(),
+                Setting::Model => t::model_not_set(),
+                Setting::Effort => t::effort_not_set(),
             })?;
     }
     Ok(())
@@ -522,7 +523,7 @@ where
         })
         .map_err(explain)?;
     let reply = match timeout(limit, response).await {
-        Ok(reply) => reply.context("Utracono połączenie z agentem.")?,
+        Ok(reply) => reply.context(t::connection_lost())?,
         Err(_) => {
             let _ = cancel.cancel();
             bail!(late)
@@ -581,7 +582,7 @@ async fn create(cx: &ConnectionTo<Agent>, cwd: PathBuf, opened: &Shared) -> Resu
         cx,
         NewSessionRequest::new(cwd),
         Duration::from_secs(45),
-        "Agent nie otworzył sesji w ciągu 45 s.",
+        t::session_timeout(),
         |created| async move {
             let configs = created.config_options.unwrap_or_default();
             let live = Live::new(created.session_id, &configs, created.modes.as_ref());
@@ -614,11 +615,11 @@ async fn conversation(
             .block_task(),
     )
     .await
-    .context("Przekroczono czas inicjalizacji ACP.")?
+    .context(t::acp_timeout())?
     .map_err(explain)?;
     ensure!(
         init.protocol_version == ProtocolVersion::V1,
-        "Nieobsługiwana wersja ACP."
+        t::acp_version()
     );
     let quota = init.agent_capabilities.quota.is_some().then_some(quota);
     let resumed = match plan.resume {
@@ -635,7 +636,7 @@ async fn conversation(
     let ready = events.reserve().await?;
     let session = {
         let mut live = opened.lock().unwrap();
-        let live = live.as_mut().context("Sesja nie jest otwarta.")?;
+        let live = live.as_mut().context(t::session_closed())?;
         live.announced = true;
         ready.send(Event::Ready(Ready {
             session: live.session.0.to_string(),
@@ -690,7 +691,7 @@ async fn conversation(
         let result = tokio::select! {
             biased;
             response = &mut response => response,
-            _ = idle => bail!("Brak aktywności agenta przez 120 s. Zamknięto połączenie bez ponawiania wiadomości."),
+            _ = idle => bail!(t::agent_idle()),
             _ = prompt.cancel => {
                 active.send_modify(|turn| {
                     if let Some(turn) = turn {
@@ -699,7 +700,7 @@ async fn conversation(
                 });
                 cx.send_notification(CancelNotification::new(session.clone())).map_err(explain)?;
                 timeout(Duration::from_secs(10), response).await
-                    .context("Agent nie potwierdził zatrzymania. Zamknięto połączenie.")?
+                    .context(t::stop_unconfirmed())?
             }
         };
         active.send_replace(None);

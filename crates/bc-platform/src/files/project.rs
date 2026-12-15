@@ -2,6 +2,7 @@
 use super::{DocumentRead, DocumentService, EntryKind};
 use anyhow::{Context, Result};
 use bc_engine::{FileEntry, FileView, GitMark, GitView, ProjectFiles};
+use bc_i18n::platform as t;
 use futures::future::BoxFuture;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T> {
     tokio::task::spawn_blocking(work)
         .await
-        .context("Odczyt plików został przerwany.")?
+        .context(t::files_interrupted())?
 }
 
 pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
@@ -21,11 +22,11 @@ pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
     if dir.as_os_str().is_empty() && !root.exists() {
         return Ok(Vec::new());
     }
-    let service = DocumentService::open(root)
-        .with_context(|| format!("Nie można otworzyć folderu {}.", root.display()))?;
+    let service =
+        DocumentService::open(root).with_context(|| t::folder_not_opened(root.display()))?;
     let mut entries: Vec<FileEntry> = service
         .list_children(dir)
-        .with_context(|| format!("Nie można odczytać folderu {}.", dir.display()))?
+        .with_context(|| t::folder_not_read(dir.display()))?
         .into_iter()
         .filter(|child| child.name != ".git")
         .filter_map(|child| {
@@ -45,12 +46,12 @@ pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
 }
 
 pub(crate) fn read(root: &Path, path: &Path) -> Result<FileView> {
-    let service = DocumentService::open(root)
-        .with_context(|| format!("Nie można otworzyć folderu {}.", root.display()))?;
+    let service =
+        DocumentService::open(root).with_context(|| t::folder_not_opened(root.display()))?;
     Ok(
         match service
             .read_document(path)
-            .with_context(|| format!("Nie można odczytać pliku {}.", path.display()))?
+            .with_context(|| t::file_not_read(path.display()))?
         {
             DocumentRead::Text(document) => FileView::Text(document.text),
             DocumentRead::BinaryOrUnsupportedEncoding => FileView::Binary,

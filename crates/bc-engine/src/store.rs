@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
+use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 
@@ -289,7 +290,7 @@ impl MemoryStore {
     fn run_mut(memory: &mut Memory, run: RunId) -> Result<&mut StoredRun> {
         match memory.runs.iter_mut().find(|(_, r)| r.id == run) {
             Some((_, run)) => Ok(run),
-            None => bail!("Nieznana tura."),
+            None => bail!(t::unknown_turn()),
         }
     }
 }
@@ -305,7 +306,7 @@ impl StateStore for MemoryStore {
         Box::pin(async move {
             let mut guard = state.lock().unwrap();
             if guard.fail {
-                bail!("Zapis wyłączony w teście.");
+                bail!("writing is off in this test");
             }
             // Apply to a copy so a failing batch leaves no trace, like a transaction.
             let mut memory = guard.clone();
@@ -494,7 +495,7 @@ impl StateStore for MemoryStore {
         Box::pin(async move {
             let mut guard = state.lock().unwrap();
             if guard.fail {
-                bail!("Zapis wyłączony w teście.");
+                bail!("writing is off in this test");
             }
             let memory = &mut *guard;
             let stored = memory
@@ -548,7 +549,7 @@ impl StateStore for MemoryStore {
         Box::pin(async move {
             let mut guard = state.lock().unwrap();
             if guard.fail {
-                bail!("Zapis wyłączony w teście.");
+                bail!("writing is off in this test");
             }
             let memory = &mut *guard;
             let live = memory.queues.get(&thread).is_some_and(Queue::live);

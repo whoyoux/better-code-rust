@@ -8,6 +8,7 @@ use bc_engine::{
     store::{now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
+use bc_i18n::store as t;
 use futures::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
@@ -200,11 +201,7 @@ pub struct AlreadyRunning(pub PathBuf);
 
 impl std::fmt::Display for AlreadyRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Better Code już działa i używa katalogu {}.",
-            self.0.display()
-        )
+        f.write_str(&t::already_running(self.0.display()))
     }
 }
 
@@ -238,8 +235,7 @@ impl SqliteStore {
     }
 
     pub fn lock(dir: &Path) -> Result<StoreLock> {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("Nie można utworzyć katalogu {}.", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| t::folder_not_created(dir.display()))?;
         let lock = File::create(dir.join("state.lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
@@ -285,10 +281,7 @@ impl SqliteStore {
                 while let Ok(job) = queue.recv() {
                     succeeded &= job(&mut connection);
                 }
-                ensure!(
-                    succeeded,
-                    "Nie wszystkie operacje na bazie zakończyły się poprawnie."
-                );
+                ensure!(succeeded, t::operations_failed());
                 Ok(connection)
             })?;
         Ok(Self {
@@ -301,18 +294,18 @@ impl SqliteStore {
 
     /// Run once from the first-frame callback, before enabling user input.
     pub fn confirm_update(&self) -> Result<()> {
-        let dir = self.trial_dir.clone().context("Brak próbnej bazy.")?;
+        let dir = self.trial_dir.clone().context(t::no_trial_database())?;
         futures::executor::block_on(self.call(move |connection| {
             let db = dir.join("state.db");
             let trial = dir.join("update-trial.db");
             ensure!(
                 connection.query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))?,
-                "Próba już zakończona."
+                t::trial_over()
             );
             connection.pragma_update(None, "query_only", false)?;
             let busy: i32 =
                 connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            ensure!(busy == 0, "Nie udało się opróżnić dziennika WAL.");
+            ensure!(busy == 0, t::wal_not_emptied());
             let previous = std::mem::replace(connection, Connection::open_in_memory()?);
             previous.close().map_err(|(_, e)| e)?;
             File::options().write(true).open(&trial)?.sync_all()?;
@@ -328,14 +321,14 @@ impl SqliteStore {
     pub fn close_for_update(self: Arc<Self>) -> Result<File> {
         let Self {
             jobs, worker, lock, ..
-        } = Arc::try_unwrap(self).map_err(|_| anyhow!("Baza jest nadal używana."))?;
+        } = Arc::try_unwrap(self).map_err(|_| anyhow!(t::database_in_use()))?;
         drop(jobs);
         let connection = worker
             .join()
-            .map_err(|_| anyhow!("Wątek zapisu stanu został przerwany."))??;
+            .map_err(|_| anyhow!(t::writer_interrupted()))??;
         let busy: i32 =
             connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        ensure!(busy == 0, "Nie udało się opróżnić dziennika WAL.");
+        ensure!(busy == 0, t::wal_not_emptied());
         connection.close().map_err(|(_, error)| error)?;
         Ok(lock)
     }
@@ -352,10 +345,8 @@ impl SqliteStore {
             succeeded
         }));
         Box::pin(async move {
-            sent.map_err(|_| anyhow!("Zapis stanu został zamknięty."))?;
-            result
-                .await
-                .map_err(|_| anyhow!("Zapis stanu został przerwany."))?
+            sent.map_err(|_| anyhow!(t::writer_closed()))?;
+            result.await.map_err(|_| anyhow!(t::write_interrupted()))?
         })
     }
 }
@@ -363,10 +354,7 @@ impl SqliteStore {
 fn configure(connection: &Connection) -> Result<()> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-    ensure!(
-        mode.eq_ignore_ascii_case("wal"),
-        "SQLite odmówił trybu WAL ({mode})."
-    );
+    ensure!(mode.eq_ignore_ascii_case("wal"), t::wal_refused(&mode));
     connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     Ok(())
 }
@@ -375,19 +363,14 @@ fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
     configure(connection)?;
     let version: i32 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA {
-        bail!(
-            "Baza stanu pochodzi z nowszej wersji Better Code (schemat {version}, obsługiwany {SCHEMA}). \
-             Zaktualizuj aplikację; dane nie zostały zmienione."
-        );
+        bail!(t::newer_schema(version, SCHEMA));
     }
     if version > 0 && version < SCHEMA {
         // A consistent copy to return to if the migration or the new version fails.
         let backup = dir.join(format!("state-v{version}-{}.db", now()));
         connection
             .execute("VACUUM INTO ?1", [backup.to_string_lossy()])
-            .with_context(|| {
-                format!("Nie udało się zrobić kopii bazy przed migracją ({version} → {SCHEMA}).")
-            })?;
+            .with_context(|| t::backup_failed(version, SCHEMA))?;
     }
     let tx = connection.transaction()?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
@@ -461,7 +444,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                     tokens.and_then(|t| t.thought)
                 ],
             )?;
-            ensure!(changed == 1, "Nieznana tura.");
+            ensure!(changed == 1, t::unknown_turn());
         }
         Change::SessionUsage {
             thread,
@@ -501,7 +484,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 "UPDATE runs SET answer = answer || ?2 WHERE id = ?1",
                 params![id_text(run.0), text],
             )?;
-            ensure!(changed == 1, "Nieznana tura.");
+            ensure!(changed == 1, t::unknown_turn());
         }
         Change::PermissionAsked { run, id, title } => {
             tx.execute(
@@ -523,7 +506,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         Change::FinishRun { run, status, at } => {
             ensure!(
                 !matches!(status, RunStatus::Running | RunStatus::Cancelling),
-                "Stan końcowy tury jest wymagany."
+                t::final_state_required()
             );
             // A terminal result is final; a late duplicate changes nothing.
             tx.execute(
@@ -1097,7 +1080,7 @@ impl StateStore for SqliteStore {
                     prompt,
                     answer,
                     status: parse_status(&status)
-                        .with_context(|| format!("Nieznany stan tury: {status}"))?,
+                        .with_context(|| t::unknown_turn_state(&status))?,
                     permissions: asked,
                     usage,
                     tools: tools(connection, &id)?,

@@ -1,4 +1,5 @@
 //! Catalog of loaded themes and the last good palette of each appearance.
+use bc_i18n::theme as t;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::palette::Layer;
@@ -98,10 +99,7 @@ impl ThemeStore {
             }
             same.sort_by(|a, b| a.source.cmp(&b.source));
             let names: Vec<_> = same.iter().map(|f| f.source.as_str()).collect();
-            let message = format!(
-                "Identyfikator \"{id}\" powtarza się w: {}.",
-                names.join(", ")
-            );
+            let message = t::duplicate_id(&id, names.join(", "));
             problems.extend(same.iter().map(|file| {
                 Diagnostic::new(&file.source, "id", ErrorKind::DuplicateId, message.clone())
             }));
@@ -183,20 +181,12 @@ impl ThemeStore {
 
     fn theme(&self, id: &str) -> Result<&Resolved, Diagnostic> {
         self.themes.get(id).ok_or_else(|| {
-            Diagnostic::new(
-                "",
-                "",
-                ErrorKind::Unavailable,
-                format!("Motyw \"{id}\" jest niedostępny."),
-            )
+            Diagnostic::new("", "", ErrorKind::Unavailable, t::theme_unavailable(id))
         })
     }
 
     fn apply(&mut self, appearance: Appearance) -> Result<(), Diagnostic> {
-        let kept = format!(
-            "Zachowano poprzednią paletę. Można wybrać \"{}\".",
-            builtin_id(appearance)
-        );
+        let kept = t::palette_kept(builtin_id(appearance));
         let theme = self
             .theme(&self.slot(appearance).selected)
             .map_err(|mut problem| {
@@ -208,10 +198,7 @@ impl ThemeStore {
                 theme.info.source.as_deref().unwrap_or_default(),
                 "extends",
                 ErrorKind::WrongAppearance,
-                format!(
-                    "Motyw \"{}\" nie pasuje do tego trybu (jasny/ciemny). {kept}",
-                    theme.info.id
-                ),
+                t::wrong_mode(&theme.info.id, &kept),
             ));
         }
         let base = theme.layer.clone();
@@ -239,7 +226,7 @@ fn builtin_id(appearance: Appearance) -> &'static str {
 }
 
 fn builtins() -> BTreeMap<String, Resolved> {
-    [(Appearance::Dark, "Ciemny"), (Appearance::Light, "Jasny")]
+    [(Appearance::Dark, "Dark"), (Appearance::Light, "Light")]
         .map(|(appearance, name)| {
             let id = builtin_id(appearance).to_owned();
             let info = ThemeInfo {
@@ -272,20 +259,14 @@ fn resolve(
         if chain.iter().any(|seen| seen.id == base) {
             let mut ids: Vec<_> = chain.iter().map(|f| f.id.as_str()).collect();
             ids.push(base);
-            return fail(
-                ErrorKind::Cycle,
-                format!("Cykl dziedziczenia: {}.", ids.join(" → ")),
-            );
+            return fail(ErrorKind::Cycle, t::cycle(ids.join(" → ")));
         }
         match files.get(base) {
             Some(parent) => chain.push(parent),
             None if broken.contains(base) => {
-                return fail(
-                    ErrorKind::InvalidBase,
-                    format!("Baza \"{base}\" zawiera błędy."),
-                );
+                return fail(ErrorKind::InvalidBase, t::broken_base(base));
             }
-            None => return fail(ErrorKind::MissingBase, format!("Brak bazy \"{base}\".")),
+            None => return fail(ErrorKind::MissingBase, t::missing_base(base)),
         }
     };
     let mut layer = Layer::default();

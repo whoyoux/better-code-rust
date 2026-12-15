@@ -3,6 +3,7 @@
 //! the message before it is sent or is refused. The pump takes the next
 //! message, the UI only shows snapshots.
 use bc_core::RunId;
+use bc_i18n::engine as t;
 use std::fmt;
 
 /// Why nothing is sent until the user resumes the queue.
@@ -52,12 +53,12 @@ impl PauseReason {
 impl fmt::Display for PauseReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Stopped => "Zatrzymano odpowiedź.",
-            Self::Failed => "Agent przerwał odpowiedź lub osiągnął limit.",
-            Self::Disconnected => "Utracono połączenie z agentem.",
-            Self::Restarted => "Aplikacja została uruchomiona ponownie.",
-            Self::ProviderDisabled => "Dostawca jest wyłączony.",
-            Self::Archived => "Rozmowa była w archiwum.",
+            Self::Stopped => t::answer_stopped(),
+            Self::Failed => t::answer_failed(),
+            Self::Disconnected => t::connection_lost(),
+            Self::Restarted => t::app_restarted(),
+            Self::ProviderDisabled => t::provider_off(),
+            Self::Archived => t::was_archived(),
         })
     }
 }

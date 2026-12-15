@@ -4,6 +4,7 @@ use bc_engine::{
     Profile,
     secrets::{ApiKey, SecretError, SecretStore},
 };
+use bc_i18n::platform as t;
 use keyring_core::{CredentialStore, Entry, Error};
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use std::{
@@ -180,7 +181,7 @@ pub(crate) fn spawn_adapter(
         && key.variable == "KILO_CONFIG_CONTENT"
         && (key.key.expose().starts_with("http://") || key.key.expose().starts_with("https://"))
     {
-        anyhow::bail!("Podaj klucz API Kilo bez adresu serwera.");
+        anyhow::bail!(t::kilo_key_only());
     }
     command
         .spawn_with(|cmd| {
@@ -189,7 +190,7 @@ pub(crate) fn spawn_adapter(
             }
             cmd.spawn()
         })
-        .map_err(|_| anyhow::anyhow!("Nie udało się uruchomić adaptera ACP."))
+        .map_err(|_| anyhow::anyhow!(t::adapter_not_started()))
 }
 
 /// Scrub exact echoes (including JSON escapes) before the ACP library sees

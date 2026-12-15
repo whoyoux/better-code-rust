@@ -1,5 +1,6 @@
 //! What the agent reports during one turn, as the engine's text and tool calls.
 //! Everything from the agent is bounded here, before it is shown or stored.
+use bc_i18n::agent as t;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -22,7 +23,6 @@ const CALLS: usize = 500;
 const ARGUMENTS: usize = 4 * 1024;
 const ARGUMENT_LINES: usize = 60;
 const ARGUMENT_LINE: usize = 1_000;
-const CUT: &str = "… (skrócono)";
 
 #[derive(Default)]
 struct Entry {
@@ -276,7 +276,7 @@ pub(crate) fn arguments(input: &Value) -> Option<String> {
         let newline = if index == 0 { "" } else { "\n" };
         if index == ARGUMENT_LINES {
             shown.push_str(newline);
-            shown.push_str(CUT);
+            shown.push_str(t::cut());
             break;
         }
         let mut visible = String::new();
@@ -297,12 +297,12 @@ pub(crate) fn arguments(input: &Value) -> Option<String> {
         let left = ARGUMENTS.saturating_sub(shown.len());
         if visible.len() > left {
             shown.push_str(&visible[..visible.floor_char_boundary(left)]);
-            shown.push_str(CUT);
+            shown.push_str(t::cut());
             break;
         }
         shown.push_str(&visible);
         if long {
-            shown.push_str(CUT);
+            shown.push_str(t::cut());
         }
     }
     Some(shown)
@@ -363,7 +363,7 @@ fn keep_start(text: &str, limit: usize) -> String {
         return text.to_owned();
     }
     let end = text.floor_char_boundary(limit);
-    format!("{}\n{CUT}", &text[..end])
+    format!("{}\n{}", &text[..end], t::cut())
 }
 
 fn keep_end(text: &mut String, limit: usize) {
@@ -372,7 +372,7 @@ fn keep_end(text: &mut String, limit: usize) {
     }
     // Cut a quarter more, so a stream does not shift the text on every chunk.
     let start = text.ceil_char_boundary(text.len() - limit * 3 / 4);
-    *text = format!("{CUT}\n{}", &text[start..]);
+    *text = format!("{}\n{}", t::cut(), &text[start..]);
 }
 
 fn bounded_title(title: &str) -> String {
@@ -380,7 +380,7 @@ fn bounded_title(title: &str) -> String {
         return title.to_owned();
     }
     let start: String = title.chars().take(TITLE).collect();
-    format!("{start} {CUT}")
+    format!("{start} {}", t::cut())
 }
 
 fn kind(kind: AcpToolKind) -> ToolKind {
@@ -430,14 +430,14 @@ mod tests {
 
         // One long value is cut; the next argument is still shown.
         let long = arguments(&json!({"a": "x".repeat(100_000), "b": 1})).unwrap();
-        assert!(long.len() < ARGUMENT_LINE + 100 && long.contains(CUT));
+        assert!(long.len() < ARGUMENT_LINE + 100 && long.contains(t::cut()));
         assert!(long.contains("\"b\": 1"));
 
         let many = arguments(&json!((0..1_000).collect::<Vec<_>>())).unwrap();
         assert_eq!(many.lines().count(), ARGUMENT_LINES + 1);
-        assert!(many.ends_with(CUT));
+        assert!(many.ends_with(t::cut()));
 
         let wide = arguments(&json!(vec!["ą".repeat(400); 20])).unwrap();
-        assert!(wide.len() <= ARGUMENTS + CUT.len() && wide.ends_with(CUT));
+        assert!(wide.len() <= ARGUMENTS + t::cut().len() && wide.ends_with(t::cut()));
     }
 }

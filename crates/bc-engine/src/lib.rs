@@ -11,6 +11,7 @@ pub mod usage;
 
 use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, Run, RunEvent, RunId, RunStatus, ThreadId};
+use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use queue::Control;
 use std::{
@@ -405,7 +406,7 @@ impl EngineHandle {
     fn file_ops(&self) -> Result<Arc<dyn ProjectFiles>> {
         self.files
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("Ta kompilacja nie ma panelu plików."))
+            .ok_or_else(|| anyhow::anyhow!(t::no_file_panel()))
     }
 
     /// The folder the agent of a chat works in.
@@ -444,7 +445,7 @@ impl EngineHandle {
     fn provider_ops(&self) -> Result<Arc<dyn Providers>> {
         self.providers
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("Ta kompilacja nie obsługuje ustawień dostawców."))
+            .ok_or_else(|| anyhow::anyhow!(t::no_provider_settings()))
     }
 
     pub fn new_thread_id() -> ThreadId {
@@ -656,9 +657,7 @@ impl EngineHandle {
         change: QueueChange,
     ) -> BoxFuture<'static, Result<QueueReply>> {
         if !queue::acceptable(&change) {
-            return Box::pin(std::future::ready(Err(anyhow::anyhow!(
-                "Wiadomość jest pusta."
-            ))));
+            return Box::pin(std::future::ready(Err(anyhow::anyhow!(t::empty_message()))));
         }
         self.on_runtime(self.store.change_queue(thread, change))
     }
@@ -693,16 +692,14 @@ impl EngineHandle {
             match store.disabled_providers().await {
                 Ok(disabled) if disabled.iter().any(|p| p == profile.name) => {
                     let _ = events
-                        .send(Event::Disconnected(providers::DISABLED.into()))
+                        .send(Event::Disconnected(t::provider_disabled().into()))
                         .await;
                     return;
                 }
                 Ok(_) => {}
                 Err(error) => {
                     let _ = events
-                        .send(Event::Disconnected(format!(
-                            "Nie udało się odczytać ustawień dostawców: {error:#}"
-                        )))
+                        .send(Event::Disconnected(t::provider_settings_unread(&error)))
                         .await;
                     return;
                 }
@@ -798,18 +795,18 @@ impl Session {
     /// Asks the agent to change a setting. Only between turns of an open session.
     pub fn set(&mut self, setting: Setting, value: String) -> Result<()> {
         if self.closed || !self.ready || self.busy() || self.switching {
-            bail!("Ustawienia sesji można zmienić tylko między turami połączonej sesji.");
+            bail!(t::between_turns());
         }
         self.sender
             .try_send(Command::Set(setting, value))
-            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
+            .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))?;
         self.switching = true;
         Ok(())
     }
 
     pub fn send(&mut self, text: String) -> Result<RunId> {
         if self.closed || self.busy() || self.switching || text.trim().is_empty() {
-            bail!("Nie można wysłać wiadomości w tej sesji.");
+            bail!(t::cannot_send());
         }
         let id = RunId(uuid::Uuid::now_v7().as_u128());
         let (cancel, receiver) = oneshot::channel();
@@ -819,7 +816,7 @@ impl Session {
                 text,
                 cancel: receiver,
             }))
-            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))?;
+            .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))?;
         self.cancel = Some(cancel);
         self.run = Some(Run {
             id,
@@ -836,11 +833,11 @@ impl Session {
     /// Lets the queue go on once the agent is ready and free.
     pub fn resume_queue(&self) -> Result<()> {
         if self.closed {
-            bail!("Agent jest niedostępny.");
+            bail!(t::agent_unavailable());
         }
         self.control
             .send(Control::Resume)
-            .map_err(|_| anyhow::anyhow!("Agent jest niedostępny."))
+            .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))
     }
 
     /// Asks the agent to stop. Also pauses the queue. The turn ends when the agent confirms it

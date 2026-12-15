@@ -7,6 +7,7 @@
 //! it is written.
 use super::{Offer, client};
 use bc_engine::{DownloadEvent, UpdateError};
+use bc_i18n::platform as t;
 use bc_update::{MANIFEST_NAME, SIGNATURE_SUFFIX, verify_velopack_index};
 use http::{HeaderValue, StatusCode, header};
 use std::{
@@ -43,7 +44,7 @@ pub(super) async fn package(
         let url = offer
             .index_url
             .as_deref()
-            .ok_or_else(|| UpdateError::Verification("brak indeksu instalatora".into()))?;
+            .ok_or_else(|| UpdateError::Verification(t::no_installer_index().into()))?;
         let response = http.get(url, &[]).await?;
         if !response.status().is_success() {
             return Err(client::status_error(&response));
@@ -159,7 +160,7 @@ async fn verify(offer: &Offer, path: &Path) -> Result<(), UpdateError> {
             .map_err(|error| UpdateError::Verification(error.to_string()))
     })
     .await
-    .map_err(|_| UpdateError::Storage("weryfikacja przerwana".into()))?
+    .map_err(|_| UpdateError::Storage(t::verification_interrupted().into()))?
 }
 
 /// Append bytes `offset..size` to `partial`, resuming with a Range request.
@@ -177,7 +178,7 @@ async fn fetch(
     )];
     if offset > 0 {
         let range = HeaderValue::from_str(&format!("bytes={offset}-"))
-            .map_err(|_| UpdateError::Network("nieprawidłowy zakres".into()))?;
+            .map_err(|_| UpdateError::Network(t::invalid_range().into()))?;
         headers.push((header::RANGE, range));
     }
     let response = http.get(url, &headers).await?;
@@ -190,18 +191,18 @@ async fn fetch(
                 .and_then(|v| v.to_str().ok());
             if range != Some(expected.as_str()) {
                 remove(partial)?;
-                return Err(UpdateError::Network("serwer zwrócił inny zakres".into()));
+                return Err(UpdateError::Network(t::other_range().into()));
             }
             offset
         }
         StatusCode::OK => 0,
         StatusCode::RANGE_NOT_SATISFIABLE => {
             remove(partial)?;
-            return Err(UpdateError::Network("nie można wznowić pobierania".into()));
+            return Err(UpdateError::Network(t::cannot_resume().into()));
         }
         _ => return Err(client::status_error(&response)),
     };
-    let too_large = || UpdateError::Verification("paczka jest większa niż w manifeście".into());
+    let too_large = || UpdateError::Verification(t::package_too_large().into());
     if client::content_length(&response).is_some_and(|len| received.saturating_add(len) > size) {
         remove(partial)?;
         return Err(too_large());
@@ -243,7 +244,7 @@ async fn fetch(
     file.flush().await.map_err(storage)?;
     file.sync_all().await.map_err(storage)?;
     if received < size {
-        return Err(UpdateError::Network("pobieranie niepełne".into()));
+        return Err(UpdateError::Network(t::incomplete_download().into()));
     }
     Ok(())
 }

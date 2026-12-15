@@ -9,6 +9,7 @@ use bc_engine::{
     secrets::{SecretError, SecretStore},
     store::now,
 };
+use bc_i18n::app as t;
 use bc_platform::providers as platform;
 use bc_platform::secrets::SystemSecretStore;
 use futures::future::BoxFuture;
@@ -73,9 +74,7 @@ impl Providers for LocalProviders {
                 if status.api_key == Ok(true)
                     && !profile.supports_api_key_version(status.adapter_version.as_deref())
                 {
-                    status.state = ProviderState::NeedsAttention(
-                        "Zainstaluj ponownie adapter, aby użyć zapisanego klucza API.".into(),
-                    );
+                    status.state = ProviderState::NeedsAttention(t::reinstall_for_key().into());
                     return status;
                 }
             }
@@ -157,10 +156,10 @@ impl Providers for LocalProviders {
             return Box::pin(async move {
                 let status = check.await;
                 if !status.api_key? {
-                    bail!("Najpierw zapisz klucz API w ustawieniach dostawcy.");
+                    bail!(t::save_key_first());
                 }
                 if status.state != ProviderState::Ready {
-                    bail!("Nie udało się otworzyć sesji z kluczem API.");
+                    bail!(t::key_session_failed());
                 }
                 Ok(LoginOutcome::Authenticated)
             });
@@ -179,7 +178,7 @@ impl Providers for LocalProviders {
                     Ok(LoginOutcome::Authenticated)
                 }
                 AuthKind::ApiKey | AuthKind::EnvVar(_) => {
-                    bail!("Użyj pola „Klucz API” w ustawieniach dostawcy.")
+                    bail!(t::use_key_field())
                 }
             }
         })
@@ -193,13 +192,11 @@ impl Providers for LocalProviders {
                 return Ok(LogoutOutcome::Done);
             }
             if profile.cli_logout.is_empty() {
-                bail!(
-                    "Ten dostawca nie udostępnia wylogowania. Wyloguj się jego własnym narzędziem."
-                );
+                bail!(t::no_sign_out());
             }
             let node = platform::find_node().map_err(platform::node_error)?;
             let Some(adapter) = platform::find_adapter(profile)? else {
-                bail!("Adapter nie jest zainstalowany.");
+                bail!(t::adapter_not_installed());
             };
             let mut command = platform::adapter_command(&node, &adapter, profile);
             command

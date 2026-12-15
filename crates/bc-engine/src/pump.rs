@@ -10,6 +10,7 @@ use crate::{
     usage::Meter,
 };
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
+use bc_i18n::engine as t;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -65,7 +66,7 @@ pub(crate) async fn run(
 }
 
 fn unsaved(error: anyhow::Error) -> String {
-    format!("Nie udało się zapisać rozmowy: {error:#}. Agent zatrzymany.")
+    t::chat_not_saved(&error)
 }
 
 fn title(prompt: &str) -> String {
@@ -215,7 +216,7 @@ impl Pump {
                                 .ui
                                 .send(Event::ChangeFailed(
                                     setting,
-                                    "Agent jeszcze się nie połączył.".into(),
+                                    t::not_connected_yet().into(),
                                 ))
                                 .await
                                 .is_err()
@@ -310,7 +311,7 @@ impl Pump {
                 }
                 event = from_driver.recv() => {
                     let Some(mut event) = event else {
-                        return Err("Utracono połączenie z agentem.".into());
+                        return Err(t::connection_lost().into());
                     };
                     let current = |run: &RunId| active == Some(*run);
                     let mut paused = false;
@@ -532,6 +533,6 @@ impl Pump {
         self.to_driver
             .send(command)
             .await
-            .map_err(|_| "Agent jest niedostępny.".to_owned())
+            .map_err(|_| t::agent_unavailable().to_owned())
     }
 }

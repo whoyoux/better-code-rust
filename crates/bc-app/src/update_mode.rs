@@ -3,6 +3,7 @@
 //! user's configuration folder, never a project, can change it (§6.14).
 use anyhow::{Result, bail, ensure};
 use bc_engine::UpdateMode;
+use bc_i18n::app as t;
 use std::path::Path;
 
 fn name(mode: UpdateMode) -> &'static str {
@@ -22,13 +23,13 @@ pub fn load(config: &Path) -> Result<UpdateMode> {
     let Some(updates) = settings.get("updates") else {
         return Ok(UpdateMode::default());
     };
-    ensure!(updates.is_object(), "Pole updates musi zawierać obiekt.");
+    ensure!(updates.is_object(), t::updates_not_object());
     match updates.get("mode").map(|mode| mode.as_str()) {
         None => Ok(UpdateMode::default()),
         Some(Some("automatic")) => Ok(UpdateMode::Automatic),
         Some(Some("notify")) => Ok(UpdateMode::NotifyOnly),
         Some(Some("manual")) => Ok(UpdateMode::Manual),
-        Some(_) => bail!("updates.mode: oczekiwano automatic, notify lub manual."),
+        Some(_) => bail!(t::update_mode_invalid()),
     }
 }
 
@@ -38,7 +39,7 @@ pub fn save(config: &Path, mode: UpdateMode) -> Result<()> {
         if let Some(updates) = settings.get("updates") {
             ensure!(
                 updates.is_object() || updates.is_null(),
-                "Pole updates musi zawierać obiekt."
+                t::updates_not_object()
             );
         }
         settings["updates"]["mode"] = name(mode).into();

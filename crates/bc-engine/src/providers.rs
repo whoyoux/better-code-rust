@@ -9,7 +9,7 @@
 //! | Method | Returns | Notes |
 //! |---|---|---|
 //! | `disabled_providers()` | `Vec<String>` of [`Profile::name`]s | PRV-02. Everything not listed is enabled (the default). |
-//! | `set_provider_enabled(name, on)` | `()` | Stored in `state.db`. A disabled profile is never probed, and `connect` refuses a new session for it with [`DISABLED`] as `Event::Disconnected`. Threads and history stay. |
+//! | `set_provider_enabled(name, on)` | `()` | Stored in `state.db`. A disabled profile is never probed, and `connect` refuses a new session for it with a reason as `Event::Disconnected`. Threads and history stay. |
 //! | `provider_status(profile, deep)` | [`ProviderStatus`] | PRV-03, PRV-05. `deep: false` is the passive check for the list and background refresh: Node.js, adapter files, the provider's own status command and ACP `initialize`. `deep: true` is the "Sprawdź ponownie" button: it also opens an ACP `session/new` in an empty temporary folder. No prompt is sent either way. |
 //! | `install_plan(profile)` | [`InstallPlan`] | PRV-04. Show `plan.command.display()` and the target folder, and ask before running. Fails with a Polish message when Node.js 22+ or npm is missing. |
 //! | `install(plan)` | [`Installation`] | Streams [`InstallEvent::Output`] lines and ends with one [`InstallEvent::Finished`]. `cancel()` or dropping it stops npm and removes the staging folder. Check the status again afterwards. |
@@ -36,13 +36,10 @@ use crate::{
     secrets::{ApiKey, SecretError, SecretStore},
 };
 use anyhow::Result;
+use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
-
-/// The reason `connect` gives for a disabled provider.
-pub const DISABLED: &str =
-    "Ten dostawca jest wyłączony. Włącz go w Ustawieniach → Dostawcy, aby rozpocząć nową rozmowę.";
 
 /// Lowest supported Node.js major version.
 pub const NODE_MAJOR: u32 = 22;
@@ -157,8 +154,8 @@ impl SignInReply {
     pub fn read(self, code: Option<i32>, stdout: &str, stderr: &str) -> SignIn {
         let unknown = || {
             SignIn::Unknown(match code {
-                Some(code) => format!("Polecenie stanu logowania zwróciło kod {code}."),
-                None => "Polecenie stanu logowania zostało przerwane.".into(),
+                Some(code) => t::status_code(code),
+                None => t::status_interrupted().into(),
             })
         };
         match self {
@@ -377,9 +374,7 @@ impl Observed {
             }
             (_, Some(SignIn::In)) | (Some(SessionProbe::Opened), _) => ProviderState::Ready,
             (None, Some(SignIn::Unknown(reason))) => ProviderState::NeedsAttention(reason.clone()),
-            (None, None) => ProviderState::NeedsAttention(
-                "Nie udało się sprawdzić logowania. Użyj „Sprawdź ponownie”.".into(),
-            ),
+            (None, None) => ProviderState::NeedsAttention(t::sign_in_unchecked().into()),
         }
     }
 }
