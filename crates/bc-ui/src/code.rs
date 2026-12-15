@@ -3,11 +3,20 @@
 //! names every piece of text with TextMate scopes, as VS Code does; here they
 //! become the `app.syntax.*` tokens of the theme.
 use crate::theme::{Palette, palette};
+use bc_i18n::ui as t;
 use bc_theme::Token;
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::base::TextViewDefaults;
-use gpui_kit::component::Theme;
-use gpui_kit::{App, HighlightStyle, Hsla, SharedString, StyledText, Task};
+use gpui_kit::component::{
+    ActiveTheme as _, Theme,
+    clipboard::Clipboard,
+    h_flex,
+    text::{TextView, TextViewState, TextViewStyle},
+};
+use gpui_kit::{
+    App, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString, StyleRefinement,
+    Styled as _, StyledText, Task, px,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
@@ -532,6 +541,30 @@ impl Colors {
     pub(crate) fn line(&self, number: usize) -> Option<Vec<Span>> {
         self.lines.borrow().get(number).cloned()
     }
+}
+
+/// Markdown whose blocks of code show their language and a button that copies
+/// the code alone.
+pub(crate) fn markdown(text: &Entity<TextViewState>) -> TextView {
+    let mut block = StyleRefinement::default();
+    // The first line stays clear of the button.
+    block.padding.top = Some(px(34.).into());
+    TextView::new(text)
+        .style(TextViewStyle::default().code_block(block))
+        .code_block_actions(|block, _, cx| {
+            let language = block.lang().filter(|name| !name.is_empty());
+            h_flex()
+                .gap_1()
+                .font_family(cx.theme().font_family.clone())
+                .text_xs()
+                .text_color(palette(cx).text_muted)
+                .children(language)
+                .child(
+                    Clipboard::new("copy-code")
+                        .label(t::copy_code())
+                        .value(block.code()),
+                )
+        })
 }
 
 /// A line in the colors of the theme.

@@ -13,7 +13,6 @@ use gpui_kit::component::{
     input::{Input, Textarea},
     message_scroller::MessageScroller,
     popover::Popover,
-    text::TextView,
     v_flex,
 };
 use gpui_kit::{
@@ -968,7 +967,7 @@ impl Workspace {
             let shown: Vec<AnyElement> = pieces
                 .into_iter()
                 .map(|piece| match piece {
-                    Piece::Text(i) => TextView::new(&turn.parts[i].text)
+                    Piece::Text(i) => crate::code::markdown(&turn.parts[i].text)
                         .stream_fade(true)
                         .into_any_element(),
                     Piece::Tool(i) => {

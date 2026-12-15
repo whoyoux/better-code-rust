@@ -1,12 +1,15 @@
 //! `BC_UI_CODE=show` fills a new conversation with code blocks in five
 //! languages (TML-04) and `diffs` with changes of such files. Both draw them in
 //! the dark theme first, then with `BC_UI_LIGHT=1` in the light one: the picture
-//! shows the colors after the change.
+//! shows the colors after the change. Without the file panel `show` also clicks
+//! the button that copies a block (TML-04c). Run it in release mode: in a debug
+//! build the colors come after the picture.
 //! `BC_UI_CODE=large` measures frames while the colors of a 2 MB file are read,
 //! while an agent writes a long code block and when the theme changes. All
 //! can have `BC_UI_FILES=<folder>` and `BC_UI_FILE=<file>`; `large` needs them.
 use super::long::{draw, millis, report};
 use super::*;
+use gpui_kit::point;
 use std::time::Instant;
 
 const SAMPLES: [(&str, &str, &str, &str); 5] = [
@@ -49,6 +52,41 @@ fn fence(name: &str) -> &str {
     } else {
         name
     }
+}
+
+/// Clicks the conversation from the bottom up where the buttons of code blocks
+/// are, until one of them copies. The clipboard of the user comes back.
+fn copies(window: &mut Window, cx: &mut App) {
+    const EMPTY: &str = "nothing copied yet";
+    let before = cx.read_from_clipboard();
+    cx.write_to_clipboard(ClipboardItem::new_string(EMPTY.into()));
+    let copied = |cx: &App| {
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text())
+            .filter(|text| text != EMPTY)
+    };
+    let size = window.viewport_size();
+    let middle = (size.width + px(view::SIDEBAR)) / 2.;
+    let right = middle + ((size.width - px(view::SIDEBAR)) / 2.).min(px(view::COLUMN) / 2.);
+    // Above the composer, and no higher than the last blocks.
+    let found = (0..90).find_map(|step| {
+        let position = point(right - px(62.), size.height - px(190. + 5. * step as f32));
+        super::edit::click(position, window, cx);
+        copied(cx)
+    });
+    if let Some(before) = before {
+        cx.write_to_clipboard(before);
+    }
+    let Some(found) = found else {
+        fail("no button copied a block of code");
+    };
+    assert!(
+        SAMPLES
+            .iter()
+            .any(|(_, _, code, _)| code.trim_end() == found.trim_end()),
+        "copied more than the code: {found:?}"
+    );
+    eprintln!("code: the button copied {found:?}");
 }
 
 pub(super) fn drive(
@@ -203,6 +241,9 @@ pub(super) fn drive(
             }
             while !act!(|_, cx| settled(cx)) {
                 pause!(20);
+            }
+            if step == "show" && !view.read_with(cx, |ws, _| ws.files_open) {
+                act!(copies);
             }
             act!(|window, cx| {
                 set(std::env::var_os("BC_UI_LIGHT").is_some(), window, cx);

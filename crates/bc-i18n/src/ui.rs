@@ -637,6 +637,7 @@ messages! {
         en: "New agent session: it does not know the earlier messages of this chat.",
         pl: "Nowa sesja agenta: nie zna wcześniejszych wiadomości z tej rozmowy.",
     }
+    copy_code => { en: "Copy", pl: "Kopiuj" }
     copy_answer => { en: "Copy answer", pl: "Kopiuj odpowiedź" }
     jump_down => { en: "Jump to latest", pl: "Na dół" }
     provider_disabled(provider) => {

@@ -2,7 +2,7 @@
 //! per tool that opens to its output or diff, one per block of reasoning, and
 //! the card that asks for approval.
 use super::*;
-use crate::code::{Colors, Span, paint};
+use crate::code::{Colors, Span, markdown, paint};
 use crate::diff::{Mark, diff};
 use crate::theme::{Palette, palette};
 use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
@@ -10,9 +10,7 @@ use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    text::TextView,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
 use std::{cell::OnceCell, sync::Arc};
@@ -481,7 +479,7 @@ pub(crate) fn thought_row(
                     .pl_3()
                     .border_l_1()
                     .border_color(p.border)
-                    .child(TextView::new(text).text_sm().text_color(p.text_muted)),
+                    .child(markdown(text).text_sm().text_color(p.text_muted)),
             )
         })
         .into_any_element()

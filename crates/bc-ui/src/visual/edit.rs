@@ -39,7 +39,7 @@ fn write(text: &str, window: &mut Window, cx: &mut App) {
     draw(window, cx);
 }
 
-fn click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+pub(super) fn click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let modifiers = Modifiers::default();
     let button = MouseButton::Left;
     window.dispatch_event(
