@@ -14,6 +14,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = {version="0.49",default-features=false,features=["text"]}
 roxmltree="0.21"
 cap-std = "4"
+# CMP-13: the files of a project without the ones Git ignores. MIT or the
+# Unlicense; locked through GPUI Kit.
+ignore = "0.4"
 cap-fs-ext = "4"
 bc-engine.workspace = true
 bc-core.workspace = true

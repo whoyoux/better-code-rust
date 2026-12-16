@@ -157,6 +157,10 @@ impl ProjectFiles for LocalFiles {
         }))
     }
 
+    fn all(&self, root: PathBuf) -> BoxFuture<'static, Result<Vec<String>>> {
+        Box::pin(blocking(move || super::index::files(&root)))
+    }
+
     fn git(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>> {
         Box::pin(async move {
             // Without Git the panel simply has no marks.

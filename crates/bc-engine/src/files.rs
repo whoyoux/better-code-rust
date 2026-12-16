@@ -130,6 +130,9 @@ pub trait ProjectFiles: Send + Sync {
         format: FileFormat,
         expected: Option<FileRevision>,
     ) -> BoxFuture<'static, Result<FileWrite>>;
+    /// Every file of the project, relative and separated by `/`, without the
+    /// ones Git ignores and without links.
+    fn all(&self, root: PathBuf) -> BoxFuture<'static, Result<Vec<String>>>;
     /// `None` outside a Git repository or without Git installed.
     fn git(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>>;
     /// The folder of a chat without a project; it may not exist yet.

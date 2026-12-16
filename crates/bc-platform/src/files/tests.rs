@@ -448,6 +448,9 @@ fn rejects_windows_junctions_and_alternate_streams() {
 struct Neighbour(LocalFiles);
 
 impl bc_engine::ProjectFiles for Neighbour {
+    fn all(&self, _: PathBuf) -> BoxFuture<'static, Result<Vec<String>>> {
+        unreachable!()
+    }
     fn list(
         &self,
         root: PathBuf,

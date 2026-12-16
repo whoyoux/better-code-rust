@@ -20,6 +20,7 @@ mod languages;
 mod menus;
 mod queue;
 mod settings;
+mod suggest;
 mod theme;
 mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
@@ -965,6 +966,7 @@ struct Workspace {
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
     drafts: drafts::Drafts,
+    suggest: suggest::Suggest,
     _subscriptions: [Subscription; 7],
 }
 
@@ -987,7 +989,10 @@ impl Workspace {
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::PressEnter { .. } => this.send(window, cx),
-                    InputEvent::Change => this.draft_changed(cx),
+                    InputEvent::Change => {
+                        this.draft_changed(cx);
+                        this.suggest(cx);
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -1153,6 +1158,7 @@ impl Workspace {
             files_edge: files::EdgeDrag::default(),
             color_mode: startup.color_mode,
             drafts,
+            suggest: Default::default(),
             _subscriptions: [
                 subscription,
                 search_subscription,
@@ -1207,6 +1213,7 @@ impl Workspace {
         // The open chat is always visible in the sidebar.
         self.collapsed.remove(&self.chats[index].project);
         self.load(index, cx);
+        self.close_suggest(cx);
         let draft = std::mem::take(&mut self.chats[index].draft);
         self.input.update(cx, |s, cx| {
             s.set_value(draft, window, cx);
@@ -1947,6 +1954,7 @@ impl Workspace {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
         self.draft_changed(cx);
+        self.close_suggest(cx);
         let chat = &self.chats[self.active];
         if self.preview.is_some()
             || !self.provider_enabled(chat.profile.name)

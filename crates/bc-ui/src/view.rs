@@ -10,7 +10,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, Textarea},
+    input::{Enter, Escape, IndentInline, Input, MoveDown, MoveUp, Textarea},
     message_scroller::MessageScroller,
     popover::Popover,
     tooltip::Tooltip,
@@ -514,7 +514,35 @@ impl Workspace {
             }));
         v_flex().w_full().max_w(px(COLUMN)).px_6().child(
             v_flex()
+                .relative()
                 .w_full()
+                // Before the text moves its cursor or sends the message.
+                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                    if this.suggest_move(-1, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    if this.suggest_move(1, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                    if !enter.secondary && !enter.shift && this.suggest_take(None, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                    if this.suggest_take(None, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                    if this.suggest_dismiss(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .children(self.suggest_view(&p, cx))
                 .gap_2()
                 .rounded(px(16.))
                 .border_1()

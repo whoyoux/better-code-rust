@@ -503,6 +503,12 @@ impl EngineHandle {
         self.on_runtime(Box::pin(async move { files?.list(root, dir).await }))
     }
 
+    /// Every file of a project, to name one in a message.
+    pub fn all_files(&self, root: PathBuf) -> BoxFuture<'static, Result<Vec<String>>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move { files?.all(root).await }))
+    }
+
     pub fn change_file(
         &self,
         root: PathBuf,
