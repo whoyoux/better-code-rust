@@ -29,6 +29,11 @@ use std::{
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+/// `two-face` leaves it out (TML-04b). A set of its own, as adding it to the
+/// large one means putting that together again at every start.
+static POWERSHELL: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    syntect::dumps::from_binary(include_bytes!("../syntaxes/PowerShell.packdump"))
+});
 
 /// A longer line keeps the plain color: such files are generated, and one
 /// line would take as long as a whole file.
@@ -88,12 +93,33 @@ pub(crate) type Syntax = [Hsla; Kind::TOKENS.len()];
 
 pub(crate) type Span = (Range<usize>, Kind);
 
+/// Where a syntax and those it refers to are.
+#[derive(Clone, Copy, PartialEq)]
+enum Set {
+    Common,
+    PowerShell,
+}
+
+impl Set {
+    fn get(self) -> &'static SyntaxSet {
+        match self {
+            Self::Common => &SYNTAXES,
+            Self::PowerShell => &POWERSHELL,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct Language(&'static SyntaxReference);
+pub(crate) struct Language(&'static SyntaxReference, Set);
 
 impl Language {
     fn known(syntax: &'static SyntaxReference) -> Option<Self> {
-        (syntax.name != "Plain Text").then_some(Self(syntax))
+        (syntax.name != "Plain Text").then_some(Self(syntax, Set::Common))
+    }
+
+    fn powershell(name: &str) -> Option<Self> {
+        let syntax = POWERSHELL.find_syntax_by_token(alias(name))?;
+        Some(Self(syntax, Set::PowerShell))
     }
 
     /// By the name of the file, its extension or its first line (`#!`).
@@ -101,6 +127,9 @@ impl Language {
         let path = Path::new(path);
         let name = path.file_name()?.to_str()?;
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(name);
+        if let Some(found) = Self::powershell(extension) {
+            return Some(found);
+        }
         SYNTAXES
             .find_syntax_by_extension(name)
             .or_else(|| SYNTAXES.find_syntax_by_extension(extension))
@@ -116,6 +145,7 @@ impl Language {
             .find_syntax_by_token(name)
             .or_else(|| SYNTAXES.find_syntax_by_token(alias(&name.to_lowercase())))
             .and_then(Self::known)
+            .or_else(|| Self::powershell(&name.to_lowercase()))
     }
 }
 
@@ -129,7 +159,7 @@ fn alias(name: &str) -> &str {
         "jsx" | "mjs" | "cjs" => "js",
         "mts" | "cts" => "ts",
         "mdx" => "md",
-        "pwsh" => "ps1",
+        "pwsh" | "posh" => "ps1",
         "objective-c" | "objc" => "m",
         other => other,
     }
@@ -138,6 +168,7 @@ fn alias(name: &str) -> &str {
 /// Everything the colors of a line depend on, besides its text.
 #[derive(Clone, PartialEq)]
 pub(crate) struct State {
+    set: Set,
     syntax: ParseState,
     scopes: ScopeStack,
 }
@@ -145,6 +176,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new(language: Language) -> Self {
         Self {
+            set: language.1,
             syntax: ParseState::new(language.0),
             scopes: ScopeStack::new(),
         }
@@ -169,7 +201,7 @@ impl Parser {
         if line.len() > LONGEST_LINE {
             return spans;
         }
-        let Ok(changes) = self.state.syntax.parse_line(line, &SYNTAXES) else {
+        let Ok(changes) = self.state.syntax.parse_line(line, self.state.set.get()) else {
             return spans;
         };
         let end = line.trim_end_matches(['\r', '\n']).len();
@@ -211,6 +243,15 @@ impl Parser {
             Kind::String if scopes.any(|s| *s == *JSON_KEY) => Kind::Property,
             // Rust and others give `let` and `u32` the same scope.
             Kind::Type if matches!(text.trim(), "let" | "const" | "static" | "var" | "def") => {
+                Kind::Declaration
+            }
+            // And PowerShell, in any case of the letters.
+            Kind::Type
+                if self.state.set == Set::PowerShell
+                    && ["function", "filter", "class", "enum", "workflow"]
+                        .iter()
+                        .any(|word| text.trim().eq_ignore_ascii_case(word)) =>
+            {
                 Kind::Declaration
             }
             kind => kind,
@@ -599,6 +640,8 @@ mod tests {
     use super::*;
     use Kind::*;
 
+    const SCRIPT: &str = "# note\nfunction Get-It([string]$Name) {\n  if ($true) { Write-Host \"hi `u{1F600}\" }\n  return 42\n}\n";
+
     fn whole(language: Language, code: &str) -> Vec<Span> {
         let mut block = Growing::new(language);
         block.go_on(code);
@@ -670,6 +713,21 @@ mod tests {
         ] {
             assert_eq!(kind("a.py", python, word), Some(expected), "{word}");
         }
+        for (word, expected) in [
+            ("note", Comment),
+            ("function", Declaration),
+            ("Get-It", Function),
+            ("string", Type),
+            ("Name", Variable),
+            ("if", Keyword),
+            ("true", Constant),
+            ("Write-Host", Function),
+            ("hi", String),
+            ("u{1F600}", Constant),
+            ("42", Number),
+        ] {
+            assert_eq!(kind("a.ps1", SCRIPT, word), Some(expected), "{word}");
+        }
         let markdown = "# Title\n\nText `code` and [a](https://b.c)\n\n- one\n";
         for (word, expected) in [
             ("Title", Constant),
@@ -697,12 +755,39 @@ mod tests {
                 text.push('\n');
             }
         }
+        text += "\n---- PowerShell/EditorSyntax\n\n";
+        text += &include_str!("../syntaxes/PowerShell.LICENSE").replace('\r', "");
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("syntaxes/LICENSES.txt");
         if std::env::var_os("BC_WRITE_LICENSES").is_some() {
             std::fs::write(&path, &text).expect("the licenses are written");
         }
         let shipped = std::fs::read_to_string(path).expect("the licenses");
         assert!(shipped.replace('\r', "") == text, "outdated licenses");
+    }
+
+    /// After a change of the `.sublime-syntax` run this with `BC_WRITE_SYNTAXES=1`.
+    #[test]
+    fn powershell_is_made_from_its_source() {
+        use syntect::{dumps, parsing::SyntaxDefinition};
+        let source = include_str!("../syntaxes/PowerShell.sublime-syntax");
+        let syntax = SyntaxDefinition::load_from_str(source, true, None).expect("a syntax");
+        let mut set = syntect::parsing::SyntaxSetBuilder::new();
+        set.add(syntax);
+        let made = set.build();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("syntaxes/PowerShell.packdump");
+        if std::env::var_os("BC_WRITE_SYNTAXES").is_some() {
+            std::fs::write(&path, dumps::dump_binary(&made)).expect("the syntax is written");
+        }
+        let shipped: SyntaxSet = dumps::from_dump_file(path).expect("the syntax");
+        // The files differ with the version of the compression.
+        let read = |set: &SyntaxSet| {
+            let mut state = ParseState::new(&set.syntaxes()[0]);
+            let lines = SCRIPT.split_inclusive('\n');
+            lines
+                .map(|line| state.parse_line(line, set).expect("a line"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(&shipped), read(&made), "outdated syntax");
     }
 
     #[test]
@@ -723,6 +808,8 @@ mod tests {
             "a.jsonc",
             "a.vue",
             "a.kt",
+            "a.ps1",
+            "a.psm1",
         ] {
             assert!(Language::of_file(path, "x").is_some(), "{path}");
         }
@@ -759,6 +846,9 @@ mod tests {
             "cpp",
             "c++",
             "csharp",
+            "powershell",
+            "PowerShell",
+            "pwsh",
         ] {
             assert!(Language::of_fence(info).is_some(), "{info}");
         }

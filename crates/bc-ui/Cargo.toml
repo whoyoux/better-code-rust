@@ -18,6 +18,10 @@ gpui-kit.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 
+[dev-dependencies]
+# Makes `syntaxes/PowerShell.packdump`.
+syntect = { workspace = true, features = ["yaml-load", "dump-create"] }
+
 [lints]
 workspace = true
 

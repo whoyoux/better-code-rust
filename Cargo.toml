@@ -13,7 +13,7 @@ bc-theme = { path = "crates/bc-theme" }
 bc-update = { path = "crates/bc-update" }
 gpui-kit = "=0.13.0"
 # The versions GPUI Kit uses for its own `syntect` feature.
-syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 agent-client-protocol = { version = "=5.9.0", features = ["unstable_quota", "unstable_end_turn_token_usage"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "process", "io-util", "sync", "macros"] }
