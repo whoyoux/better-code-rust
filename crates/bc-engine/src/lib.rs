@@ -51,7 +51,9 @@ pub use providers::{
     Providers, SignInCheck, SignInReply,
 };
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
-pub use repository::{ChangeSource, ChangedFile, Changes, Comparison, Repository};
+pub use repository::{
+    ChangeSource, ChangedFile, Changes, Comparison, Outgoing, Publishing, Repository,
+};
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
     StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo,

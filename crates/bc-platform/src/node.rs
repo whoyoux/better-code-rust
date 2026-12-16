@@ -94,6 +94,18 @@ fn child_path(inherited: &OsStr, dir: &Path) -> Option<OsString> {
     join_paths(dirs).ok()
 }
 
+/// PATH with the usual folders at the end, for programs a Git hook may need.
+pub(crate) fn wide_path() -> Option<OsString> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = split_paths(&inherited).collect();
+    for dir in usual_folders() {
+        if !dirs.contains(&dir) && dir.is_dir() {
+            dirs.push(dir);
+        }
+    }
+    join_paths(dirs).ok()
+}
+
 #[cfg(target_os = "macos")]
 fn usual_folders() -> Vec<PathBuf> {
     directories::BaseDirs::new().map_or_else(Vec::new, |base| mac_folders(base.home_dir()))

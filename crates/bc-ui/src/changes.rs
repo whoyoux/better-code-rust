@@ -8,7 +8,7 @@ use crate::{
     files::{FilePanel, color, letter, note, spread},
     theme::{Palette, palette},
 };
-use bc_engine::{ChangeSource, ChangedFile, Changes, Comparison, GitMark};
+use bc_engine::{ChangeSource, ChangedFile, Changes, Comparison, GitMark, Publishing};
 use bc_i18n::ui as t;
 use gpui_kit::assets::IconName as Glyph;
 use gpui_kit::component::{
@@ -19,10 +19,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::{
+    collections::BTreeSet,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+mod publish;
+use publish::Draft;
 
 const ROW: f32 = 26.;
 const LINE: f32 = 18.;
@@ -78,6 +82,10 @@ pub(crate) struct ChangesView {
     watch: Option<Task<()>>,
     /// The watch is reading rather than waiting.
     busy: bool,
+    /// The files for the commit. None until the user picks them.
+    picked: BTreeSet<String>,
+    draft: Option<Draft>,
+    publishing: Publishing,
 }
 
 impl ChangesView {
@@ -95,6 +103,9 @@ impl ChangesView {
             lines: UniformListScrollHandle::new(),
             watch: None,
             busy: false,
+            picked: BTreeSet::new(),
+            draft: None,
+            publishing: Publishing::default(),
         }
     }
 
@@ -149,6 +160,7 @@ impl FilePanel {
         self.changes.shown = !self.changes.shown;
         if self.changes.shown {
             self.changes.focus.focus(window, cx);
+            self.prepare_draft(window, cx);
             self.watch_changes(cx);
         } else {
             self.changes.watch = None;
@@ -183,6 +195,8 @@ impl FilePanel {
                         let Ok(file) = view.update(cx, |this, cx| this.listed(found, cx)) else {
                             return;
                         };
+                        let found = engine.outgoing(root.clone()).await.unwrap_or_default();
+                        let _ = view.update(cx, |this, cx| this.outgoing(found, cx));
                         file
                     }
                 };
@@ -229,6 +243,7 @@ impl FilePanel {
                     self.changed = spread(&marks);
                     self.marks = marks.into_iter().collect();
                     self.branch.clone_from(&changes.branch);
+                    state.picked.retain(|path| self.marks.contains_key(path));
                 }
                 state.listed = Listed::Ready(changes);
             }
@@ -276,7 +291,7 @@ impl FilePanel {
     }
 
     /// The whole file in the editor.
-    fn open_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.changes.chosen() else {
             return;
         };
@@ -308,6 +323,11 @@ impl FilePanel {
                 let path = files[at].path.clone();
                 self.changes.list.scroll_to_item(at, ScrollStrategy::Center);
                 self.choose_change(path, cx);
+            }
+            "space" if listing && self.changes.source == ChangeSource::Uncommitted => {
+                if let Some(file) = self.changes.chosen().cloned() {
+                    self.pick(&file, cx);
+                }
             }
             "enter" if listing && !self.split() && self.changes.chosen.is_some() => {
                 self.changes.reading = true;
@@ -353,12 +373,21 @@ impl FilePanel {
                     .border_color(p.border),
                 false => s.flex_1(),
             })
-            .child(self.change_list(cx));
+            .children(self.pick_all_box(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_changes))
+                    .child(self.change_list(cx)),
+            )
+            .children(self.publish_box(cx));
         let side = v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .p_1p5()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_changes))
             .when(self.changes.compared.is_some(), |s| s.bg(p.editor))
             .children(self.changes.chosen().map(|file| self.difference(file, cx)));
         v_flex()
@@ -366,10 +395,6 @@ impl FilePanel {
             .track_focus(&self.changes.focus)
             .tab_stop(true)
             .capture_key_down(cx.listener(Self::changes_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.changes.focus.focus(window, cx)),
-            )
             .flex_1()
             .min_h_0()
             .w_full()
@@ -384,6 +409,11 @@ impl FilePanel {
                     .when(split || reading, |s| s.child(side)),
             )
             .into_any_element()
+    }
+
+    /// The arrows work after a click, too.
+    fn focus_changes(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.focus.focus(window, cx);
     }
 
     /// What is compared, and how much changed.
@@ -484,10 +514,13 @@ impl FilePanel {
         let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
         let path = file.path.clone();
         let tip: SharedString = title(file).into();
-        h_flex()
+        let checkbox = (self.changes.source == ChangeSource::Uncommitted)
+            .then(|| self.checkbox(ix, file, view.clone()));
+        let row = h_flex()
             .id(("changed-file", ix))
             .h(px(ROW))
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .px_2()
             .gap_1p5()
             .rounded(px(6.))
@@ -536,7 +569,12 @@ impl FilePanel {
             )
             .when_some(file.lines, |s, (added, removed)| {
                 s.child(counts(added.into(), removed.into(), p).text_xs())
-            })
+            });
+        h_flex()
+            .h(px(ROW))
+            .w_full()
+            .children(checkbox)
+            .child(row)
             .into_any_element()
     }
 

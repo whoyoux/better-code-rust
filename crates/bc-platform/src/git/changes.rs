@@ -2,7 +2,10 @@
 use super::{Entry, State, failure, locate, os_path, run};
 use crate::files::{self, MAX_DOCUMENT_BYTES};
 use anyhow::{Context, Result, ensure};
-use bc_engine::{ChangeSource, ChangedFile, Changes, Comparison, FileView, GitMark, Repository};
+use bc_engine::{
+    ChangeSource, ChangedFile, Changes, Comparison, FileView, GitMark, Outgoing, Publishing,
+    Repository,
+};
 use bc_i18n::platform as t;
 use futures::future::BoxFuture;
 use std::{
@@ -46,7 +49,7 @@ pub(crate) fn mark(entry: &Entry) -> GitMark {
 }
 
 /// One line of output, `None` when Git says no.
-async fn ask(git: &Path, directory: &Path, args: &[&str]) -> Result<Option<String>> {
+pub(super) async fn ask(git: &Path, directory: &Path, args: &[&str]) -> Result<Option<String>> {
     let output = run(git, directory, args).await?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((output.status.success() && !text.is_empty()).then_some(text))
@@ -93,7 +96,7 @@ async fn fork(
     Ok(commit.map(|commit| (base, commit)))
 }
 
-async fn branch(git: &Path, directory: &Path) -> Result<Option<String>> {
+pub(super) async fn branch(git: &Path, directory: &Path) -> Result<Option<String>> {
     ask(
         git,
         directory,
@@ -166,7 +169,7 @@ fn names(output: &[u8]) -> Result<Vec<ChangedFile>> {
 
 /// Every path once: a file taken out of the index and still on disk has two
 /// entries, and compared with the last commit it is only modified.
-fn uncommitted(entries: &[Entry]) -> Vec<ChangedFile> {
+pub(super) fn uncommitted(entries: &[Entry]) -> Vec<ChangedFile> {
     let mut files: Vec<ChangedFile> = Vec::new();
     let mut places = HashMap::new();
     for entry in entries {
@@ -353,6 +356,23 @@ impl Repository for LocalGit {
         file: ChangedFile,
     ) -> BoxFuture<'static, Result<Comparison>> {
         Box::pin(async move { compare(&root, source, &file).await })
+    }
+
+    fn commit(
+        &self,
+        root: PathBuf,
+        files: Vec<ChangedFile>,
+        message: String,
+    ) -> BoxFuture<'static, Result<String>> {
+        Box::pin(async move { super::commit(&root, &files, &message).await })
+    }
+
+    fn outgoing(&self, root: PathBuf) -> BoxFuture<'static, Result<Publishing>> {
+        Box::pin(async move { super::outgoing(&root).await })
+    }
+
+    fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { super::push(&root, &agreed).await })
     }
 }
 

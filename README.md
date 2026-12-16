@@ -64,6 +64,9 @@ If a file with unsaved edits changes on disk, the panel flags the conflict and l
 The changes button in the panel’s header lists the files changed since the last commit, or on your branch since it left the main one, with their differences.
 The list updates by itself. Use the arrow keys to move, Enter to open the file and Escape to go back.
 
+To commit, check the files, write a message and click **Commit** (or press Ctrl+Enter / ⌘Enter). Only the checked files are committed, as they are on disk, and whatever else you staged stays staged.
+**Push** shows the commits and where they go, and sends them after you confirm. Better Code never force-pushes and uses the sign-in that Git already has.
+
 ### Choose a model before your first message
 
 Click **Claude** or the current model’s logo and name below the message box.

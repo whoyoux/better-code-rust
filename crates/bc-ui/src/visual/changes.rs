@@ -5,6 +5,10 @@
 //! the keyboard and unsaved text. `list`, `conflict`, `unsaved` and `branch`
 //! stop at that picture. `large` measures frames while a repository of 20 000
 //! files is read, with 3 000 of them changed.
+//!
+//! `publish` commits chosen files and pushes them to a repository inside
+//! `.git` (GIT-12). `picked`, `refused`, `ask` and `pushed` stop at that
+//! picture.
 use super::edit::{key, panel, path, text, write};
 use super::long::{draw, millis};
 use super::*;
@@ -38,7 +42,7 @@ fn put(folder: &Path, name: &str, text: &str) {
     std::fs::write(path, text).unwrap_or_else(|e| fail(e));
 }
 
-fn prepare(folder: &Path) {
+fn prepare(folder: &Path, publish: bool) {
     ok(folder, &["init", "--quiet"]);
     put(folder, "src/order.rs", BEFORE);
     put(folder, "src/old.rs", "pub const OLD: bool = true;\n");
@@ -65,6 +69,25 @@ fn prepare(folder: &Path) {
             "\t\tlet sum: u64 = self.items.iter().map(|item| item.price).sum();\n\t\tsum * (100 - self.discount) / 100\n",
         );
     put(folder, "src/order.rs", &after);
+    put(
+        folder,
+        "src/coupon.rs",
+        "/// A code from a leaflet.\npub struct Coupon(pub String);\n",
+    );
+    if publish {
+        // No conflict here, and a place to push to.
+        ok(folder, &["merge", "--abort"]);
+        put(folder, "src/order.rs", &after);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com")] {
+            ok(folder, &["config", key, value]);
+        }
+        let server = folder.join(".git/server.git");
+        std::fs::create_dir(&server).unwrap_or_else(|e| fail(e));
+        ok(&server, &["init", "--quiet", "--bare"]);
+        ok(folder, &["remote", "add", "origin", ".git/server.git"]);
+        ok(folder, &["push", "--quiet", "origin", "main"]);
+        return;
+    }
     std::fs::remove_file(folder.join("src/old.rs")).unwrap_or_else(|e| fail(e));
     ok(
         folder,
@@ -97,6 +120,7 @@ pub(super) fn drive(
         fail("BC_UI_FILES must be an empty folder");
     }
     let large = step == "large";
+    let publish = ["publish", "picked", "refused", "ask", "pushed"].contains(&step.as_str());
     if large {
         ok(&folder, &["init", "--quiet"]);
         for at in 0..20_000 {
@@ -108,7 +132,7 @@ pub(super) fn drive(
             put(&folder, &format!("part{}/file{at}.ts", at % 200), "new\n");
         }
     } else {
-        prepare(&folder);
+        prepare(&folder, publish);
     }
     window
         .spawn(cx, async move |cx| {
@@ -179,6 +203,91 @@ pub(super) fn drive(
             }
             wait!("the list", |_, cx| !shown(&view, cx).0.is_empty());
             let (files, _) = act!(|_, cx| shown(&view, cx));
+            if publish {
+                assert_eq!(files, ["U src/coupon.rs", "M src/order.rs"]);
+                let says = |args: &[&str]| {
+                    let output = Command::new("git").current_dir(&folder).args(args).output();
+                    let output = output.unwrap_or_else(|e| fail(e));
+                    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+                };
+                let head = says(&["rev-parse", "HEAD"]);
+                // Nothing is picked at the start, and Enter with ⌘ does nothing.
+                act!(|window, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.fill_draft(&[], "Text", window, cx)));
+                act!(|window, cx| key("main-enter", window, cx));
+                // Unsaved text of a file that is in the commit.
+                act!(|_, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.pick_change("src/order.rs", cx)));
+                act!(|window, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.open_change(window, cx)));
+                wait!("the editor", |_, cx| panel(&view, cx)
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| d.open().is_some()));
+                act!(|window, cx| write("// unsaved ", window, cx));
+                act!(|window, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.toggle_changes(window, cx)));
+                let message = "Count discounts in the sum of an order";
+                // In a narrow panel the list is behind the difference.
+                if act!(|_, cx| !panel(&view, cx).read(cx).split()) {
+                    act!(|window, cx| key("escape", window, cx));
+                }
+                act!(|window, cx| panel(&view, cx).update(cx, |panel, cx| {
+                    panel.fill_draft(&["src/order.rs"], message, window, cx);
+                }));
+                wait!("the difference", |_, cx| panel(&view, cx).read(cx).settled());
+                stop!("picked");
+                // A hook refuses, and the message stays.
+                let hook = folder.join(".git/hooks/pre-commit");
+                std::fs::create_dir_all(hook.parent().unwrap()).unwrap_or_else(|e| fail(e));
+                std::fs::write(&hook, "#!/bin/sh\necho 'error: 2 tests failed'\nexit 1\n")
+                    .unwrap_or_else(|e| fail(e));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                        .unwrap_or_else(|e| fail(e));
+                }
+                act!(|window, cx| key("main-enter", window, cx));
+                wait!("the refusal", |_, cx| matches!(
+                    panel(&view, cx).read(cx).published(),
+                    Some(Err(text)) if text.contains("2 tests failed")
+                ));
+                assert_eq!(says(&["rev-parse", "HEAD"]), head);
+                stop!("refused");
+                std::fs::remove_file(&hook).unwrap_or_else(|e| fail(e));
+                act!(|window, cx| key("main-enter", window, cx));
+                wait!("the commit", |_, cx| matches!(
+                    panel(&view, cx).read(cx).published(),
+                    Some(Ok(_))
+                ) && shown(&view, cx).0
+                    == ["U src/coupon.rs"]);
+                assert_eq!(says(&["log", "-1", "--format=%s"]), message);
+                assert_eq!(
+                    says(&["show", "--format=", "--name-only"]),
+                    "src/order.rs"
+                );
+                assert!(!says(&["show", "HEAD:src/order.rs"]).contains("unsaved"));
+                assert!(act!(|_, cx| text(&view, cx)).starts_with("// unsaved "));
+                // The first click only asks.
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.ask_push(cx)));
+                wait!("the question", |_, cx| panel(&view, cx).read(cx).asked()
+                    == Some(vec![message.to_owned(), "Discounts".to_owned()]));
+                let there = ["ls-remote", "origin", "discounts"];
+                assert_eq!(says(&there), "");
+                stop!("ask");
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.push(cx)));
+                wait!("the push", |_, cx| matches!(
+                    panel(&view, cx).read(cx).published(),
+                    Some(Ok(_))
+                ));
+                assert!(says(&there).starts_with(&says(&["rev-parse", "HEAD"])));
+                stop!("pushed");
+                eprintln!("changes: commit and push passed");
+                act!(|window, cx| save_frame(output, window, cx));
+                return;
+            }
             assert_eq!(
                 files,
                 [

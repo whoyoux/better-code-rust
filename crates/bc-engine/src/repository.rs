@@ -51,6 +51,32 @@ pub enum Comparison {
     Other,
 }
 
+/// What a push would send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outgoing {
+    pub branch: String,
+    pub remote: String,
+    /// The last commit of the branch. A push of another one is refused.
+    pub commit: String,
+    /// The branch is not on the server yet.
+    pub new: bool,
+    pub ahead: usize,
+    /// Commits only the server has, as of the last time it was asked.
+    pub behind: usize,
+    /// The first lines of the newest commits, at most five.
+    pub subjects: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Publishing {
+    /// No commit, or no branch.
+    #[default]
+    Nothing,
+    /// There is nowhere to push to.
+    NoRemote,
+    Ready(Outgoing),
+}
+
 pub trait Repository: Send + Sync {
     /// `None` outside a repository, or without Git.
     fn changes(
@@ -64,6 +90,17 @@ pub trait Repository: Send + Sync {
         source: ChangeSource,
         file: ChangedFile,
     ) -> BoxFuture<'static, Result<Comparison>>;
+    /// Commits only these files, as they are on disk, and returns the short
+    /// name of the commit. The rest of the index stays as it is.
+    fn commit(
+        &self,
+        root: PathBuf,
+        files: Vec<ChangedFile>,
+        message: String,
+    ) -> BoxFuture<'static, Result<String>>;
+    fn outgoing(&self, root: PathBuf) -> BoxFuture<'static, Result<Publishing>>;
+    /// Sends what the user agreed to. Never forces.
+    fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>>;
 }
 
 impl EngineHandle {
@@ -95,5 +132,29 @@ impl EngineHandle {
         self.on_runtime(Box::pin(
             async move { git?.compare(root, source, file).await },
         ))
+    }
+
+    /// Runs to the end even if the result is not awaited any more.
+    pub fn commit_files(
+        &self,
+        root: PathBuf,
+        files: Vec<ChangedFile>,
+        message: String,
+    ) -> BoxFuture<'static, Result<String>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(
+            async move { git?.commit(root, files, message).await },
+        ))
+    }
+
+    pub fn outgoing(&self, root: PathBuf) -> BoxFuture<'static, Result<Publishing>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(async move { git?.outgoing(root).await }))
+    }
+
+    /// Runs to the end even if the result is not awaited any more.
+    pub fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(async move { git?.push(root, agreed).await }))
     }
 }

@@ -70,7 +70,7 @@ impl EventEmitter<Attention> for FilePanel {}
 
 pub(crate) struct FilePanel {
     pub(crate) engine: EngineHandle,
-    window: AnyWindowHandle,
+    pub(crate) window: AnyWindowHandle,
     pub(crate) root: PathBuf,
     /// Set by the window each time it draws the panel.
     pub(crate) width: f32,
@@ -297,7 +297,7 @@ impl FilePanel {
         });
     }
 
-    fn spawn(
+    pub(crate) fn spawn(
         &mut self,
         cx: &mut Context<Self>,
         work: impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) + 'static,

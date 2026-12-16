@@ -5,8 +5,10 @@
 //! away from the user or an agent.
 
 mod changes;
+mod publish;
 pub use changes::{LocalGit, changes, compare};
 pub(crate) use changes::{mark, slashed};
+pub use publish::{commit, outgoing, push};
 
 use crate::providers::hidden;
 use anyhow::{Context, Result, bail, ensure};

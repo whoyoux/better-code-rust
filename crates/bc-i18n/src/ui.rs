@@ -201,6 +201,54 @@ messages! {
         en: "Only the name changed.",
         pl: "Zmieniła się tylko nazwa.",
     }
+    commit_all_files => { en: "All files", pl: "Wszystkie pliki" }
+    commit_pick(file) => { en: "Commit {file}", pl: "Zatwierdź {file}" }
+    commit_message => { en: "Commit message", pl: "Opis commita" }
+    commit_files(files) => plural {
+        en: ["Commit {files} file", "Commit {files} files"],
+        pl: ["Zatwierdź {files} plik", "Zatwierdź {files} pliki", "Zatwierdź {files} plików"],
+    }
+    commit_none => { en: "Commit", pl: "Zatwierdź" }
+    commit_hint => {
+        en: "Check the files for the commit and write a message.",
+        pl: "Zaznacz pliki do commita i wpisz jego opis.",
+    }
+    committing => { en: "Committing…", pl: "Zatwierdzanie…" }
+    committed(name) => { en: "Commit {name} is ready.", pl: "Commit {name} gotowy." }
+    commit_unsaved(file) => {
+        en: "{file} has unsaved text. It won’t be in the commit.",
+        pl: "{file} ma niezapisany tekst. Nie będzie go w commicie.",
+    }
+    push => { en: "Push", pl: "Wypchnij" }
+    push_count(commits) => { en: "Push ({commits})", pl: "Wypchnij ({commits})" }
+    push_no_remote => {
+        en: "This repository has no remote to push to.",
+        pl: "To repozytorium nie ma zdalnego, do którego można wypchnąć.",
+    }
+    push_nothing => {
+        en: "There are no new commits to push.",
+        pl: "Nie ma nowych commitów do wypchnięcia.",
+    }
+    push_title(commits) => plural {
+        en: ["Push {commits} commit?", "Push {commits} commits?"],
+        pl: ["Wypchnąć {commits} commit?", "Wypchnąć {commits} commity?", "Wypchnąć {commits} commitów?"],
+    }
+    push_to(to) => { en: "To {to}", pl: "Do {to}" }
+    push_branch_title => {
+        en: "Create this branch on the server?",
+        pl: "Utworzyć tę gałąź na serwerze?",
+    }
+    push_new_branch => {
+        en: "The branch isn’t on the server yet.",
+        pl: "Tej gałęzi nie ma jeszcze na serwerze.",
+    }
+    push_more(commits) => { en: "and {commits} more", pl: "i jeszcze {commits}" }
+    push_behind(commits) => plural {
+        en: ["The server has {commits} commit that you don’t have, so it will probably refuse.", "The server has {commits} commits that you don’t have, so it will probably refuse."],
+        pl: ["Serwer ma {commits} commit, którego nie masz, więc pewnie odmówi.", "Serwer ma {commits} commity, których nie masz, więc pewnie odmówi.", "Serwer ma {commits} commitów, których nie masz, więc pewnie odmówi."],
+    }
+    pushing => { en: "Pushing…", pl: "Wypychanie…" }
+    pushed(to) => { en: "Pushed to {to}.", pl: "Wypchnięto do {to}." }
     changes_empty_file => { en: "The file is empty.", pl: "Plik jest pusty." }
     unchanged_lines(lines) => { en: "⋯ unchanged: {lines}", pl: "⋯ bez zmian: {lines}" }
 

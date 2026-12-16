@@ -77,6 +77,38 @@ messages! {
         en: "Git failed: {message}",
         pl: "Git zakończył się błędem: {message}",
     }
+    git_no_repository => {
+        en: "This folder isn’t in a Git repository.",
+        pl: "Ten folder nie jest w repozytorium Git.",
+    }
+    git_nothing => {
+        en: "There is nothing to commit.",
+        pl: "Nie ma czego zatwierdzić.",
+    }
+    git_in_progress => {
+        en: "A merge, rebase or similar operation isn’t finished. Finish or abort it in the terminal first.",
+        pl: "Trwa scalanie, rebase albo podobna operacja. Najpierw dokończ ją lub przerwij w terminalu.",
+    }
+    git_no_author => {
+        en: "Git doesn’t know your name and email. Set them in the terminal:\ngit config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\"",
+        pl: "Git nie zna Twojej nazwy i adresu e-mail. Ustaw je w terminalu:\ngit config --global user.name \"Imię Nazwisko\"\ngit config --global user.email \"ty@example.com\"",
+    }
+    git_commit_refused(message) => {
+        en: "There is no commit. Git or a hook refused it:\n{message}",
+        pl: "Commit nie powstał. Odrzucił go Git albo hook:\n{message}",
+    }
+    git_push_changed => {
+        en: "The branch changed in the meantime. Check what you are pushing and try again.",
+        pl: "Gałąź zmieniła się w międzyczasie. Sprawdź, co wypychasz, i spróbuj ponownie.",
+    }
+    git_push_behind(remote, branch) => {
+        en: "{remote}/{branch} has commits that you don’t have. Nothing was pushed or overwritten. Pull them first.",
+        pl: "{remote}/{branch} ma commity, których nie masz. Nic nie zostało wypchnięte ani nadpisane. Najpierw je pobierz.",
+    }
+    git_push_refused(message) => {
+        en: "The push failed:\n{message}",
+        pl: "Nie udało się wypchnąć zmian:\n{message}",
+    }
     git_format => {
         en: "Unknown format of the git status output.",
         pl: "Nieznany format wyniku git status.",
