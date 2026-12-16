@@ -1,6 +1,12 @@
 //! Texts of `bc-ui`.
 
 messages! {
+    image_fit => { en: "Fit", pl: "Dopasuj" }
+    image_source => { en: "Source", pl: "Kod" }
+    image_show => { en: "Image", pl: "Obraz" }
+    image_limit => { en: "Preview limit exceeded (32 MiB, 2 MiB for SVG, 8192 px per side, 24 million pixels across up to 300 frames).", pl: "Przekroczono limit podglądu (32 MiB, 2 MiB dla SVG, 8192 px na bok, 24 mln pikseli łącznie w maks. 300 klatkach)." }
+    image_invalid => { en: "The image is damaged or its format is unsupported.", pl: "Obraz jest uszkodzony lub jego format nie jest obsługiwany." }
+
     tree_open => { en: "Open", pl: "Otwórz" }
     tree_external => { en: "Open in Default App", pl: "Otwórz w domyślnym programie" }
     tree_finder => { en: "Show in Finder", pl: "Pokaż w Finderze" }

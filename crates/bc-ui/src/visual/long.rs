@@ -10,7 +10,7 @@ use super::*;
 use gpui_kit::{Modifiers, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point};
 use std::time::Instant;
 
-fn memory() -> f64 {
+pub(super) fn memory() -> f64 {
     let pid = std::process::id().to_string();
     let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid])

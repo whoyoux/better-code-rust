@@ -8,6 +8,7 @@ publish.workspace = true
 visual-test = ["gpui-kit/test-support"]
 
 [dependencies]
+image = { version = "0.25", default-features = false }
 bc-i18n.workspace = true
 bc-engine.workspace = true
 bc-core.workspace = true

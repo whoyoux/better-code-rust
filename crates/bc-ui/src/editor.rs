@@ -35,6 +35,8 @@ const SAMPLE: usize = 2_000;
 pub(crate) struct Document {
     pub(crate) path: String,
     pub(crate) shown: Shown,
+    pub(crate) preview: Option<Entity<crate::files::preview::FilePreview>>,
+    pub(crate) source: bool,
 }
 
 pub(crate) enum Shown {
@@ -189,6 +191,30 @@ impl FilePanel {
     pub(crate) fn arrived(&mut self, view: FileView, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = &mut self.document else {
             return;
+        };
+        let view = match view {
+            FileView::Image(mut image) if !document.unsaved() => {
+                let text = image.source.take();
+                document.preview =
+                    Some(cx.new(|cx| crate::files::preview::FilePreview::new(*image, cx)));
+                self.focus = false;
+                if let Some(text) = text {
+                    FileView::Text(text)
+                } else {
+                    document.source = false;
+                    document.shown = Shown::Loading;
+                    cx.notify();
+                    return;
+                }
+            }
+            FileView::Image(mut image) => {
+                image.source.take().map_or(FileView::Binary, FileView::Text)
+            }
+            other => {
+                document.preview = None;
+                document.source = false;
+                other
+            }
         };
         if let Shown::Open(open) = &mut document.shown {
             match open.compare(&view, cx) {
@@ -526,31 +552,73 @@ impl FilePanel {
                         .on_click(cx.listener(|this, _, window, cx| this.save(None, window, cx))),
                 )
             });
-        let body = match &document.shown {
-            Shown::Loading => note(t::loading(), p).into_any_element(),
-            Shown::Note(text) => note(text(), p).into_any_element(),
-            Shown::Failed(error) => note(error.clone(), p).into_any_element(),
-            Shown::Open(open) => v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .when_some(open.error.clone(), |s, error| {
-                    s.child(
-                        banner(p.error.opacity(0.1))
-                            .text_color(p.error_foreground)
-                            .child(error),
-                    )
-                })
-                .when_some(open.conflict.as_ref(), |s, conflict| {
-                    s.child(conflict.banner(p, cx))
-                })
-                .child(
-                    match open.conflict.as_ref().and_then(Conflict::differences) {
-                        Some(differences) => differences,
-                        None => open.view(cx),
-                    },
+        let external = document.preview.is_some()
+            || matches!(document.shown, Shown::Note(_) | Shown::Failed(_));
+        let header = header
+            .when(document.preview.is_some() && open.is_some(), |s| {
+                s.child(
+                    Button::new("source")
+                        .ghost()
+                        .xsmall()
+                        .label(if document.source {
+                            t::image_show()
+                        } else {
+                            t::image_source()
+                        })
+                        .disabled(document.unsaved())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(d) = &mut this.document {
+                                d.source = !d.source;
+                                cx.notify();
+                            }
+                        })),
                 )
-                .into_any_element(),
+            })
+            .when(external, |s| {
+                s.child(
+                    Button::new("external")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Glyph::ExternalLink))
+                        .tooltip(t::tree_external())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(d) = &this.document {
+                                this.system_open(d.path.clone(), false, cx);
+                            }
+                        })),
+                )
+            });
+        let body = if let Some(preview) = &document.preview
+            && !document.source
+        {
+            preview.clone().into_any_element()
+        } else {
+            match &document.shown {
+                Shown::Loading => note(t::loading(), p).into_any_element(),
+                Shown::Note(text) => note(text(), p).into_any_element(),
+                Shown::Failed(error) => note(error.clone(), p).into_any_element(),
+                Shown::Open(open) => v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when_some(open.error.clone(), |s, error| {
+                        s.child(
+                            banner(p.error.opacity(0.1))
+                                .text_color(p.error_foreground)
+                                .child(error),
+                        )
+                    })
+                    .when_some(open.conflict.as_ref(), |s, conflict| {
+                        s.child(conflict.banner(p, cx))
+                    })
+                    .child(
+                        match open.conflict.as_ref().and_then(Conflict::differences) {
+                            Some(differences) => differences,
+                            None => open.view(cx),
+                        },
+                    )
+                    .into_any_element(),
+            }
         };
         v_flex()
             .flex_1()
@@ -643,6 +711,8 @@ impl Shown {
     fn without_text(view: &FileView) -> Self {
         Self::Note(match view {
             FileView::TooLarge => t::file_too_large,
+            FileView::ImageLimit => t::image_limit,
+            FileView::InvalidImage | FileView::Image(_) => t::image_invalid,
             FileView::Missing => t::file_missing,
             FileView::Binary | FileView::Text(_) => t::binary_file,
         })
@@ -683,7 +753,11 @@ impl Open {
             _ if !self.dirty => return Change::Lost,
             FileView::Text(text) => Disk::Text(text.clone()),
             FileView::Missing => Disk::Gone,
-            FileView::Binary | FileView::TooLarge => Disk::Other,
+            FileView::Binary
+            | FileView::TooLarge
+            | FileView::Image(_)
+            | FileView::InvalidImage
+            | FileView::ImageLimit => Disk::Other,
         };
         match (&disk, self.conflict.as_ref().map(|c| &c.disk)) {
             // Already shown, maybe with its differences.

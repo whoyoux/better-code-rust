@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MAX_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
 
 mod changes;
+mod preview;
 mod project;
 pub use project::LocalFiles;
 
@@ -265,17 +266,19 @@ impl DocumentService {
 
     /// `None` when the file is larger than a document can be.
     fn read_bytes(&self, path: &Path) -> io::Result<Option<(Vec<u8>, FileStamp)>> {
+        self.read_limited(path, MAX_DOCUMENT_BYTES)
+    }
+
+    fn read_limited(&self, path: &Path, limit: u64) -> io::Result<Option<(Vec<u8>, FileStamp)>> {
         let (mut file, before) = self.open_file(path)?;
-        if before.len > MAX_DOCUMENT_BYTES {
+        if before.len > limit {
             return Ok(None);
         }
 
         let mut bytes = Vec::new();
         // Keep the bound even if a writer appends after the metadata check.
-        (&mut file)
-            .take(MAX_DOCUMENT_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+        (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
             return Ok(None);
         }
 
@@ -294,6 +297,14 @@ impl DocumentService {
         let Some((bytes, stamp)) = self.read_bytes(&path)? else {
             return Ok(DocumentRead::TooLarge);
         };
+        self.text_document(path, bytes, stamp)
+    }
+    fn text_document(
+        &self,
+        path: PathBuf,
+        bytes: Vec<u8>,
+        stamp: FileStamp,
+    ) -> io::Result<DocumentRead> {
         let hash = Sha256::digest(&bytes).into();
         let Ok(mut text) = String::from_utf8(bytes) else {
             return Ok(DocumentRead::BinaryOrUnsupportedEncoding);

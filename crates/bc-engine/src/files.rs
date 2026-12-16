@@ -14,11 +14,29 @@ pub struct FileEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileView {
     Text(FileText),
+    Image(Box<PreviewImage>),
+    InvalidImage,
+    ImageLimit,
     /// Not UTF-8 text.
     Binary,
     TooLarge,
     /// There is no such file.
     Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewImage {
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub frames: Vec<PreviewFrame>,
+    pub source: Option<FileText>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewFrame {
+    pub bgra: Vec<u8>,
+    pub delay_ms: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +112,13 @@ pub trait ProjectFiles: Send + Sync {
         path: PathBuf,
         action: FileAction,
     ) -> BoxFuture<'static, Result<()>>;
+    fn changed(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+    ) -> BoxFuture<'static, Result<bool>>;
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>>;
     /// Replaces the file at once and as a whole, if it still is `expected`.
     /// `None` expects no file and creates one.

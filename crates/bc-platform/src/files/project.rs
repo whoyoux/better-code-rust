@@ -1,5 +1,5 @@
 //! The file panel's port, on top of [`DocumentService`] and [`crate::git`].
-use super::{DocumentRead, DocumentService, DocumentWrite, EntryKind, LineEndings};
+use super::{DocumentService, DocumentWrite, EntryKind, LineEndings};
 use anyhow::{Context, Result};
 use bc_engine::{
     FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark, GitView,
@@ -51,28 +51,27 @@ pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
 pub(crate) fn read(root: &Path, path: &Path) -> Result<FileView> {
     let service =
         DocumentService::open(root).with_context(|| t::folder_not_opened(root.display()))?;
-    let document = match service.read_document(path) {
-        Ok(DocumentRead::Text(document)) => document,
-        Ok(DocumentRead::BinaryOrUnsupportedEncoding) => return Ok(FileView::Binary),
-        Ok(DocumentRead::TooLarge) => return Ok(FileView::TooLarge),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(FileView::Missing);
-        }
-        Err(error) => return Err(error).with_context(|| t::file_not_read(path.display())),
-    };
+    match service.preview(path) {
+        Ok(view) => Ok(view),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(FileView::Missing),
+        Err(e) => Err(e).with_context(|| t::file_not_read(path.display())),
+    }
+}
+
+pub(super) fn text(document: super::TextDocument) -> FileText {
     let (text, line_break) = match document.line_endings {
         LineEndings::CrLf => (document.text.replace("\r\n", "\n"), LineBreak::CrLf),
         LineEndings::Cr => (document.text.replace('\r', "\n"), LineBreak::Cr),
         LineEndings::None | LineEndings::Lf | LineEndings::Mixed => (document.text, LineBreak::Lf),
     };
-    Ok(FileView::Text(FileText {
+    FileText {
         text,
         format: FileFormat {
             bom: document.utf8_bom,
             line_break,
         },
         revision: FileRevision(document.revision.hash()),
-    }))
+    }
 }
 
 pub(crate) fn write(
@@ -138,8 +137,31 @@ impl ProjectFiles for LocalFiles {
         }))
     }
 
+    fn changed(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+    ) -> BoxFuture<'static, Result<bool>> {
+        Box::pin(blocking(move || {
+            let service = DocumentService::open(&root)?;
+            let (_, stamp) = service.open_file(&super::workspace_relative(&path)?)?;
+            Ok(stamp.len != bytes || stamp.modified.map(|m| m.into_std()) != modified)
+        }))
+    }
+
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
-        Box::pin(blocking(move || read(&root, &path)))
+        // Bound simultaneous decoder allocations even during fast keyboard navigation.
+        static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        Box::pin(async move {
+            let permit = READS.acquire().await?;
+            blocking(move || {
+                let _permit = permit;
+                read(&root, &path)
+            })
+            .await
+        })
     }
 
     fn write(

@@ -43,6 +43,7 @@ const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
 
 mod menu;
+pub(crate) mod preview;
 use gpui_kit::component::{input::Input, menu::ContextMenuExt as _};
 use menu::{Command, Edit};
 enum Folder {
@@ -96,6 +97,7 @@ pub(crate) struct FilePanel {
     /// The file just opened gets the keyboard.
     pub(crate) focus: bool,
     scroll: UniformListScrollHandle,
+    watch: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -249,6 +251,7 @@ impl FilePanel {
             reading: false,
             focus: false,
             scroll: UniformListScrollHandle::new(),
+            watch: None,
             _tasks: Vec::new(),
         };
         panel.refresh(cx);
@@ -390,6 +393,8 @@ impl FilePanel {
         self.document = Some(Document {
             path,
             shown: Shown::Loading,
+            preview: None,
+            source: false,
         });
         self.focus = true;
         self.read(cx);
@@ -397,6 +402,9 @@ impl FilePanel {
     }
 
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.watch = None;
+        self.reads += 1;
+        self.reading = false;
         self.document = None;
         cx.notify();
     }
@@ -410,6 +418,7 @@ impl FilePanel {
         self.reads += 1;
         self.reading = true;
         let read = self.reads;
+        self.watch = None;
         let request = self.engine.read_file(self.root.clone(), relative(&path));
         let window = self.window;
         self.spawn(cx, async move |this, cx| {
@@ -424,15 +433,54 @@ impl FilePanel {
                         return;
                     };
                     match result {
-                        Ok(view) => this.arrived(view, window, cx),
+                        Ok(view) => {
+                            if let bc_engine::FileView::Image(image) = &view {
+                                this.watch_image(path, image.bytes, image.modified, cx);
+                            }
+                            this.arrived(view, window, cx);
+                        }
                         // The text in the editor is worth more than the news.
                         Err(_) if document.open().is_some() => {}
-                        Err(error) => document.shown = Shown::Failed(format!("{error:#}")),
+                        Err(error) => {
+                            document.preview = None;
+                            document.shown = Shown::Failed(format!("{error:#}"));
+                        }
                     }
                     cx.notify();
                 })
             });
         });
+    }
+
+    fn watch_image(
+        &mut self,
+        path: String,
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let root = self.root.clone();
+        let read = self.reads;
+        self.watch = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if engine
+                    .image_changed(root.clone(), relative(&path), bytes, modified)
+                    .await
+                    .unwrap_or(true)
+                {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.reads == read {
+                            this.read(cx)
+                        }
+                    });
+                    break;
+                }
+            }
+        }));
     }
 
     /// Nothing is being read (visual test).
@@ -443,6 +491,9 @@ impl FilePanel {
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
             && !self.reading
             && !self.document.as_ref().is_some_and(|document| {
+                if document.preview.is_some() && !document.source {
+                    return false;
+                }
                 let colors = document.open().and_then(|open| open.colors.as_ref());
                 colors.is_some_and(|colors| !colors.borrow().settled())
             })

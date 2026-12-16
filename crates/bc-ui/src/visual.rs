@@ -911,10 +911,80 @@ fn save_when_loaded(
             static REVEALED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !REVEALED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                panel.update(cx, |panel, cx| panel.reveal(&file, cx));
+                panel.update(cx, |panel, cx| {
+                    if std::env::var("BC_UI_PREVIEW").as_deref() == Ok("image") {
+                        panel.reveal("capture", cx);
+                    }
+                    panel.reveal(&file, cx);
+                });
                 save_when_loaded(view, output, window, cx);
                 return;
             }
+        }
+        if let (Some(panel), Ok(mode)) = (&files, std::env::var("BC_UI_PREVIEW")) {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static STAGE: AtomicUsize = AtomicUsize::new(0);
+            let stage = STAGE.fetch_add(1, Ordering::Relaxed);
+            if stage == 0 {
+                long::draw(window, cx);
+                let doc = panel.read(cx).document.as_ref().unwrap();
+                let picture = doc.preview.clone().expect("expected an image");
+                match mode.as_str() {
+                    "source" => {
+                        assert!(doc.open().is_some());
+                        panel.update(cx, |p, cx| {
+                            p.document.as_mut().unwrap().source = true;
+                            cx.notify();
+                        });
+                    }
+                    "zoom" => files::preview::probe_zoom(&picture, window, cx),
+                    "memory" => {
+                        #[cfg(target_os = "macos")]
+                        eprintln!("preview open: {:.1} MiB", long::memory());
+                        let weak = picture.downgrade();
+                        panel.update(cx, |p, cx| p.close(cx));
+                        tick(window, cx, move |window, cx| {
+                            long::draw(window, cx);
+                            assert!(weak.upgrade().is_none());
+                            #[cfg(target_os = "macos")]
+                            eprintln!("preview closed: {:.1} MiB", long::memory());
+                            save_frame(output, window, cx);
+                        });
+                        return;
+                    }
+                    "refresh" => {
+                        eprintln!("preview loaded");
+                    }
+                    "image" => assert!(
+                        doc.open().is_some(),
+                        "the SVG must win over the earlier PNG"
+                    ),
+                    "animation" => {}
+                    _ => fail("unknown BC_UI_PREVIEW"),
+                }
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
+            if mode == "animation"
+                && !panel
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .advanced
+            {
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
+            if mode == "refresh" && panel.read(cx).reads < 2 {
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
+            assert!(panel.read(cx).document.as_ref().unwrap().preview.is_some());
         }
         if let (Some(panel), Ok(mode)) = (&files, std::env::var("BC_UI_TREE")) {
             static OPENED: std::sync::atomic::AtomicBool =

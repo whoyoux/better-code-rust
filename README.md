@@ -49,6 +49,15 @@ If the agent cannot resume the session, the app tells you it is starting fresh.
 
 Open a project folder with Ctrl+O / ⌘O. Without a project, each chat gets its own persistent working directory in the app’s data directory.
 Open the files panel from the header or press Ctrl+Shift+E / ⌘⇧E to see the chat’s file tree, current Git branch, and Git status indicators.
+
+Right-click a file, folder or empty space in the tree. With the tree focused, use the arrow keys and Shift+F10 to open the menu.
+F2 selects the name without its extension. Press Enter to confirm or Escape to cancel. Deletion requires confirmation and uses the system Trash or Recycle Bin.
+
+Select a PNG, JPEG, WebP, GIF, SVG, BMP, TIFF or ICO file to preview it. Use Ctrl or ⌘ with the wheel to zoom, then drag to pan.
+**Fit** keeps small images at their original size. For SVG, **Source** opens the editor. Save changes before switching back to the image.
+Previews allow 32 MiB, 8192 pixels per side and 24 million pixels across at most 300 frames. SVG follows the 2 MiB text limit and loads no linked images.
+Use the external app button for HEIC or files above those limits.
+
 Edit text files in the panel and save with Ctrl+S / ⌘S. The panel refreshes after each turn and after any tool call that might have written files.
 If a file with unsaved edits changes on disk, the panel flags the conflict and leaves the file untouched.
 

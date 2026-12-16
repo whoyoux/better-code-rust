@@ -37,7 +37,7 @@ use tracing::{info, warn};
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
 pub use files::{
     FileAction, FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark,
-    GitView, LineBreak, ProjectFiles,
+    GitView, LineBreak, PreviewFrame, PreviewImage, ProjectFiles,
 };
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage,
@@ -491,6 +491,19 @@ impl EngineHandle {
         self.on_runtime(Box::pin(
             async move { files?.change(root, path, action).await },
         ))
+    }
+
+    pub fn image_changed(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+    ) -> BoxFuture<'static, Result<bool>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move {
+            files?.changed(root, path, bytes, modified).await
+        }))
     }
 
     pub fn read_file(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {

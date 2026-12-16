@@ -1574,6 +1574,16 @@ impl Workspace {
 
     fn toggle_files(&mut self, cx: &mut Context<Self>) {
         self.files_open = !self.files_open;
+        if !self.files_open
+            && let Some(panel) = &self.files
+        {
+            panel.update(cx, |panel, cx| {
+                if !panel.unsaved() && panel.document.as_ref().is_some_and(|d| d.preview.is_some())
+                {
+                    panel.close(cx);
+                }
+            });
+        }
         if self.files_open {
             // Opened again: read the folder as it is now.
             if let Some(panel) = &self.files {

@@ -18,4 +18,21 @@ try {
     if(!statSync(output).size) throw Error("Missing frame");
     if(process.argv[3]) copyFileSync(output,join(process.argv[3],mode+".png"));
   }
+  // No extension on the PNG. The two GIF frames each last 100 ms.
+  copyFileSync(join(root,"menu.png"),join(project,"capture"));
+  writeFileSync(join(project,"circle.svg"),'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="#8060de"/></svg>');
+  writeFileSync(join(project,"blink.gif"),Buffer.from(
+    "47494638396101000100800000000000ffffff"+
+    "21f904000a0000002c0000000001000100000202440100"+
+    "21f904000a0000002c00000000010001000002024c01003b","hex"));
+  for (const [mode,file] of [["image","circle.svg"],["source","circle.svg"],["animation","blink.gif"],["zoom","capture"],["memory","capture"]]) {
+    const output=join(root,mode+".png");
+    const env={...process.env,BETTER_CODE_DATA_DIR:join(root,"data"),BETTER_CODE_AGENTS_DIR:join(root,"agents"),
+      BC_UI_CAPTURE:output, BC_UI_FILES:project, BC_UI_FILES_WIDTH:"320", BC_UI_PREVIEW:mode,
+      BC_UI_FILE:file, BC_UI_LANG:file==="circle.svg"?"pl":"en", BC_UI_TIMEOUT_SECS:"30"};
+    if(file==="circle.svg") env.BC_UI_LIGHT="1";
+    execFileSync(resolve(process.argv[2]),{env,stdio:"inherit",timeout:45000});
+    if(!statSync(output).size) throw Error("Missing preview");
+    if(process.argv[3]) copyFileSync(output,join(process.argv[3],mode+".png"));
+  }
 } finally {rmSync(root,{recursive:true,force:true,maxRetries:5});}
