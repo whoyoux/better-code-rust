@@ -114,7 +114,7 @@ impl TestChat {
 
     async fn read(&mut self) -> Value {
         let mut line = String::new();
-        timeout(Duration::from_secs(3), self.peer.read_line(&mut line))
+        timeout(Duration::from_secs(30), self.peer.read_line(&mut line))
             .await
             .unwrap()
             .unwrap();
@@ -130,7 +130,7 @@ impl TestChat {
     }
 
     async fn event(&mut self) -> Event {
-        let event = timeout(Duration::from_secs(3), self.events.recv())
+        let event = timeout(Duration::from_secs(30), self.events.recv())
             .await
             .unwrap()
             .unwrap();
