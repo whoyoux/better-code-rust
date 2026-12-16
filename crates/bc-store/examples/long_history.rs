@@ -111,7 +111,7 @@ fn main() -> Result<()> {
         let run = RunId(turn as u128);
         let file = dir.join("notes.md");
         changes.push(Change::StartRun {
-            thread: thread.clone(),
+            thread: Box::new(thread.clone()),
             run,
             prompt: format!("Question {turn}: how are the block offsets kept after an edit?"),
             attachments: (turn.is_multiple_of(10))

@@ -318,7 +318,7 @@ impl Pump {
                         }
                     };
                     let mut changes = vec![Change::StartRun {
-                        thread: ThreadInfo {
+                        thread: Box::new(ThreadInfo {
                             id: self.thread,
                             profile: self.profile.to_owned(),
                             title: title(&prompt.text, &prompt.attachments),
@@ -329,7 +329,7 @@ impl Pump {
                             agent_session: None,
                             context: None,
                             picks: Picks::default(),
-                        },
+                        }),
                         run: prompt.id,
                         prompt: prompt.text.clone(),
                         attachments: prompt.attachments.clone(),

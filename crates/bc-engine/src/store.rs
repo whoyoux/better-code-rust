@@ -211,7 +211,7 @@ pub enum Change {
     /// so a retried command can never queue the prompt twice. The user sent
     /// it, so an empty queue is no longer paused, and the draft it was is gone.
     StartRun {
-        thread: ThreadInfo,
+        thread: Box<ThreadInfo>,
         run: RunId,
         prompt: String,
         attachments: Vec<crate::Attachment>,
@@ -482,7 +482,7 @@ impl StateStore for MemoryStore {
                         }
                         match memory.threads.iter_mut().find(|(t, _)| t.id == thread.id) {
                             Some((known, _)) => known.updated_at = thread.updated_at,
-                            None => memory.threads.push((thread.clone(), false)),
+                            None => memory.threads.push((*thread.clone(), false)),
                         }
                         let id = thread.id;
                         memory.drafts.retain(|draft| {

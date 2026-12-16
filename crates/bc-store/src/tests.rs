@@ -26,7 +26,7 @@ fn remember(setting: Setting, value: &str) -> Change {
 
 fn start(thread_id: u128, run: u128, prompt: &str, at: i64) -> Change {
     Change::StartRun {
-        thread: thread(thread_id, prompt, at),
+        thread: Box::new(thread(thread_id, prompt, at)),
         run: RunId(run),
         prompt: prompt.into(),
         attachments: Vec::new(),
@@ -274,7 +274,7 @@ fn project_agent_session_and_settings_are_kept() {
             session: "early".into(),
         },
         Change::StartRun {
-            thread: info.clone(),
+            thread: Box::new(info.clone()),
             run: RunId(10),
             prompt: "hi".into(),
             attachments: Vec::new(),
