@@ -48,6 +48,8 @@
 //!
 //! `BC_UI_EDIT` edits files, see `visual/edit.rs`.
 //!
+//! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
+//!
 //! `BC_UI_CODE` shows and measures the colors of code, see `visual/code.rs`.
 //!
 //! The saved model catalog is checked in two runs on one disposable
@@ -71,6 +73,7 @@ mod code;
 mod desktop;
 mod edge;
 mod edit;
+mod hints;
 mod long;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
@@ -426,6 +429,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
             edit::drive(view, output, window, cx);
             return;
         }
+        if std::env::var_os("BC_UI_HINTS").is_some() {
+            hints::drive(view, output, window, cx);
+            return;
+        }
         if std::env::var_os("BC_UI_CODE").is_some() {
             code::drive(view, output, window, cx);
             return;
@@ -493,7 +500,7 @@ fn drive_queue(
                 wait!(|ws, _| ws.settings.providers[index].checking.is_none());
                 if step == "review" {
                     act!(|ws,_,_| {
-                        assert!(matches!(&ws.settings.providers[index].step,settings::Step::ConfirmInstall(plan) if plan.profile.id=="kilo" && !plan.files.is_empty()));
+                        assert!(matches!(&ws.settings.providers[index].step,settings::Step::ConfirmInstall(plan) if matches!(plan.program, bc_engine::Installable::Provider(p) if p.id=="kilo") && !plan.files.is_empty()));
                     });
                     if let Err(error) = cx.update(|window,cx|save_frame(output,window,cx)) {fail(error);}
                     return;
@@ -1341,7 +1348,7 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         .expect("Kilo profile");
     // What bc-platform makes for Windows; the sums are shortened on purpose.
     let plan = InstallPlan {
-        profile: kilo_profile,
+        program: bc_engine::Installable::Provider(kilo_profile),
         version: "7.8.32".into(),
         publisher: "Kilo Code",
         page: "https://github.com/Kilo-Org/kilocode/releases/tag/v7.8.32".into(),
@@ -1354,10 +1361,12 @@ fn fake_providers(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         target,
     };
     let npm_plan = InstallPlan {
-        profile: *profiles
-            .iter()
-            .find(|p| p.name == "Codex")
-            .expect("Codex profile"),
+        program: bc_engine::Installable::Provider(
+            *profiles
+                .iter()
+                .find(|p| p.name == "Codex")
+                .expect("Codex profile"),
+        ),
         version: "2.14.1".into(),
         publisher: "Agent Client Protocol, OpenAI",
         page: "https://www.npmjs.com/package/@agentclientprotocol/codex-acp/v/2.14.1".into(),

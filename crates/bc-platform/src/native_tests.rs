@@ -265,3 +265,63 @@ fn every_computer_has_one_pinned_file_of_the_npm_version() {
     assert_eq!(sums.len(), 4 + 6);
     assert_eq!(pinned("codex", "macos", "aarch64", false), None);
 }
+
+fn package(entries: &[(&str, &[u8], tar::EntryType, u32)]) -> Vec<u8> {
+    let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut writer = tar::Builder::new(gzip);
+    for (name, bytes, kind, mode) in entries {
+        let mut header = tar::Header::new_gnu();
+        // `set_path` refuses the names this test is about.
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_entry_type(*kind);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(*mode);
+        header.set_cksum();
+        writer.append(&header, *bytes).unwrap();
+    }
+    writer.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn an_npm_package_is_unpacked_without_its_outer_folder() {
+    use tar::EntryType::{Regular, Symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("7.0.2-typescript.tgz.part");
+    let target = dir.path().join("typescript");
+    let program = format!("package/{}", program("typescript").unwrap());
+    let stop = AtomicBool::new(false);
+    let good = package(&[
+        (&program, b"program", Regular, 0o755),
+        ("package/lib/lib.d.ts", b"types", Regular, 0o644),
+    ]);
+    fs::write(&archive, good).unwrap();
+    unpack(&archive, &target, &stop).unwrap();
+    assert_eq!(fs::read(target.join("lib/lib.d.ts")).unwrap(), b"types");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |name| {
+            fs::metadata(target.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode("lib/tsc") & 0o111, 0o111);
+        assert_eq!(mode("lib/lib.d.ts") & 0o111, 0);
+    }
+
+    for (name, kind) in [
+        ("package/../../evil", Regular),
+        ("/package/evil", Regular),
+        ("evil", Regular),
+        ("package/link", Symlink),
+    ] {
+        fs::write(&archive, package(&[(name, b"", kind, 0o644)])).unwrap();
+        let error = unpack(&archive, &target, &stop).unwrap_err().to_string();
+        assert!(error.contains("unexpected entry"), "{name}: {error}");
+        assert!(!dir.path().join("evil").exists());
+    }
+    stop.store(true, Ordering::Relaxed);
+    fs::write(&archive, package(&[("package/a", b"a", Regular, 0o644)])).unwrap();
+    assert!(unpack(&archive, &target, &stop).is_err());
+}

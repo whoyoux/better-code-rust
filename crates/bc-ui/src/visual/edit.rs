@@ -18,7 +18,7 @@ use std::time::Instant;
 
 const RUST: &str = "\u{feff}/// Adds two numbers.\r\npub fn add(a: u32, b: u32) -> u32 {\r\n    let sum = a + b;\r\n    sum\r\n}\r\n\r\n#[test]\r\nfn adds() {\r\n    assert_eq!(add(2, 3), 5);\r\n}\r\n";
 
-fn key(name: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn key(name: &str, window: &mut Window, cx: &mut App) {
     let name = if cfg!(target_os = "macos") {
         name.replace("main-", "cmd-")
     } else {
@@ -29,7 +29,7 @@ fn key(name: &str, window: &mut Window, cx: &mut App) {
     draw(window, cx);
 }
 
-fn write(text: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn write(text: &str, window: &mut Window, cx: &mut App) {
     for c in text.chars() {
         let mut key = Keystroke::parse("a").unwrap_or_else(|e| fail(e));
         key.key = c.to_string();
@@ -40,7 +40,15 @@ fn write(text: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let modifiers = Modifiers::default();
+    press(position, Modifiers::default(), window, cx);
+}
+
+pub(super) fn press(
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let button = MouseButton::Left;
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
@@ -65,23 +73,23 @@ pub(super) fn click(position: Point<Pixels>, window: &mut Window, cx: &mut App) 
     draw(window, cx);
 }
 
-fn panel(view: &Entity<Workspace>, cx: &App) -> Entity<files::FilePanel> {
+pub(super) fn panel(view: &Entity<Workspace>, cx: &App) -> Entity<files::FilePanel> {
     let panel = view.read(cx).files.clone();
     panel.unwrap_or_else(|| fail("BC_UI_EDIT requires BC_UI_FILES"))
 }
 
-fn with<R>(view: &Entity<Workspace>, cx: &App, f: impl FnOnce(&Open) -> R) -> R {
+pub(super) fn with<R>(view: &Entity<Workspace>, cx: &App, f: impl FnOnce(&Open) -> R) -> R {
     let panel = panel(view, cx);
     let open = panel.read(cx).document.as_ref().and_then(|d| d.open());
     f(open.unwrap_or_else(|| fail("no file is open")))
 }
 
-fn path(view: &Entity<Workspace>, cx: &App) -> Option<String> {
+pub(super) fn path(view: &Entity<Workspace>, cx: &App) -> Option<String> {
     let panel = panel(view, cx);
     panel.read(cx).document.as_ref().map(|d| d.path.clone())
 }
 
-fn text(view: &Entity<Workspace>, cx: &App) -> String {
+pub(super) fn text(view: &Entity<Workspace>, cx: &App) -> String {
     with(view, cx, |open| open.editor.read(cx).text().to_string())
 }
 

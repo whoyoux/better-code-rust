@@ -7,7 +7,10 @@ use anyhow::{Result, bail};
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use bc_i18n::engine as t;
 use futures::future::BoxFuture;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
@@ -228,6 +231,8 @@ pub enum Change {
     ColorMode(ColorMode),
     /// Width of the file panel chosen by the user, in logical pixels.
     FilesWidth(u32),
+    /// Replaces the ids of the language servers the user switched off.
+    DisabledLanguages(BTreeSet<String>),
     /// Adds or renames a remembered choice name.
     ChoiceName(ChoiceName),
     /// Replaces the saved model catalog of one provider. An empty list
@@ -292,6 +297,7 @@ pub trait StateStore: Send + Sync {
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>>;
     /// `None` until the user changes it.
     fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>>;
+    fn disabled_languages(&self) -> BoxFuture<'static, Result<BTreeSet<String>>>;
     /// The saved catalogs, sorted by profile name.
     fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>>;
 }
@@ -308,6 +314,7 @@ struct Memory {
     names: Vec<ChoiceName>,
     color_mode: ColorMode,
     files_width: Option<u32>,
+    disabled_languages: BTreeSet<String>,
     catalogs: std::collections::BTreeMap<String, Vec<crate::Choice>>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
@@ -505,6 +512,7 @@ impl StateStore for MemoryStore {
                     Change::DefaultModel(model) => memory.default_model = Some(model),
                     Change::ColorMode(mode) => memory.color_mode = mode,
                     Change::FilesWidth(width) => memory.files_width = Some(width),
+                    Change::DisabledLanguages(off) => memory.disabled_languages = off,
                     Change::ChoiceName(name) => {
                         memory.names.retain(|known| {
                             (&known.profile, known.setting, &known.id)
@@ -703,6 +711,11 @@ impl StateStore for MemoryStore {
     fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().files_width) })
+    }
+
+    fn disabled_languages(&self) -> BoxFuture<'static, Result<BTreeSet<String>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().disabled_languages.clone()) })
     }
 
     fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>> {

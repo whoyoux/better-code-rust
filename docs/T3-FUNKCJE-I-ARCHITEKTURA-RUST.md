@@ -259,7 +259,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | PNL-13 | SnapShot: zrzut okna + tekst dostępności do szkicu | `CaptureService` uwzględnia uprawnienia systemowe i portal na Waylandzie. Użytkownik widzi podgląd przed udostępnieniem. | `bc-platform/media` | P3 |
 | PNL-14 | Ulubione pliki, „otwórz w zewnętrznym edytorze” | lista w ustawieniach. `code -g ścieżka:linia` | `bc-ui/code` | P2 |
 | PNL-15 | Menu kontekstowe plików i folderów: pokaż w Finderze / Eksploratorze, kopiuj ścieżkę, nowy, zmień nazwę, do Kosza | Menu GPUI Kit, `reveal_path` i `open_with_system`. Zmiany na dysku przez `DocumentService`, tylko w folderze projektu. | `bc-ui/files`, `bc-platform/files` | P1 |
-| PNL-16 | Podpowiedzi z language servera: typ po najechaniu, błędy, definicja, uzupełnianie. Najpierw TypeScript | Klient LSP z serwerem na projekt, podpięty do `HoverProvider`, `DefinitionProvider` i `CompletionProvider` z GPUI Kit. Serwer przypięty i pobierany za zgodą, kod projektu uruchamiany tylko po udzieleniu zaufania. | `bc-platform/lsp`, `bc-ui/code` | P1 |
+| PNL-16 | Podpowiedzi z language servera: typ po najechaniu, błędy, definicja, uzupełnianie. Najpierw TypeScript | Klient LSP z serwerem na projekt, podpięty do `HoverProvider`, `DefinitionProvider` i `CompletionProvider` z GPUI Kit. Serwer przypięty i pobierany za zgodą, kod projektu uruchamiany tylko po udzieleniu zaufania. Wybór serwerów: [decyzja](LANGUAGE-SERVERY.md). `bc-engine` używa tylko typów wiadomości z `lsp-types`. | `bc-platform/lsp`, `bc-ui/hints` | P1 |
 | PNL-17 | Podgląd: Office, EPUB, notebook, fonty, ZIP, mermaid | Wspólny `FilePreview`, `zip`… | `bc-ui/files` | P3 |
 
 ### H. Narzędzia dla agentów i HTML (TOOL)

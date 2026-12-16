@@ -53,7 +53,7 @@ impl Providers for FakeProviders {
     }
     fn install_plan(&self, profile: Profile) -> Result<InstallPlan> {
         Ok(InstallPlan {
-            profile,
+            program: bc_engine::Installable::Provider(profile),
             version: "1".into(),
             publisher: "Test",
             page: String::new(),

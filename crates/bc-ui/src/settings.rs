@@ -9,8 +9,8 @@ use crate::theme::{self, Palette, ThemeFiles, palette};
 use bc_engine::providers::NODE_MAJOR;
 use bc_engine::secrets::{ApiKey, SecretError};
 use bc_engine::{
-    AuthKind, AuthMethod, InstallEvent, InstallPlan, InstallStage, LoginOutcome, Logout,
-    LogoutOutcome, ProviderState, ProviderStatus,
+    AuthKind, AuthMethod, InstallEvent, InstallPlan, InstallStage, Installable, LoginOutcome,
+    Logout, LogoutOutcome, ProviderState, ProviderStatus,
 };
 use bc_i18n::ui as t;
 use gpui_kit::component::{
@@ -38,15 +38,18 @@ pub(crate) enum Page {
     General,
     Providers,
     Appearance,
+    /// Hints in the editor (PNL-16), in `crate::languages`.
+    Code,
     /// Application updates (DSK-03), in `crate::updates`.
     Updates,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 4] = [
+    pub(crate) const ALL: [Page; 5] = [
         Page::General,
         Page::Providers,
         Page::Appearance,
+        Page::Code,
         Page::Updates,
     ];
 
@@ -55,6 +58,7 @@ impl Page {
             Page::General => t::general(),
             Page::Providers => t::providers(),
             Page::Appearance => t::appearance(),
+            Page::Code => t::code(),
             Page::Updates => t::updates(),
         }
     }
@@ -75,6 +79,7 @@ pub(crate) struct Settings {
     key_input: Entity<InputState>,
     _key_subscription: Subscription,
     log_scroll: ScrollHandle,
+    pub(crate) code: crate::languages::CodeUi,
     /// Where the theme choice is saved and reloaded from.
     pub(crate) themes: Option<Arc<dyn ThemeFiles>>,
     pub(crate) language: LanguageUi,
@@ -114,12 +119,13 @@ impl Settings {
             });
         }
         let subscription = cx.observe(&key_input, |_, _, cx| cx.notify());
-        // BC_UI_PAGE=updates opens Settings → Updates (with BC_UI_UPDATE).
+        // BC_UI_PAGE=updates opens Settings → Updates (with BC_UI_UPDATE),
+        // BC_UI_PAGE=code the language servers.
         #[cfg(feature = "visual-test")]
-        let page = if std::env::var("BC_UI_PAGE").as_deref() == Ok("updates") {
-            Page::Updates
-        } else {
-            Page::Providers
+        let page = match std::env::var("BC_UI_PAGE").as_deref() {
+            Ok("updates") => Page::Updates,
+            Ok("code") => Page::Code,
+            _ => Page::Providers,
         };
         #[cfg(not(feature = "visual-test"))]
         let page = Page::Providers;
@@ -134,6 +140,7 @@ impl Settings {
             details: false,
             providers: (0..count).map(|_| Provider::default()).collect(),
             log_scroll: ScrollHandle::new(),
+            code: Default::default(),
             themes,
             language: LanguageUi::new(save_language, window, cx),
             log_dir,
@@ -205,7 +212,7 @@ pub(crate) struct Note {
 }
 
 impl Note {
-    fn info(text: impl Into<String>) -> Self {
+    pub(crate) fn info(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             command: None,
@@ -213,7 +220,7 @@ impl Note {
         }
     }
 
-    fn error(text: impl Into<String>) -> Self {
+    pub(crate) fn error(text: impl Into<String>) -> Self {
         Self {
             error: true,
             ..Self::info(text)
@@ -858,6 +865,7 @@ impl Workspace {
                                     Page::General => self.general_page(&p, cx),
                                     Page::Providers => self.providers_page(&p, cx),
                                     Page::Appearance => self.appearance_page(&p, cx),
+                                    Page::Code => self.code_page(&p, cx),
                                     Page::Updates => self.updates_page(&p, cx),
                                 }),
                         ),
@@ -1535,6 +1543,7 @@ impl Workspace {
                 )
                 .child(install_details(
                     plan,
+                    agent_terms(self.profiles[index].name),
                     p,
                     &mono,
                     self.settings.setup.is_none() || self.settings.details,
@@ -2190,7 +2199,12 @@ fn section(title: &'static str, p: &Palette) -> Div {
 }
 
 /// A name and its value in one row; paths and addresses in `mono`.
-fn fact(name: &'static str, value: String, mono: Option<&SharedString>, p: &Palette) -> Div {
+pub(crate) fn fact(
+    name: &'static str,
+    value: String,
+    mono: Option<&SharedString>,
+    p: &Palette,
+) -> Div {
     h_flex()
         .w_full()
         .gap_3()
@@ -2221,6 +2235,7 @@ fn megabytes(bytes: u64) -> u64 {
 /// who made it, every file with its address and checksum, and where it goes.
 pub(crate) fn install_details(
     plan: &InstallPlan,
+    terms: Vec<(&'static str, &'static str)>,
     p: &Palette,
     mono: &SharedString,
     details: bool,
@@ -2238,15 +2253,14 @@ pub(crate) fn install_details(
                     .child(file.checksum.replacen('-', ": ", 1)),
             )
     });
-    let terms = agent_terms(plan.profile.name);
     v_flex()
         .w_full()
         .gap_3()
         .child(label(
-            if plan.command.is_some() {
-                t::packages_explained()
-            } else {
-                t::program_explained()
+            match plan.program {
+                Installable::Language(_) => t::language_explained(),
+                _ if plan.command.is_some() => t::packages_explained(),
+                _ => t::program_explained(),
             }
             .into(),
         ))
@@ -2347,7 +2361,13 @@ pub(crate) fn install_details(
         .child(
             v_flex()
                 .gap_1()
-                .child(label(t::provider_terms_apply().into()))
+                .child(label(
+                    match plan.program {
+                        Installable::Language(_) => t::license(),
+                        Installable::Provider(_) => t::provider_terms_apply(),
+                    }
+                    .into(),
+                ))
                 .child(
                     h_flex().flex_wrap().gap_x_4().gap_y_1().children(
                         terms
@@ -2407,7 +2427,7 @@ pub(crate) fn install_progress(stage: Option<InstallStage>, p: &Palette) -> Div 
         })
 }
 
-fn confirm_card(p: &Palette) -> Div {
+pub(crate) fn confirm_card(p: &Palette) -> Div {
     v_flex()
         .w_full()
         .gap_3()
@@ -2473,7 +2493,7 @@ fn link(
         .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
-fn note_box(note: &Note, p: &Palette, mono: SharedString, _: &App) -> impl IntoElement {
+pub(crate) fn note_box(note: &Note, p: &Palette, mono: SharedString, _: &App) -> impl IntoElement {
     let (color, surface) = if note.error {
         (p.error_foreground, p.error.opacity(0.1))
     } else {

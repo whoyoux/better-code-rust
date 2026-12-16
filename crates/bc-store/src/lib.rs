@@ -13,6 +13,7 @@ use bc_i18n::store as t;
 use futures::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
+    collections::BTreeSet,
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -660,6 +661,14 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 [width.to_string()],
             )?;
         }
+        // The ids are our own and hold no comma.
+        Change::DisabledLanguages(off) => {
+            let off: Vec<String> = off.into_iter().collect();
+            tx.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('languages_off', ?1)",
+                [off.join(",")],
+            )?;
+        }
         Change::ChoiceName(choice) => {
             tx.execute(
                 "INSERT OR REPLACE INTO choice_names (profile, setting, id, name)
@@ -1195,6 +1204,24 @@ impl StateStore for SqliteStore {
                 )
                 .optional()?;
             Ok(saved.and_then(|width| width.parse().ok()))
+        })
+    }
+
+    fn disabled_languages(&self) -> BoxFuture<'static, Result<BTreeSet<String>>> {
+        self.call(|connection| {
+            let saved: Option<String> = connection
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'languages_off'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let ids = saved.unwrap_or_default();
+            Ok(ids
+                .split(',')
+                .filter(|id| !id.is_empty())
+                .map(Into::into)
+                .collect())
         })
     }
 

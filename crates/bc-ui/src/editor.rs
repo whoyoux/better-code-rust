@@ -6,6 +6,7 @@ use crate::{
     diff::{Mark, diff},
     files::{Attention, FilePanel, color, note, relative},
     highlight::{Reader, factory},
+    hints::GoBack,
     theme::{Palette, palette},
 };
 use bc_engine::{FileFormat, FileRevision, FileText, FileView, FileWrite};
@@ -16,8 +17,9 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{
-        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, GutterStyle, InputEvent,
-        Paste, Rope, SelectAll, TabSize, language_config::LanguageConfig, set_language_config,
+        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, GoToDefinition, GutterStyle,
+        InputEvent, Paste, Rope, SelectAll, ShowHover, TabSize, language_config::LanguageConfig,
+        set_language_config,
     },
     v_flex,
 };
@@ -33,7 +35,10 @@ const CODE: &str = "better-code";
 const SAMPLE: usize = 2_000;
 
 pub(crate) struct Document {
+    /// Relative to the folder, or whole when the file is outside it.
     pub(crate) path: String,
+    /// The own folder of a file outside the project. It is only read.
+    pub(crate) outside: Option<std::path::PathBuf>,
     pub(crate) shown: Shown,
     pub(crate) preview: Option<Entity<crate::files::preview::FilePreview>>,
     pub(crate) source: bool,
@@ -62,6 +67,7 @@ pub(crate) struct Open {
     waiting: Vec<Then>,
     error: Option<String>,
     conflict: Option<Conflict>,
+    pub(crate) hints: crate::hints::EditorHints,
     _changes: Subscription,
 }
 
@@ -80,6 +86,11 @@ enum Disk {
 }
 
 impl Document {
+    pub(crate) fn file_name(&self) -> &str {
+        let name = self.path.rsplit(['/', std::path::MAIN_SEPARATOR]).next();
+        name.unwrap_or_default()
+    }
+
     pub(crate) fn unsaved(&self) -> bool {
         matches!(&self.shown, Shown::Open(open) if open.dirty || open.saving)
     }
@@ -91,7 +102,7 @@ impl Document {
         }
     }
 
-    fn open_mut(&mut self) -> Option<&mut Open> {
+    pub(crate) fn open_mut(&mut self) -> Option<&mut Open> {
         match &mut self.shown {
             Shown::Open(open) => Some(open),
             _ => None,
@@ -183,7 +194,7 @@ impl FilePanel {
         self.document.as_ref().is_some_and(Document::unsaved)
     }
 
-    fn open_file(&mut self) -> Option<&mut Open> {
+    pub(crate) fn open_file(&mut self) -> Option<&mut Open> {
         self.document.as_mut()?.open_mut()
     }
 
@@ -234,11 +245,15 @@ impl FilePanel {
             FileView::Text(text) => Shown::Open(Box::new(open(&document.path, text, window, cx))),
             view => Shown::without_text(&view),
         };
-        if let Shown::Open(open) = &document.shown
-            && std::mem::take(&mut self.focus)
-        {
-            open.editor.update(cx, |s, cx| s.focus(window, cx));
+        if let Shown::Open(open) = &document.shown {
+            if std::mem::take(&mut self.focus) {
+                open.editor.update(cx, |s, cx| s.focus(window, cx));
+            }
+            if let Some(goal) = self.server.goal.take() {
+                open.reach(goal, window, cx);
+            }
         }
+        self.sync_hints(cx);
         cx.notify();
     }
 
@@ -251,6 +266,9 @@ impl FilePanel {
         let Some(document) = &mut self.document else {
             return;
         };
+        if document.outside.is_some() {
+            return;
+        }
         let path = document.path.clone();
         let Some(open) = document.open_mut() else {
             return;
@@ -533,10 +551,27 @@ impl FilePanel {
                     .text_xs()
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_color(mark.map_or(p.text_muted, |m| color(m, p)))
-                    .child(document.path.clone()),
+                    .child(match &document.outside {
+                        // Its folder is long and not the user's.
+                        Some(_) => document.file_name().to_owned(),
+                        None => document.path.clone(),
+                    }),
             )
             .when(dirty, |s| s.child(dot(p)))
+            .when(document.outside.is_some(), |s| {
+                s.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .rounded(px(4.))
+                        .bg(p.control)
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(t::read_only()),
+                )
+            })
             .child(div().flex_1())
+            .children(self.hint_buttons(p, cx))
             .when(dirty, |s| {
                 s.child(
                     Button::new("file-save")
@@ -601,6 +636,7 @@ impl FilePanel {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .children(self.hint_bar(p, cx))
                     .when_some(open.error.clone(), |s, error| {
                         s.child(
                             banner(p.error.opacity(0.1))
@@ -614,7 +650,7 @@ impl FilePanel {
                     .child(
                         match open.conflict.as_ref().and_then(Conflict::differences) {
                             Some(differences) => differences,
-                            None => open.view(cx),
+                            None => open.view(document.outside.is_some(), cx),
                         },
                     )
                     .into_any_element(),
@@ -624,6 +660,7 @@ impl FilePanel {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
             .child(header)
             .child(body)
             .into_any_element()
@@ -684,6 +721,7 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
             && let Some(open) = this.open_file().filter(|open| open.editor == editor)
         {
             open.compare_text(cx);
+            open.hints.changed(editor.read(cx).text());
             // Back at the old text there is nothing to choose between.
             if !open.dirty && open.conflict.is_some() {
                 this.read(cx);
@@ -703,6 +741,7 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
         waiting: Vec::new(),
         error: None,
         conflict: None,
+        hints: Default::default(),
         _changes,
     }
 }
@@ -793,8 +832,9 @@ impl Open {
         self.error = None;
     }
 
-    fn view(&self, cx: &App) -> AnyElement {
+    fn view(&self, fixed: bool, cx: &App) -> AnyElement {
         let editor = self.editor.clone();
+        let hints = self.hints.attached();
         div()
             .flex_1()
             .min_h_0()
@@ -803,6 +843,7 @@ impl Open {
                 Editor::new(&self.editor)
                     .appearance(false)
                     .bordered(false)
+                    .readonly(fixed)
                     .text_size(cx.theme().mono_font_size - px(1.))
                     .h_full()
                     .gutter_style(
@@ -812,11 +853,22 @@ impl Open {
                     )
                     .context_menu(move |menu, _, cx| {
                         let can = editor.read(cx).context_menu_capabilities();
-                        menu.menu_with_disabled(t::menu_cut(), !can.is_copyable(), Box::new(Cut))
-                            .menu_with_disabled(t::menu_copy(), !can.is_copyable(), Box::new(Copy))
-                            .menu(t::menu_paste(), Box::new(Paste))
-                            .separator()
-                            .menu(t::menu_select_all(), Box::new(SelectAll))
+                        let menu = if hints {
+                            menu.menu(t::menu_definition(), Box::new(GoToDefinition))
+                                .menu(t::menu_hover(), Box::new(ShowHover))
+                                .separator()
+                        } else {
+                            menu
+                        };
+                        menu.menu_with_disabled(
+                            t::menu_cut(),
+                            fixed || !can.is_copyable(),
+                            Box::new(Cut),
+                        )
+                        .menu_with_disabled(t::menu_copy(), !can.is_copyable(), Box::new(Copy))
+                        .menu_with_disabled(t::menu_paste(), fixed, Box::new(Paste))
+                        .separator()
+                        .menu(t::menu_select_all(), Box::new(SelectAll))
                     }),
             )
             .into_any_element()

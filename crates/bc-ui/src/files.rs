@@ -98,6 +98,7 @@ pub(crate) struct FilePanel {
     pub(crate) focus: bool,
     scroll: UniformListScrollHandle,
     watch: Option<Task<()>>,
+    pub(crate) server: crate::hints::Server,
     _tasks: Vec<Task<()>>,
 }
 
@@ -252,8 +253,12 @@ impl FilePanel {
             focus: false,
             scroll: UniformListScrollHandle::new(),
             watch: None,
+            server: Default::default(),
             _tasks: Vec::new(),
         };
+        cx.observe_global::<crate::hints::Languages>(Self::sync_hints)
+            .detach();
+        cx.observe_global::<Palette>(Self::mark_problems).detach();
         panel.refresh(cx);
         panel
     }
@@ -389,9 +394,21 @@ impl FilePanel {
     }
 
     fn show(&mut self, path: String, cx: &mut Context<Self>) {
+        self.forget_way();
+        self.show_file(path, None, cx);
+    }
+
+    /// `outside`: the folder of a file that is not the project's, to read only.
+    pub(crate) fn show_file(
+        &mut self,
+        path: String,
+        outside: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         self.browsing = false;
         self.document = Some(Document {
             path,
+            outside,
             shown: Shown::Loading,
             preview: None,
             source: false,
@@ -415,11 +432,12 @@ impl FilePanel {
             return;
         };
         let path = document.path.clone();
+        let (root, name) = document.place(&self.root);
         self.reads += 1;
         self.reading = true;
         let read = self.reads;
         self.watch = None;
-        let request = self.engine.read_file(self.root.clone(), relative(&path));
+        let request = self.engine.read_file(root, name);
         let window = self.window;
         self.spawn(cx, async move |this, cx| {
             let result = request.await;

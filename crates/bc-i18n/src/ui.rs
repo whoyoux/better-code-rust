@@ -1,6 +1,48 @@
 //! Texts of `bc-ui`.
 
 messages! {
+    code => { en: "Code", pl: "Kod" }
+    code_intro => {
+        en: "Types, errors and definitions in the file editor come from language servers: separate programs that read your project on this computer. They send nothing out.",
+        pl: "Typy, błędy i definicje w edytorze plików podają serwery języków: osobne programy, które czytają projekt na tym komputerze. Niczego nie wysyłają.",
+    }
+    code_unavailable => {
+        en: "There is no language server for this computer yet.",
+        pl: "Nie ma jeszcze serwera języka dla tego komputera.",
+    }
+    hints_switch => { en: "Hints in the editor", pl: "Podpowiedzi w edytorze" }
+    language_not_installed => { en: "Not installed", pl: "Niezainstalowany" }
+    language_explained => {
+        en: "This program finds types, errors and definitions in the code. It works without Node.js and starts when you open a file it reads. Nothing has been downloaded yet. After you confirm, Better Code downloads the file below from its publisher, checks its checksum and unpacks it to the application's folder.",
+        pl: "Ten program znajduje w kodzie typy, błędy i definicje. Działa bez Node.js i uruchamia się po otwarciu pliku, który czyta. Nic jeszcze nie zostało pobrane. Po potwierdzeniu Better Code pobierze poniższy plik od wydawcy, sprawdzi sumę kontrolną i rozpakuje go do folderu aplikacji.",
+    }
+    license => { en: "Licence:", pl: "Licencja:" }
+    hints_missing(name) => {
+        en: "Hints for {name} are not installed.",
+        pl: "Podpowiedzi dla {name} nie są zainstalowane.",
+    }
+    hints_failed(reason) => {
+        en: "Hints do not work: {reason} Editing is not affected.",
+        pl: "Podpowiedzi nie działają: {reason} Nie wpływa to na edycję.",
+    }
+    hints_see => { en: "See and install", pl: "Zobacz i zainstaluj" }
+    hints_turn_off => { en: "Turn off", pl: "Wyłącz" }
+    problem_error => { en: "Error", pl: "Błąd" }
+    problem_warning => { en: "Warning", pl: "Ostrzeżenie" }
+    problem_remark => { en: "Remark", pl: "Uwaga" }
+    next_error(count) => plural {
+        en: ["{count} error. Go to it", "{count} errors. Go to the next one"],
+        pl: ["{count} błąd. Przejdź do niego", "{count} błędy. Przejdź do następnego", "{count} błędów. Przejdź do następnego"],
+    }
+    next_warning(count) => plural {
+        en: ["{count} warning. Go to it", "{count} warnings. Go to the next one"],
+        pl: ["{count} ostrzeżenie. Przejdź do niego", "{count} ostrzeżenia. Przejdź do następnego", "{count} ostrzeżeń. Przejdź do następnego"],
+    }
+    definition_back => { en: "Back to where you came from", pl: "Wróć do poprzedniego miejsca" }
+    menu_definition => { en: "Go to Definition", pl: "Przejdź do definicji" }
+    menu_hover => { en: "Show Type", pl: "Pokaż typ" }
+    read_only => { en: "Read-only", pl: "Tylko do odczytu" }
+
     image_fit => { en: "Fit", pl: "Dopasuj" }
     image_source => { en: "Source", pl: "Kod" }
     image_show => { en: "Image", pl: "Obraz" }

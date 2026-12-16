@@ -368,6 +368,7 @@ impl FilePanel {
                             if let Some(d) = &mut this.document {
                                 d.path = remap(std::mem::take(&mut d.path));
                             }
+                            this.sync_hints(cx);
                             this.selected = next;
                         }
                         FileAction::Trash => {

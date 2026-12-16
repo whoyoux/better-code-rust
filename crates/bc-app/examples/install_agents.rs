@@ -21,17 +21,16 @@ fn select(names: &[String]) -> Result<Vec<Profile>> {
 }
 
 /// Only the UI offers a repair/replacement with an explicit confirmation.
-fn already_installed(plan: &InstallPlan) -> Result<bool> {
+fn already_installed(profile: Profile, plan: &InstallPlan) -> Result<bool> {
     if !plan.target.try_exists()? && !plan.target.is_symlink() {
         return Ok(false);
     }
     let same = if plan.command.is_some() {
-        let (_, lock) = providers::manifest(plan.profile).context("Missing adapter manifest")?;
+        let (_, lock) = providers::manifest(profile).context("Missing adapter manifest")?;
         fs::read(plan.target.join("package-lock.json")).is_ok_and(|text| text == lock.as_bytes())
     } else {
-        providers::find_adapter(plan.profile)?.is_some_and(|adapter| {
-            adapter.program.is_some()
-                && adapter.version(plan.profile).as_ref() == Some(&plan.version)
+        providers::find_adapter(profile)?.is_some_and(|adapter| {
+            adapter.program.is_some() && adapter.version(profile).as_ref() == Some(&plan.version)
         })
     };
     ensure!(
@@ -47,7 +46,7 @@ async fn main() -> Result<()> {
     let names = std::env::args().skip(1).collect::<Vec<_>>();
     for profile in select(&names)? {
         let plan = providers::install_plan(profile)?;
-        if already_installed(&plan)? {
+        if already_installed(profile, &plan)? {
             println!("Already installed in {}", plan.target.display());
             continue;
         }
@@ -84,7 +83,7 @@ mod tests {
             .find(|profile| profile.id == "codex")
             .unwrap();
         let plan = InstallPlan {
-            profile,
+            program: bc_engine::Installable::Provider(profile),
             version: "1".into(),
             publisher: "Test",
             page: String::new(),
@@ -93,15 +92,15 @@ mod tests {
             command: Some(Default::default()),
             target: dir.path().join("adapter"),
         };
-        assert!(!already_installed(&plan)?);
+        assert!(!already_installed(profile, &plan)?);
         fs::create_dir(&plan.target)?;
-        assert!(already_installed(&plan).is_err());
+        assert!(already_installed(profile, &plan).is_err());
         let lock = plan.target.join("package-lock.json");
         fs::write(&lock, "different")?;
-        assert!(already_installed(&plan).is_err());
+        assert!(already_installed(profile, &plan).is_err());
         assert_eq!(fs::read_to_string(&lock)?, "different");
         fs::write(&lock, providers::manifest(profile).unwrap().1)?;
-        assert!(already_installed(&plan)?);
+        assert!(already_installed(profile, &plan)?);
         Ok(())
     }
 }

@@ -10,8 +10,10 @@ pub use failure::{StartupFailure, show_failure};
 mod files;
 mod fonts;
 mod highlight;
+mod hints;
 mod identity;
 mod language;
+mod languages;
 mod menus;
 mod queue;
 mod settings;
@@ -38,7 +40,7 @@ use bc_engine::{
 use bc_i18n::ui as t;
 use gpui_kit::component::{
     TitleBar,
-    input::{InputEvent, InputState, TextareaState},
+    input::{self, InputEvent, InputState, TextareaState},
     message_scroller::MessageScrollerState,
     text::TextViewState,
 };
@@ -54,6 +56,9 @@ actions!(
     better_code,
     [NewChat, OpenFolder, OpenSettings, SaveFile, ToggleFiles]
 );
+
+/// The code editor has the keyboard.
+const EDITOR: &str = "Input && mode == editor";
 
 /// Production B3 icon shared by the title bar and the Linux window.
 const APP_ICON: &[u8] = include_bytes!("brand-icon.png");
@@ -129,10 +134,18 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
             code::install(cx);
             editor::install(cx);
+            cx.set_global(hints::Languages::default());
+            hints::Languages::load(&engine, cx);
             let (new, open, settings, files, save) = if cfg!(target_os = "macos") {
                 ("cmd-n", "cmd-o", "cmd-,", "cmd-shift-e", "cmd-s")
             } else {
                 ("ctrl-n", "ctrl-o", "ctrl-,", "ctrl-shift-e", "ctrl-s")
+            };
+            // As in VS Code.
+            let (hover, back) = if cfg!(target_os = "macos") {
+                ("cmd-k cmd-i", "ctrl--")
+            } else {
+                ("ctrl-k ctrl-i", "alt-left")
             };
             cx.bind_keys([
                 KeyBinding::new(new, NewChat, None),
@@ -140,6 +153,9 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 KeyBinding::new(settings, OpenSettings, None),
                 KeyBinding::new(files, ToggleFiles, None),
                 KeyBinding::new(save, SaveFile, None),
+                KeyBinding::new("f12", input::GoToDefinition, Some(EDITOR)),
+                KeyBinding::new(hover, input::ShowHover, Some(EDITOR)),
+                KeyBinding::new(back, hints::GoBack, Some(EDITOR)),
             ]);
             if cfg!(target_os = "macos") {
                 menus::install(cx);
@@ -1584,11 +1600,15 @@ impl Workspace {
                 }
             });
         }
-        if self.files_open {
-            // Opened again: read the folder as it is now.
-            if let Some(panel) = &self.files {
-                panel.update(cx, |panel, cx| panel.refresh(cx));
-            }
+        if let Some(panel) = &self.files {
+            let open = self.files_open;
+            panel.update(cx, |panel, cx| {
+                panel.set_hidden(!open, cx);
+                if open {
+                    // Opened again: read the folder as it is now.
+                    panel.refresh(cx);
+                }
+            });
         }
         cx.notify();
     }
@@ -1631,11 +1651,16 @@ impl Workspace {
         let engine = self.engine.clone();
         let window = self.window;
         let panel = cx.new(|cx| files::FilePanel::new(engine, root, window, cx));
-        cx.subscribe(&panel, |this, _, _: &files::Attention, cx| {
+        cx.subscribe(&panel, |this, panel, _: &files::Attention, cx| {
             this.files_open = true;
+            panel.update(cx, |panel, cx| panel.set_hidden(false, cx));
             this.settings.setup = None;
             this.settings_open = false;
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&panel, |this, _, _: &hints::ShowLanguages, cx| {
+            this.show_languages(cx);
         })
         .detach();
         self.files = Some(panel);

@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod desktop_shortcut;
 pub mod files;
 pub mod git;
+pub mod lsp;
 mod native;
 mod node;
 pub mod providers;

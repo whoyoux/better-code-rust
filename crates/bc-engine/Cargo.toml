@@ -13,6 +13,9 @@ futures.workspace = true
 uuid.workspace = true
 tracing.workspace = true
 zeroize = "1"
+serde_json.workspace = true
+# PNL-16: the messages of language servers, as GPUI Kit takes them.
+lsp-types = "=0.97.0"
 
 [lints]
 workspace = true

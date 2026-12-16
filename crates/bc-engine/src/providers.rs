@@ -396,11 +396,19 @@ impl Observed {
     }
 }
 
+/// What an installation is for.
+#[derive(Clone, Copy, Debug)]
+pub enum Installable {
+    Provider(Profile),
+    /// A language server by its id (PNL-16).
+    Language(&'static str),
+}
+
 /// Everything an installation downloads and runs. Shown to the user, who has
 /// to confirm it before anything is downloaded.
 #[derive(Clone, Debug)]
 pub struct InstallPlan {
-    pub profile: Profile,
+    pub program: Installable,
     pub version: String,
     /// Who made the programs.
     pub publisher: &'static str,

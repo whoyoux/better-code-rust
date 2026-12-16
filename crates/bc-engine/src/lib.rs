@@ -2,6 +2,7 @@
 pub mod attachments;
 pub mod error;
 pub mod files;
+pub mod language;
 pub mod providers;
 mod pump;
 mod queue;
@@ -39,10 +40,14 @@ pub use files::{
     FileAction, FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark,
     GitView, LineBreak, PreviewFrame, PreviewImage, ProjectFiles,
 };
+pub use language::{
+    CodeCommand, CodeDocument, CodePhase, CodeProblems, CodeProject, CodeReply, CodeText,
+    LanguageStatus, Languages, NoAnswer,
+};
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage,
-    Installation, LoginOutcome, Logout, LogoutOutcome, ProviderState, ProviderStatus, Providers,
-    SignInCheck, SignInReply,
+    Installable, Installation, LoginOutcome, Logout, LogoutOutcome, ProviderState, ProviderStatus,
+    Providers, SignInCheck, SignInReply,
 };
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
 pub use store::{
@@ -403,6 +408,7 @@ pub struct EngineHandle {
     providers: Option<Arc<dyn Providers>>,
     files: Option<Arc<dyn ProjectFiles>>,
     attachments: Option<Arc<dyn Attachments>>,
+    languages: Option<Arc<dyn Languages>>,
     /// Set when the application quits: no queue starts another turn.
     closing: Arc<AtomicBool>,
 }
@@ -416,6 +422,7 @@ impl EngineHandle {
             providers: None,
             files: None,
             attachments: None,
+            languages: None,
             closing: Arc::default(),
         }
     }
@@ -675,16 +682,26 @@ impl EngineHandle {
     pub fn install(&self, plan: InstallPlan) -> Installation {
         let (events, receiver) = mpsc::channel(256);
         let (cancel, cancelled) = oneshot::channel();
-        let providers = self.provider_ops();
+        let (kind, work) = match plan.program {
+            Installable::Language(_) => (
+                "language",
+                self.install_language(plan, events.clone(), cancelled),
+            ),
+            Installable::Provider(_) => (
+                "provider",
+                match self.provider_ops() {
+                    Ok(providers) => providers.install(plan, events.clone(), cancelled),
+                    Err(error) => Box::pin(std::future::ready(Err(error))) as BoxFuture<_>,
+                },
+            ),
+        };
         self.runtime.spawn(async move {
-            let result = match providers {
-                Ok(providers) => providers.install(plan, events.clone(), cancelled).await,
-                Err(error) => Err(error),
-            };
+            let result = work.await;
             match &result {
-                Ok(()) => info!(event = "provider.installed"),
+                Ok(()) => info!(event = "program.installed", program = kind),
                 Err(error) => warn!(
-                    event = "provider.install_failed",
+                    event = "program.install_failed",
+                    program = kind,
                     kind = error::class(error)
                 ),
             }

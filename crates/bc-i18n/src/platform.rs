@@ -234,6 +234,32 @@ messages! {
         pl: "Nieprawidłowa nazwa zmiennej środowiskowej.",
     }
 
+    // lsp
+    server_unknown(id) => {
+        en: "There is no language server {id} for this computer.",
+        pl: "Na ten komputer nie ma serwera języka {id}.",
+    }
+    server_missing(name) => {
+        en: "The language server for {name} is not installed.",
+        pl: "Serwer języka dla {name} nie jest zainstalowany.",
+    }
+    server_not_started(name) => {
+        en: "Could not start the language server for {name}.",
+        pl: "Nie udało się uruchomić serwera języka dla {name}.",
+    }
+    server_ended(name) => {
+        en: "The language server for {name} ended unexpectedly.",
+        pl: "Serwer języka dla {name} niespodziewanie zakończył pracę.",
+    }
+    server_hangs(name) => {
+        en: "The language server for {name} does not respond.",
+        pl: "Serwer języka dla {name} nie odpowiada.",
+    }
+    server_refused(name) => {
+        en: "The language server for {name} did not accept the project.",
+        pl: "Serwer języka dla {name} nie przyjął projektu.",
+    }
+
     // secrets/mod.rs
     kilo_key_only => {
         en: "Enter the Kilo API key without a server address.",

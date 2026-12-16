@@ -49,7 +49,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test --locked -p bc-app --example install_agents
       # The examples were built by `cargo test` above.
-      - name: Claude and Kilo Code without Node.js
+      - name: Claude, Kilo Code and TypeScript hints without Node.js
         if: runner.os != 'Linux'
         timeout-minutes: 10
         shell: bash

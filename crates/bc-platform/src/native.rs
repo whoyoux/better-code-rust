@@ -1,10 +1,13 @@
-//! The providers' own programs that need no Node.js (PRV-12): one archive
-//! from the publisher's GitHub release, pinned by version, size and SHA-256.
+//! The providers' own programs that need no Node.js (PRV-12) and language
+//! servers (PNL-16): one archive from the publisher's GitHub release, pinned
+//! by version, size and SHA-256.
 //! Nothing is downloaded before the user confirmed the plan, and nothing is
 //! unpacked before the checksum matched.
 use crate::updates::{client, download};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use bc_engine::{DownloadEvent, InstallEvent, InstallFile, InstallStage, UpdateError};
+use bc_engine::{
+    DownloadEvent, InstallEvent, InstallFile, InstallPlan, InstallStage, Installable, UpdateError,
+};
 use bc_i18n::platform as t;
 use sha2::{Digest, Sha256};
 use std::{
@@ -41,6 +44,20 @@ impl Release {
         format!("{}/releases/tag/v{}", self.project, self.version)
     }
 
+    /// What the user confirms before `target` is made.
+    pub(crate) fn plan(&self, program: Installable, target: PathBuf) -> InstallPlan {
+        InstallPlan {
+            program,
+            version: self.version.into(),
+            publisher: self.publisher,
+            page: self.page(),
+            files: vec![self.file()],
+            size: self.size,
+            command: None,
+            target,
+        }
+    }
+
     pub(crate) fn file(&self) -> InstallFile {
         InstallFile {
             url: format!(
@@ -68,6 +85,18 @@ const fn kilo(archive: &'static str, size: u64, sha256: &'static str) -> Release
         version: "7.8.32",
         publisher: "Kilo Code",
         project: "https://github.com/Kilo-Org/kilocode",
+        archive,
+        size,
+        sha256,
+    }
+}
+
+/// The native compiler, which is the language server, too: `tsc --lsp`.
+const fn typescript(archive: &'static str, size: u64, sha256: &'static str) -> Release {
+    Release {
+        version: "7.0.2",
+        publisher: "Microsoft",
+        project: "https://github.com/microsoft/TypeScript",
         archive,
         size,
         sha256,
@@ -128,6 +157,26 @@ fn pinned(id: &str, os: &str, arch: &str, avx2: bool) -> Option<Release> {
             89_462_917,
             "4f1f542baa28f21fbb4801dd01be661f4a164c27042c8156b3237ff15c7e4c59",
         ),
+        ("typescript", "macos", "aarch64") => typescript(
+            "typescript-darwin-arm64.tgz",
+            9_270_373,
+            "902e2fe1cf0799198ef902c6b8c310a450fef629a6baba41d45641ef75c04ebd",
+        ),
+        ("typescript", "macos", "x86_64") => typescript(
+            "typescript-darwin-x64.tgz",
+            10_057_523,
+            "eba158cb54050f723d5ff781438f33de5640054440bb4f2bd170cfe9bc2eb551",
+        ),
+        ("typescript", "windows", "aarch64") => typescript(
+            "typescript-win32-arm64.tgz",
+            8_900_840,
+            "0a73534e6ee50cdbb2a29ac48657ca0ad13cf0f424cf63808e4df7baeb87b8be",
+        ),
+        ("typescript", "windows", "x86_64") => typescript(
+            "typescript-win32-x64.tgz",
+            9_776_626,
+            "61fc4e141d2bc687db580e71bbfa63b9c209f0310645d82ca1b457eb3a24fd19",
+        ),
         _ => return None,
     })
 }
@@ -141,13 +190,15 @@ pub(crate) fn release(id: &str) -> Option<Release> {
     pinned(id, std::env::consts::OS, std::env::consts::ARCH, avx2)
 }
 
-/// The program that serves ACP in an unpacked archive.
+/// The program that serves ACP, or the language server, in an unpacked archive.
 pub(crate) fn program(id: &str) -> Option<&'static str> {
     Some(match (id, cfg!(windows)) {
         ("claude", false) => "claude-agent-acp",
         ("claude", true) => "claude-agent-acp.exe",
         ("kilo", false) => "kilo",
         ("kilo", true) => "kilo.exe",
+        ("typescript", false) => "lib/tsc",
+        ("typescript", true) => "lib/tsc.exe",
         _ => return None,
     })
 }
@@ -352,21 +403,73 @@ fn has_checksum(path: &Path, expected: &str, stop: &AtomicBool) -> io::Result<bo
 /// paths that leave `target` and duplicate names are refused.
 fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
     let file = io::BufReader::new(fs::File::open(archive).map_err(io_error)?);
-    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
-    if target.exists() {
-        fs::remove_dir_all(target).map_err(io_error)?;
+    // The download ends with `.part`.
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    if name.contains(".tgz") {
+        return unpack_package(file, target, stop);
     }
-    fs::create_dir_all(target).map_err(io_error)?;
-    let mut left = UNPACKED_LIMIT;
-    let mut buffer = vec![0; 1024 * 1024];
+    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    let mut out = Output::new(target, stop)?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_error)?;
-        let path = target.join(inside(entry.name())?);
+        let name = entry.name().to_owned();
+        ensure!(!entry.is_symlink(), t::program_unsafe(name));
         if entry.is_dir() {
-            fs::create_dir_all(&path).map_err(io_error)?;
+            fs::create_dir_all(target.join(inside(&name)?)).map_err(io_error)?;
             continue;
         }
-        ensure!(!entry.is_symlink(), t::program_unsafe(entry.name()));
+        let executable = entry.unix_mode().is_some_and(|mode| mode & 0o100 != 0);
+        out.file(&name, executable, &mut entry)?;
+    }
+    Ok(())
+}
+
+/// An npm package: everything is in its folder `package`, which is left out.
+fn unpack_package(file: impl Read, target: &Path, stop: &AtomicBool) -> Result<()> {
+    let mut out = Output::new(target, stop)?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    for entry in archive.entries().map_err(io_error)? {
+        let mut entry = entry.map_err(io_error)?;
+        let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            continue;
+        }
+        let name = path
+            .strip_prefix("package/")
+            .filter(|_| kind.is_file())
+            .with_context(|| t::program_unsafe(&path))?;
+        let executable = entry.header().mode().is_ok_and(|mode| mode & 0o100 != 0);
+        out.file(name, executable, &mut entry)?;
+    }
+    Ok(())
+}
+
+/// Files unpacked into a new folder, within [`UNPACKED_LIMIT`].
+struct Output<'a> {
+    target: &'a Path,
+    stop: &'a AtomicBool,
+    left: u64,
+    buffer: Vec<u8>,
+}
+
+impl<'a> Output<'a> {
+    fn new(target: &'a Path, stop: &'a AtomicBool) -> Result<Self> {
+        if target.exists() {
+            fs::remove_dir_all(target).map_err(io_error)?;
+        }
+        fs::create_dir_all(target).map_err(io_error)?;
+        Ok(Self {
+            target,
+            stop,
+            left: UNPACKED_LIMIT,
+            buffer: vec![0; 1024 * 1024],
+        })
+    }
+
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn file(&mut self, name: &str, executable: bool, entry: &mut impl Read) -> Result<()> {
+        let path = self.target.join(inside(name)?);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error)?;
         }
@@ -375,25 +478,24 @@ fn unpack(archive: &Path, target: &Path, stop: &AtomicBool) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let executable = entry.unix_mode().is_some_and(|mode| mode & 0o100 != 0);
             options.mode(if executable { 0o755 } else { 0o644 });
         }
         let mut output = options.open(&path).map_err(io_error)?;
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if self.stop.load(Ordering::Relaxed) {
                 return Err(interrupted().into());
             }
-            let read = entry.read(&mut buffer).map_err(io_error)?;
+            let read = entry.read(&mut self.buffer).map_err(io_error)?;
             if read == 0 {
-                break;
+                return Ok(());
             }
-            left = left
+            self.left = self
+                .left
                 .checked_sub(read as u64)
-                .with_context(|| t::program_unsafe(entry.name()))?;
-            output.write_all(&buffer[..read]).map_err(io_error)?;
+                .with_context(|| t::program_unsafe(name))?;
+            output.write_all(&self.buffer[..read]).map_err(io_error)?;
         }
     }
-    Ok(())
 }
 
 /// The path of an archive entry, if it stays inside the folder on every system.

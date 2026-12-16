@@ -165,6 +165,9 @@ The probe supports the following options.
 
 To test the full flow without Node.js, using a mock in place of Kilo Code, run
 `cargo build -p bc-app --examples` followed by `bash scripts/tests/without-node.sh`.
+The script also installs the TypeScript server behind the hints in the file editor
+and checks it on a small project (`language_probe`). With a project, a file in it and a
+word from the file as arguments, `language_probe` reports times and memory instead.
 To test first launch with a clean profile on macOS or Windows, use a debug build
 with `bc-ui/visual-test` enabled and run
 `node scripts/tests/first-start.cjs target/debug/better-code`. On Windows, append

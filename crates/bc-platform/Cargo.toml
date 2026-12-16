@@ -24,6 +24,7 @@ tokio = { workspace = true, features = ["fs"] }
 process-wrap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 keyring-core = "1.1"
 # DSK-03b updates. Already locked through GPUI: hyper-rustls with ring and
 # the system roots, HTTP/1.1 only, no new crates.
@@ -38,6 +39,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 semver = "1"
 # PRV-12: archives of the providers' own programs. MIT; locked through velopack.
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
+# PNL-16: the language server for TypeScript comes as an npm package. Both
+# MIT or Apache-2.0; flate2 is locked through zip.
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["kernel"] }

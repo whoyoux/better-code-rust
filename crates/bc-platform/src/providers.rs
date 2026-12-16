@@ -12,7 +12,7 @@ pub use crate::node::{Node, find_node};
 use crate::{native, updates::client};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_engine::{
-    CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage, Profile,
+    CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage, Installable, Profile,
     providers::{NODE_MAJOR, NodeCheck, SignIn},
 };
 use bc_i18n::platform as t;
@@ -360,16 +360,7 @@ fn npm_files(lock: &str, os: &str, cpu: &str) -> Result<Vec<InstallFile>> {
 pub fn install_plan(profile: Profile) -> Result<InstallPlan> {
     let target = agents_dir()?.join("v2").join(profile.id);
     if let Some(release) = native::release(profile.id) {
-        return Ok(InstallPlan {
-            profile,
-            version: release.version.into(),
-            publisher: release.publisher,
-            page: release.page(),
-            files: vec![release.file()],
-            size: release.size,
-            command: None,
-            target,
-        });
+        return Ok(release.plan(Installable::Provider(profile), target));
     }
     let (package, lock) =
         manifest(profile).with_context(|| t::no_pinned_versions_for(profile.name))?;
@@ -387,7 +378,7 @@ pub fn install_plan(profile: Profile) -> Result<InstallPlan> {
         .find(|size| profile.id == "codex" && (size.0, size.1) == (os, cpu))
         .map_or(0, |size| size.2);
     Ok(InstallPlan {
-        profile,
+        program: Installable::Provider(profile),
         publisher: match profile.id {
             "claude" => "Agent Client Protocol, Anthropic",
             "codex" => "Agent Client Protocol, OpenAI",
@@ -436,7 +427,19 @@ pub async fn install(
     events: mpsc::Sender<InstallEvent>,
     cancel: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let current = install_plan(plan.profile)?;
+    let Installable::Provider(profile) = plan.program else {
+        bail!(t::invalid_plan());
+    };
+    install_current(install_plan(profile)?, plan, events, cancel).await
+}
+
+/// Refuses a plan that is not the `current` one: the user confirmed another.
+pub(crate) async fn install_current(
+    current: InstallPlan,
+    plan: InstallPlan,
+    events: mpsc::Sender<InstallEvent>,
+    cancel: oneshot::Receiver<()>,
+) -> Result<()> {
     ensure!(
         (&current.files, &current.command, &current.target)
             == (&plan.files, &plan.command, &plan.target),
@@ -481,13 +484,17 @@ async fn install_program(
     events: &mpsc::Sender<InstallEvent>,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<()> {
-    let release = native::release(plan.profile.id).context(t::invalid_plan())?;
+    let id = match plan.program {
+        Installable::Provider(profile) => profile.id,
+        Installable::Language(id) => id,
+    };
+    let release = native::release(id).context(t::invalid_plan())?;
     let file = plan.files.first().context(t::invalid_plan())?;
     let http = client::Http::new(false)?;
     let downloads = plan.target.with_extension("download");
     native::fetch_and_unpack(
         &http,
-        plan.profile.id,
+        id,
         &release,
         file,
         (&downloads, staging),
@@ -504,7 +511,10 @@ async fn install_packages(
     events: &mpsc::Sender<InstallEvent>,
     cancel: &mut oneshot::Receiver<()>,
 ) -> Result<()> {
-    let (package, lock) = manifest(plan.profile).context(t::no_pinned_versions())?;
+    let Installable::Provider(profile) = plan.program else {
+        bail!(t::invalid_plan());
+    };
+    let (package, lock) = manifest(profile).context(t::no_pinned_versions())?;
     ensure!(command.cwd.as_deref() == Some(staging), t::invalid_plan());
     let node = find_node().map_err(node_error)?;
     prepare(staging, package, lock)?;
@@ -513,11 +523,8 @@ async fn install_packages(
         .await;
     run_npm(command, &node, events, cancel).await?;
     ensure!(
-        staging
-            .join("node_modules")
-            .join(plan.profile.entry)
-            .is_file(),
-        t::adapter_file_missing(plan.profile.entry)
+        staging.join("node_modules").join(profile.entry).is_file(),
+        t::adapter_file_missing(profile.entry)
     );
     Ok(())
 }
@@ -991,10 +998,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("v2").join("kilo");
         let plan = InstallPlan {
-            profile: Profile {
+            program: Installable::Provider(Profile {
                 id: "kilo",
                 ..test_profile()
-            },
+            }),
             version: "1".into(),
             publisher: "Test",
             page: String::new(),

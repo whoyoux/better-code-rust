@@ -528,6 +528,20 @@ fn the_file_panel_width_survives_restart() {
 }
 
 #[test]
+fn languages_switched_off_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert!(block(store.disabled_languages()).unwrap().is_empty());
+    let off = std::collections::BTreeSet::from(["rust".to_owned(), "typescript".to_owned()]);
+    block(store.commit(vec![Change::DisabledLanguages(off.clone())])).unwrap();
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.disabled_languages()).unwrap(), off);
+    block(store.commit(vec![Change::DisabledLanguages(Default::default())])).unwrap();
+    assert!(block(store.disabled_languages()).unwrap().is_empty());
+}
+
+#[test]
 fn tool_calls_keep_their_place_and_take_later_content() {
     use bc_engine::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
     let dir = tempfile::tempdir().unwrap();

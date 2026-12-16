@@ -7,6 +7,10 @@ messages! {
         en: "This build has no file panel.",
         pl: "Ta kompilacja nie ma panelu plików.",
     }
+    no_code_hints => {
+        en: "This build has no code hints.",
+        pl: "Ta kompilacja nie ma podpowiedzi w kodzie.",
+    }
     no_provider_settings => {
         en: "This build does not support provider settings.",
         pl: "Ta kompilacja nie obsługuje ustawień dostawców.",
