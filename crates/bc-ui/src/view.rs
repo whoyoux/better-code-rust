@@ -487,6 +487,19 @@ impl Workspace {
                 )
             })
             .child(
+                Button::new("toggle-terminal")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Glyph::SquareTerminal))
+                    .selected(self.terminal_open())
+                    .tooltip(if cfg!(target_os = "macos") {
+                        t::terminal_mac()
+                    } else {
+                        t::terminal_ctrl()
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(w, cx))),
+            )
+            .child(
                 Button::new("toggle-files")
                     .ghost()
                     .small()
@@ -1342,6 +1355,7 @@ impl Render for Workspace {
             }
             _ => None,
         };
+        let terminal = self.terminal_dock(window, cx);
         let p = palette(cx).clone();
         let drop_color = p.row_hover;
         let chat = &self.chats[self.active];
@@ -1378,6 +1392,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| this.toggle_terminal(w, cx)))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<terminal::Edge>, w, cx| {
+                    this.drag_terminal(event.event.position.y, w, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &Jump, w, cx| this.toggle_jump(w, cx)))
             .on_action(cx.listener(|this, _: &FindInChat, w, cx| this.open_find(None, w, cx)))
             .on_action(cx.listener(|this, _: &RenameChat, w, cx| {
@@ -1421,75 +1441,97 @@ impl Render for Workspace {
                                 .flex_1()
                                 .h_full()
                                 .min_w_0()
-                                .items_center()
-                                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_color))
-                                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                                    this.attach_files(paths.paths(), cx);
-                                }))
-                                .child(self.header(narrow, cx))
-                                .when_some(self.warning.clone(), |s, warning| {
-                                    s.child(div().h(px(12.))).child(self.banner(
-                                        warning,
-                                        p.warning_foreground,
-                                        p.warning_surface,
-                                    ))
-                                })
-                                .children(self.cut_banner(cx))
-                                .when(empty, |s| {
-                                    s.child(div().flex_1())
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
                                         .child(
-                                            div()
-                                                .mb_1()
-                                                .text_size(px(26.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(t::welcome()),
+                                            v_flex()
+                                                .flex_1()
+                                                .h_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                                                    s.bg(drop_color)
+                                                })
+                                                .on_drop(cx.listener(
+                                                    |this, paths: &ExternalPaths, _, cx| {
+                                                        this.attach_files(paths.paths(), cx);
+                                                    },
+                                                ))
+                                                .child(self.header(narrow, cx))
+                                                .when_some(self.warning.clone(), |s, warning| {
+                                                    s.child(div().h(px(12.))).child(self.banner(
+                                                        warning,
+                                                        p.warning_foreground,
+                                                        p.warning_surface,
+                                                    ))
+                                                })
+                                                .children(self.cut_banner(cx))
+                                                .when(empty, |s| {
+                                                    s.child(div().flex_1())
+                                                        .child(
+                                                            div()
+                                                                .mb_1()
+                                                                .text_size(px(26.))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .child(t::welcome()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .mb_6()
+                                                                .px_6()
+                                                                .text_center()
+                                                                .text_sm()
+                                                                .text_color(p.text_muted)
+                                                                .child(intro),
+                                                        )
+                                                        .when(setup, |s| {
+                                                            s.child(self.setup_choices(&p, cx))
+                                                        })
+                                                })
+                                                .children(self.find_bar(cx))
+                                                .when(!empty, |s| match loading.clone() {
+                                                    Some(text) => s.child(
+                                                        v_flex()
+                                                            .flex_1()
+                                                            .justify_center()
+                                                            .text_sm()
+                                                            .text_color(p.text_muted)
+                                                            .child(text),
+                                                    ),
+                                                    None => s.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_h_0()
+                                                            .w_full()
+                                                            .child(self.transcript(cx)),
+                                                    ),
+                                                })
+                                                .when_some(error, |s, error| {
+                                                    s.child(self.banner(
+                                                        error,
+                                                        p.error_foreground,
+                                                        p.error.opacity(0.1),
+                                                    ))
+                                                })
+                                                .when(
+                                                    !self.provider_enabled(chat.profile.name),
+                                                    |s| s.child(self.disabled_notice(cx)),
+                                                )
+                                                .children(self.queue_card(cx))
+                                                .child(self.composer(cx))
+                                                .when(empty, |s| {
+                                                    s.child(div().flex_1()).child(div().flex_1())
+                                                })
+                                                .child(div().h(px(16.)).flex_shrink_0()),
                                         )
-                                        .child(
-                                            div()
-                                                .mb_6()
-                                                .px_6()
-                                                .text_center()
-                                                .text_sm()
-                                                .text_color(p.text_muted)
-                                                .child(intro),
-                                        )
-                                        .when(setup, |s| s.child(self.setup_choices(&p, cx)))
-                                })
-                                .children(self.find_bar(cx))
-                                .when(!empty, |s| match loading.clone() {
-                                    Some(text) => s.child(
-                                        v_flex()
-                                            .flex_1()
-                                            .justify_center()
-                                            .text_sm()
-                                            .text_color(p.text_muted)
-                                            .child(text),
-                                    ),
-                                    None => s.child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .w_full()
-                                            .child(self.transcript(cx)),
-                                    ),
-                                })
-                                .when_some(error, |s, error| {
-                                    s.child(self.banner(
-                                        error,
-                                        p.error_foreground,
-                                        p.error.opacity(0.1),
-                                    ))
-                                })
-                                .when(!self.provider_enabled(chat.profile.name), |s| {
-                                    s.child(self.disabled_notice(cx))
-                                })
-                                .children(self.queue_card(cx))
-                                .child(self.composer(cx))
-                                .when(empty, |s| s.child(div().flex_1()).child(div().flex_1()))
-                                .child(div().h(px(16.)).flex_shrink_0()),
+                                        .children(files),
+                                )
+                                .children(terminal),
                         )
-                    })
-                    .children(files),
+                    }),
             )
             .children(self.jump_view(cx))
     }

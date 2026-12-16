@@ -25,6 +25,7 @@ mod names;
 mod queue;
 mod settings;
 mod suggest;
+mod terminal;
 mod theme;
 mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
@@ -68,6 +69,7 @@ actions!(
         OpenSettings,
         SaveFile,
         ToggleFiles,
+        ToggleTerminal,
         RenameChat,
         PinChat,
         Jump,
@@ -155,6 +157,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
             code::install(cx);
             editor::install(cx);
+            terminal::install(cx);
             cx.set_global(hints::Languages::default());
             hints::Languages::load(&engine, cx);
             let (new, open, settings, files, save) = if cfg!(target_os = "macos") {
@@ -168,16 +171,17 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             } else {
                 ("ctrl-k ctrl-i", "alt-left", "ctrl-shift-space")
             };
-            let (rename, pin, jump, find) = if cfg!(target_os = "macos") {
-                ("cmd-shift-r", "cmd-shift-p", "cmd-k", "cmd-f")
+            let (rename, pin, jump, find, terminal) = if cfg!(target_os = "macos") {
+                ("cmd-shift-r", "cmd-shift-p", "cmd-k", "cmd-f", "cmd-j")
             } else {
-                ("ctrl-shift-r", "ctrl-shift-p", "ctrl-k", "ctrl-f")
+                ("ctrl-shift-r", "ctrl-shift-p", "ctrl-k", "ctrl-f", "ctrl-j")
             };
             cx.bind_keys([
                 KeyBinding::new(rename, RenameChat, None),
                 KeyBinding::new(pin, PinChat, None),
                 KeyBinding::new(jump, Jump, None),
                 KeyBinding::new(find, FindInChat, None),
+                KeyBinding::new(terminal, ToggleTerminal, None),
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
@@ -619,6 +623,12 @@ impl Chat {
         }
     }
 
+    /// Where the agent works.
+    fn workdir(&self) -> Workdir {
+        let project = self.project.clone();
+        project.map_or(Workdir::Scratch(self.thread), Workdir::Project)
+    }
+
     fn folder_name(&self) -> Option<String> {
         let project = self.project.as_ref()?;
         Some(project.file_name().map_or_else(
@@ -1005,6 +1015,7 @@ struct Workspace {
     /// The width the user chose; a small window shows less.
     files_width: f32,
     files_edge: files::EdgeDrag,
+    terminal: terminal::Dock,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
     drafts: drafts::Drafts,
@@ -1203,6 +1214,7 @@ impl Workspace {
                 .files_width
                 .map_or(files::WIDTH, |width| width as f32),
             files_edge: files::EdgeDrag::default(),
+            terminal: Default::default(),
             color_mode: startup.color_mode,
             drafts,
             suggest: Default::default(),
@@ -1653,6 +1665,7 @@ impl Workspace {
         if index < self.active {
             self.active -= 1;
         }
+        self.drop_terminals();
         self.draft_changed(cx);
         cx.notify();
     }
@@ -1748,11 +1761,7 @@ impl Workspace {
     }
 
     fn chat_folder(&self, chat: &Chat) -> Option<PathBuf> {
-        let workdir = chat
-            .project
-            .clone()
-            .map_or(Workdir::Scratch(chat.thread), Workdir::Project);
-        self.engine.folder(&workdir).ok()
+        self.engine.folder(&chat.workdir()).ok()
     }
 
     fn toggle_files(&mut self, cx: &mut Context<Self>) {

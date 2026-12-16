@@ -16,7 +16,8 @@ pub fn engine(runtime: &tokio::runtime::Runtime, store: Arc<dyn StateStore>) -> 
     .with_files(Arc::new(bc_platform::files::LocalFiles))
     .with_repository(Arc::new(bc_platform::git::LocalGit))
     .with_checkpoints(Arc::new(bc_platform::git::LocalGit))
-    .with_languages(Arc::new(bc_platform::lsp::LocalLanguages));
+    .with_languages(Arc::new(bc_platform::lsp::LocalLanguages))
+    .with_terminals(Arc::new(bc_platform::terminal::LocalTerminals));
     match attachments() {
         Ok(attachments) => engine.with_attachments(Arc::new(attachments)),
         Err(error) => {

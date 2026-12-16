@@ -233,6 +233,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
     };
     let engine = bc_app::engine(&runtime, store);
     let shutdown = move || -> anyhow::Result<()> {
+        bc_platform::terminal::close_all();
         // GPUI has released the sessions. Join the runtime (including ACP
         // drivers and their child guards) before closing the writer queue.
         drop(runtime);

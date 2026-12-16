@@ -18,6 +18,8 @@ cap-std = "4"
 # Unlicense; locked through GPUI Kit.
 ignore = "0.4"
 cap-fs-ext = "4"
+# PNL-02: the grid of the terminal and its PTY (ConPTY on Windows). Apache-2.0.
+alacritty_terminal = { version = "0.26", default-features = false }
 bc-engine.workspace = true
 bc-core.workspace = true
 futures.workspace = true

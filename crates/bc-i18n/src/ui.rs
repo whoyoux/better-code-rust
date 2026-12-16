@@ -556,6 +556,7 @@ messages! {
     menu_pin_chat => { en: "Pin or Unpin Chat", pl: "Przypnij lub odepnij rozmowę" }
     menu_jump => { en: "Search Everywhere…", pl: "Szukaj wszędzie…" }
     menu_find => { en: "Find in Chat…", pl: "Znajdź w rozmowie…" }
+    menu_terminal => { en: "Terminal", pl: "Terminal" }
     menu_save => { en: "Save", pl: "Zapisz" }
     menu_close_window => { en: "Close Window", pl: "Zamknij okno" }
     menu_edit => { en: "Edit", pl: "Edycja" }
@@ -1008,6 +1009,16 @@ messages! {
     pinned_chats => { en: "Pinned", pl: "Przypięte" }
     archive_chat => { en: "Archive chat", pl: "Archiwizuj rozmowę" }
     no_project => { en: "No project", pl: "Bez projektu" }
+    terminal_mac => { en: "Terminal (⌘J)", pl: "Terminal (⌘J)" }
+    terminal_ctrl => { en: "Terminal (Ctrl+J)", pl: "Terminal (Ctrl+J)" }
+    terminal_hide => { en: "Hide; programs go on", pl: "Ukryj; programy działają dalej" }
+    terminal_end => { en: "End the shell and its programs", pl: "Zakończ powłokę i jej programy" }
+    terminal_again => { en: "Start again", pl: "Uruchom ponownie" }
+    terminal_ended => { en: "The shell ended.", pl: "Powłoka zakończyła działanie." }
+    terminal_ended_code(code) => {
+        en: "The shell ended with code {code}.",
+        pl: "Powłoka zakończyła działanie z kodem {code}.",
+    }
     files_mac => { en: "Files (⌘⇧E)", pl: "Pliki (⌘⇧E)" }
     files_ctrl => { en: "Files (Ctrl+Shift+E)", pl: "Pliki (Ctrl+Shift+E)" }
     add_to_queue => { en: "Add to queue", pl: "Dodaj do kolejki" }

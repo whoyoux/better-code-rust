@@ -2,7 +2,7 @@
 //! application menu; their window shortcuts come from the window manager.
 use super::{
     FindInChat, Jump, NewChat, OpenFolder, OpenSettings, PinChat, RenameChat, SaveFile,
-    unsaved::leave_window,
+    ToggleTerminal, unsaved::leave_window,
 };
 use bc_i18n::ui as t;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
@@ -96,6 +96,8 @@ fn menus() -> [Menu; 4] {
         menu(
             t::menu_window(),
             vec![
+                MenuItem::action(t::menu_terminal(), ToggleTerminal),
+                MenuItem::separator(),
                 MenuItem::action(t::menu_minimize(), Minimize),
                 MenuItem::action(t::menu_zoom(), Zoom),
             ],

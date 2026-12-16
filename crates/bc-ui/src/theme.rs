@@ -41,6 +41,8 @@ pub struct Palette {
     pub success_foreground: Hsla,
     /// Colors of code, by `code::Kind`.
     pub syntax: crate::code::Syntax,
+    /// The colors of programs in the terminal.
+    pub ansi: [Hsla; 16],
     pub diff_added: Hsla,
     pub diff_removed: Hsla,
     /// Behind the text of an open file.
@@ -134,6 +136,25 @@ fn resolve(source: &bc_theme::Palette) -> Palette {
         success: color(Token::SuccessBackground),
         success_foreground: color(Token::StatusSuccessForeground),
         syntax: crate::code::Kind::TOKENS.map(color),
+        ansi: [
+            Token::AnsiBlack,
+            Token::AnsiRed,
+            Token::AnsiGreen,
+            Token::AnsiYellow,
+            Token::AnsiBlue,
+            Token::AnsiMagenta,
+            Token::AnsiCyan,
+            Token::AnsiWhite,
+            Token::AnsiBrightBlack,
+            Token::AnsiBrightRed,
+            Token::AnsiBrightGreen,
+            Token::AnsiBrightYellow,
+            Token::AnsiBrightBlue,
+            Token::AnsiBrightMagenta,
+            Token::AnsiBrightCyan,
+            Token::AnsiBrightWhite,
+        ]
+        .map(color),
         diff_added: color(Token::DiffAddedBackground),
         diff_removed: color(Token::DiffRemovedBackground),
         editor: color(Token::EditorBackground),

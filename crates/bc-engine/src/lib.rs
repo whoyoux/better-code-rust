@@ -11,6 +11,7 @@ pub mod repository;
 pub mod search;
 pub mod secrets;
 pub mod store;
+pub mod terminal;
 mod tools;
 pub mod updates;
 pub mod usage;
@@ -62,6 +63,7 @@ pub use store::{
     Change, ChoiceName, ColorMode, Draft, MemoryStore, Millis, ModelCatalog, ModelPreference,
     StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, UnsavedFile,
 };
+pub use terminal::{Terminal, Terminals};
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 pub use updates::{
     DisabledReason, DownloadEvent, ReadyUpdate, Schedule, UpdateError, UpdateMode, UpdatePhase,
@@ -435,6 +437,7 @@ pub struct EngineHandle {
     saved: checkpoints::Saved,
     attachments: Option<Arc<dyn Attachments>>,
     languages: Option<Arc<dyn Languages>>,
+    terminals: Option<Arc<dyn Terminals>>,
     /// Set when the application quits: no queue starts another turn.
     closing: Arc<AtomicBool>,
 }
@@ -452,6 +455,7 @@ impl EngineHandle {
             saved: Default::default(),
             attachments: None,
             languages: None,
+            terminals: None,
             closing: Arc::default(),
         }
     }

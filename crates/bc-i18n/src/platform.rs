@@ -585,4 +585,10 @@ messages! {
         en: "the file is not a Better Code shortcut",
         pl: "plik nie jest skrótem Better Code",
     }
+
+    // terminal.rs
+    shell_not_started(shell, error) => {
+        en: "{shell} could not be started: {error}",
+        pl: "Nie udało się uruchomić {shell}: {error}",
+    }
 }

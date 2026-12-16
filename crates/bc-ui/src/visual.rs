@@ -56,6 +56,8 @@
 //!
 //! `BC_UI_SEARCH` searches all chats and one, see `visual/search.rs`.
 //!
+//! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
+//!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
@@ -93,6 +95,7 @@ mod long;
 mod names;
 mod search;
 mod suggest;
+mod terminal;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
 /// including window creation, drawing and shutdown, independently of GPUI.
@@ -453,6 +456,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_SEARCH").is_some() {
             search::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_TERMINAL").is_some() {
+            terminal::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_SUGGEST").is_some() {

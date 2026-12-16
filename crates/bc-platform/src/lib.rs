@@ -14,6 +14,7 @@ mod native;
 mod node;
 pub mod providers;
 pub mod secrets;
+pub mod terminal;
 pub mod updates;
 
 pub struct LocalLauncher;
