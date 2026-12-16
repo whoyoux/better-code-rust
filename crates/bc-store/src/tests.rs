@@ -1552,3 +1552,81 @@ fn version_18_keeps_its_chats_and_takes_names_and_pins() {
     .unwrap();
     assert_eq!(labels(&store, 1), ("Old".into(), None, None));
 }
+
+#[test]
+fn words_of_old_and_new_turns_are_found_without_case_or_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut old = Connection::open(dir.path().join("state.db")).unwrap();
+        let tx = old.transaction().unwrap();
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(19) {
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index as i32 + 1)
+                .unwrap();
+        }
+        tx.execute_batch(
+            "INSERT INTO threads (id, profile, title, created_at, updated_at)
+             VALUES ('00000000000000000000000000000001', 'Claude Code', 'Old', 1, 1);
+             WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+             INSERT INTO runs (id, thread_id, seq, prompt, answer, status, started_at)
+             SELECT printf('%032x', 1000 + i), '00000000000000000000000000000001', i,
+                    'Pytanie ' || i, CASE i WHEN 70 THEN 'Tu jest źródło.' ELSE 'Nic' END,
+                    CASE i WHEN 100 THEN 'running' ELSE 'completed' END, 1
+             FROM n;",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let search = |typed: &str| block(store.search(typed.into())).unwrap();
+    // Older turns are added in the background; the last one was interrupted.
+    let started = std::time::Instant::now();
+    while search("pytanie 100").is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+    let hits = search("ZRODL tu");
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].thread, hits[0].number), (ThreadId(1), 69));
+    assert_eq!(hits[0].snippet.text, "Tu jest źródło.");
+    assert_eq!(
+        &hits[0].snippet.text[hits[0].snippet.marks[1].clone()],
+        "źródł"
+    );
+    // A few of one chat, the latest first.
+    let numbers: Vec<_> = search("pytanie").iter().map(|hit| hit.number).collect();
+    assert_eq!(numbers, [99, 98, 97]);
+    for nothing in ["", "a", "\"", "* OR", "brak", "nic AND ("] {
+        assert!(search(nothing).is_empty(), "{nothing}");
+    }
+
+    let end = |run| Change::FinishRun {
+        run: RunId(run),
+        status: RunStatus::Finished(AgentOutcome::Completed),
+        at: 5,
+    };
+    block(store.commit(vec![
+        start(2, 20, "Łódź", 200),
+        Change::AppendText {
+            run: RunId(20),
+            text: "Odpowiedź z kodem foo_bar.".into(),
+        },
+    ]))
+    .unwrap();
+    assert!(search("lodz").is_empty());
+    block(store.commit(vec![end(20), end(20)])).unwrap();
+    assert_eq!(search("lodz").len(), 1);
+    assert_eq!(search("odpowiedz bar")[0].thread, ThreadId(2));
+    block(store.commit(vec![Change::ArchiveThread(ThreadId(2))])).unwrap();
+    assert!(search("lodz").is_empty());
+
+    let find = |needle: &str| {
+        let needles = vec![bc_engine::search::fold(needle)];
+        block(store.find(ThreadId(1), needles)).unwrap()
+    };
+    assert_eq!(find("RÓDŁO"), [69]);
+    assert_eq!(
+        find("pytanie 9"),
+        [8, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98]
+    );
+    assert!(find("brak").is_empty());
+}

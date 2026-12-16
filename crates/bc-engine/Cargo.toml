@@ -14,6 +14,8 @@ uuid.workspace = true
 tracing.workspace = true
 zeroize = "1"
 serde_json.workspace = true
+# THR-15: letters without their marks.
+unicode-normalization = "0.1"
 # PNL-16: the messages of language servers, as GPUI Kit takes them.
 lsp-types = "=0.97.0"
 

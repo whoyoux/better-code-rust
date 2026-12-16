@@ -52,6 +52,8 @@
 //!
 //! `BC_UI_NAMES` names and pins a chat, see `visual/names.rs`.
 //!
+//! `BC_UI_SEARCH` searches all chats and one, see `visual/search.rs`.
+//!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
@@ -86,6 +88,7 @@ mod edit;
 mod hints;
 mod long;
 mod names;
+mod search;
 mod suggest;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
@@ -439,6 +442,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_NAMES") {
             names::drive(view, step, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_SEARCH").is_some() {
+            search::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_SUGGEST").is_some() {

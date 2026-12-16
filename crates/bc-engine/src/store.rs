@@ -1,6 +1,7 @@
 //! The persistence port. `bc-store` implements it with SQLite; tests use [`MemoryStore`].
 use crate::{
     queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage},
+    search::SearchHit,
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage},
 };
 use anyhow::{Result, bail};
@@ -336,6 +337,16 @@ pub trait StateStore: Send + Sync {
     }
     /// The last [`PROMPTS`] different texts the user sent, the newest first.
     fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>>;
+    /// Ended turns of chats that are not archived, with words beginning like
+    /// the typed ones; the latest first and a few of each chat.
+    fn search(&self, typed: String) -> BoxFuture<'static, Result<Vec<SearchHit>>>;
+    /// Numbers of the thread's turns whose question or answer has every one
+    /// of the folded `needles`.
+    fn find(
+        &self,
+        thread: ThreadId,
+        needles: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<usize>>>;
     /// The thread's waiting messages; empty for an unknown thread.
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>>;
     /// Every queue with messages of the threads that are not archived.
@@ -847,6 +858,27 @@ impl StateStore for MemoryStore {
                     profile: profile.clone(),
                     models: models.clone(),
                 })
+                .collect())
+        })
+    }
+
+    fn search(&self, _: String) -> BoxFuture<'static, Result<Vec<SearchHit>>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn find(
+        &self,
+        thread: ThreadId,
+        needles: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<usize>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            let runs = memory.runs.iter().filter(|(t, _)| *t == thread).enumerate();
+            let has = |text: &str| crate::search::matches(text, &needles);
+            Ok(runs
+                .filter(|(_, (_, run))| has(&run.prompt) || has(&run.answer))
+                .map(|(number, _)| number)
                 .collect())
         })
     }

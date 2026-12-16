@@ -537,6 +537,8 @@ messages! {
     menu_open_folder => { en: "Open Folder…", pl: "Otwórz folder…" }
     menu_rename_chat => { en: "Rename Chat", pl: "Zmień nazwę rozmowy" }
     menu_pin_chat => { en: "Pin or Unpin Chat", pl: "Przypnij lub odepnij rozmowę" }
+    menu_jump => { en: "Search Everywhere…", pl: "Szukaj wszędzie…" }
+    menu_find => { en: "Find in Chat…", pl: "Znajdź w rozmowie…" }
     menu_save => { en: "Save", pl: "Zapisz" }
     menu_close_window => { en: "Close Window", pl: "Zamknij okno" }
     menu_edit => { en: "Edit", pl: "Edycja" }
@@ -972,6 +974,17 @@ messages! {
         en: "Queue paused. {reason}",
         pl: "Kolejka wstrzymana. {reason}",
     }
+    search_everywhere => { en: "Search…", pl: "Szukaj…" }
+    jump_hint => { en: "Search chats, messages and actions", pl: "Szukaj rozmów, wiadomości i akcji" }
+    jump_files => { en: "Show or hide files", pl: "Pokaż lub ukryj pliki" }
+    jump_rename => { en: "Rename this chat", pl: "Zmień nazwę tej rozmowy" }
+    jump_pin => { en: "Pin this chat", pl: "Przypnij tę rozmowę" }
+    jump_unpin => { en: "Unpin this chat", pl: "Odepnij tę rozmowę" }
+    nothing_found => { en: "Nothing found", pl: "Nic nie znaleziono" }
+    found_turn(at, count) => { en: "{at} of {count}", pl: "{at} z {count}" }
+    find_in_chat => { en: "Find in chat", pl: "Znajdź w rozmowie" }
+    find_back => { en: "Previous match (⇧Enter)", pl: "Poprzednie trafienie (⇧Enter)" }
+    find_next => { en: "Next match (Enter)", pl: "Następne trafienie (Enter)" }
     rename_chat => { en: "Rename", pl: "Zmień nazwę" }
     pin_chat => { en: "Pin to the top", pl: "Przypnij na górze" }
     unpin_chat => { en: "Unpin", pl: "Odepnij" }

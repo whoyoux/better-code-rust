@@ -64,10 +64,10 @@ fn action_row(
 impl Workspace {
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx).clone();
-        let (new_hint, open_hint, settings_hint) = if cfg!(target_os = "macos") {
-            ("⌘N", "⌘O", "⌘,")
+        let (new_hint, open_hint, search_hint, settings_hint) = if cfg!(target_os = "macos") {
+            ("⌘N", "⌘O", "⌘K", "⌘,")
         } else {
-            ("Ctrl+N", "Ctrl+O", "Ctrl+,")
+            ("Ctrl+N", "Ctrl+O", "Ctrl+K", "Ctrl+,")
         };
         // Groups in order of their most recent chat; chats newest first.
         let mut groups: Vec<(Option<PathBuf>, Vec<usize>)> = Vec::new();
@@ -219,6 +219,16 @@ impl Workspace {
                     &p,
                 )
                 .on_click(cx.listener(|this, _, w, cx| this.open_folder(w, cx))),
+            )
+            .child(
+                action_row(
+                    "search",
+                    Glyph::Search,
+                    t::search_everywhere(),
+                    search_hint,
+                    &p,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_jump(w, cx))),
             )
             .child(
                 v_flex()
@@ -1102,6 +1112,7 @@ impl Workspace {
                                         .max_w(relative(0.8))
                                         .rounded(px(16.))
                                         .bg(p.message_surface)
+                                        .when(turn.marks.question, |s| s.bg(p.warning.opacity(0.3)))
                                         .px_4()
                                         .py_2p5()
                                         .text_color(p.text)
@@ -1312,6 +1323,7 @@ impl Render for Workspace {
             self.files_edge.dragged = false;
             self.keep_files_width(cx);
         }
+        self.find_step(cx);
         self.read_around(cx);
         self.keep_place(cx);
         let available: f32 = window.viewport_size().width.into();
@@ -1357,6 +1369,7 @@ impl Render for Workspace {
             None => t::pick_hint().to_owned(),
         };
         v_flex()
+            .relative()
             .size_full()
             .bg(p.canvas)
             .text_color(p.text)
@@ -1364,6 +1377,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
+            .on_action(cx.listener(|this, _: &Jump, w, cx| this.toggle_jump(w, cx)))
+            .on_action(cx.listener(|this, _: &FindInChat, w, cx| this.open_find(None, w, cx)))
             .on_action(cx.listener(|this, _: &RenameChat, w, cx| {
                 this.rename_chat(this.chats[this.active].key, w, cx);
             }))
@@ -1438,6 +1453,7 @@ impl Render for Workspace {
                                         )
                                         .when(setup, |s| s.child(self.setup_choices(&p, cx)))
                                 })
+                                .children(self.find_bar(cx))
                                 .when(!empty, |s| match loading.clone() {
                                     Some(text) => s.child(
                                         v_flex()
@@ -1473,6 +1489,7 @@ impl Render for Workspace {
                     })
                     .children(files),
             )
+            .children(self.jump_view(cx))
     }
 }
 

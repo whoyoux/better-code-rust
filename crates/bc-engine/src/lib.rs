@@ -8,6 +8,7 @@ pub mod providers;
 mod pump;
 mod queue;
 pub mod repository;
+pub mod search;
 pub mod secrets;
 pub mod store;
 mod tools;
@@ -637,6 +638,20 @@ impl EngineHandle {
     /// What the user wrote last in a thread, the newest first.
     pub fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>> {
         self.on_runtime(self.store.prompts(thread))
+    }
+
+    /// Turns of all chats with the typed words, the latest first.
+    pub fn search(&self, typed: String) -> BoxFuture<'static, Result<Vec<search::SearchHit>>> {
+        self.on_runtime(self.store.search(typed))
+    }
+
+    /// Numbers of the thread's turns that have every folded text of `needles`.
+    pub fn find(
+        &self,
+        thread: ThreadId,
+        needles: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<usize>>> {
+        self.on_runtime(self.store.find(thread, needles))
     }
 
     pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {

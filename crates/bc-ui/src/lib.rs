@@ -11,10 +11,12 @@ mod editor;
 mod failure;
 pub use failure::{StartupFailure, show_failure};
 mod files;
+mod find;
 mod fonts;
 mod highlight;
 mod hints;
 mod identity;
+mod jump;
 mod language;
 mod languages;
 mod menus;
@@ -66,7 +68,9 @@ actions!(
         SaveFile,
         ToggleFiles,
         RenameChat,
-        PinChat
+        PinChat,
+        Jump,
+        FindInChat
     ]
 );
 
@@ -163,14 +167,16 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             } else {
                 ("ctrl-k ctrl-i", "alt-left", "ctrl-shift-space")
             };
-            let (rename, pin) = if cfg!(target_os = "macos") {
-                ("cmd-shift-r", "cmd-shift-p")
+            let (rename, pin, jump, find) = if cfg!(target_os = "macos") {
+                ("cmd-shift-r", "cmd-shift-p", "cmd-k", "cmd-f")
             } else {
-                ("ctrl-shift-r", "ctrl-shift-p")
+                ("ctrl-shift-r", "ctrl-shift-p", "ctrl-k", "ctrl-f")
             };
             cx.bind_keys([
                 KeyBinding::new(rename, RenameChat, None),
                 KeyBinding::new(pin, PinChat, None),
+                KeyBinding::new(jump, Jump, None),
+                KeyBinding::new(find, FindInChat, None),
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
@@ -263,6 +269,7 @@ struct Turn {
     run: Option<bc_core::RunId>,
     /// What it changed in the project, when that was recorded.
     checkpoint: Option<bc_engine::Checkpoint>,
+    marks: find::Marks,
 }
 
 /// A stretch of the answer, from byte `start` to the next part.
@@ -363,6 +370,7 @@ impl Turn {
             touched: false,
             run: None,
             checkpoint: None,
+            marks: Default::default(),
         }
     }
 
@@ -423,6 +431,7 @@ impl Turn {
             shown_whole: HashSet::new(),
             touched: false,
             run: Some(run.id),
+            marks: Default::default(),
             checkpoint: run.checkpoint,
         }
     }
@@ -1000,6 +1009,8 @@ struct Workspace {
     drafts: drafts::Drafts,
     suggest: suggest::Suggest,
     renaming: Option<names::Renaming>,
+    jump: Option<jump::Jump>,
+    find: Option<find::Find>,
     _subscriptions: [Subscription; 7],
 }
 
@@ -1193,6 +1204,8 @@ impl Workspace {
             drafts,
             suggest: Default::default(),
             renaming: None,
+            jump: None,
+            find: None,
             _subscriptions: [
                 subscription,
                 search_subscription,

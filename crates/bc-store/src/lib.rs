@@ -1,4 +1,6 @@
 //! SQLite state store: one writer thread, WAL, one application instance per data directory.
+mod search;
+
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
@@ -7,6 +9,7 @@ use bc_engine::{
     QueueChange, QueueReply, QueuedMessage, Setting, Source, StateStore, StoredPermission,
     StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
     UnsavedFile,
+    search::SearchHit,
     store::{HistoryPage, PROMPTS, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -22,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 19;
+const SCHEMA: i32 = 20;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -245,6 +248,18 @@ CREATE TABLE thread_labels (
     pinned_at INTEGER
 ) STRICT;
 "#,
+    // Words of questions and answers without the text itself. The numbers of
+    // `runs` are no keys of their own: a copy of the database may change them.
+    r#"
+CREATE TABLE indexed_runs (
+    id INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL UNIQUE
+) STRICT;
+CREATE VIRTUAL TABLE run_words USING fts5 (
+    prompt, answer,
+    content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 0'
+);
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -387,7 +402,26 @@ impl SqliteStore {
             .name("bc-store".into())
             .spawn(move || {
                 let mut succeeded = true;
-                while let Ok(job) = queue.recv() {
+                // The turn after which the index of older chats goes on.
+                let mut unindexed = Some(0);
+                loop {
+                    let job = match (queue.try_recv(), unindexed) {
+                        (Ok(job), _) => job,
+                        // Not in a database still on trial.
+                        (Err(mpsc::TryRecvError::Empty), Some(after))
+                            if !read_only(&connection) =>
+                        {
+                            // Searching finds less then; nothing else depends on it.
+                            unindexed = search::add_more(&mut connection, after)
+                                .inspect_err(|_| tracing::warn!(event = "store.index_failed"))
+                                .unwrap_or_default();
+                            continue;
+                        }
+                        _ => match queue.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        },
+                    };
                     succeeded &= job(&mut connection);
                 }
                 ensure!(succeeded, t::operations_failed());
@@ -488,6 +522,12 @@ impl SqliteStore {
     }
 }
 
+fn read_only(connection: &Connection) -> bool {
+    connection
+        .query_row("PRAGMA query_only", [], |row| row.get(0))
+        .unwrap_or(true)
+}
+
 fn configure(connection: &Connection) -> Result<()> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
@@ -576,6 +616,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 return Ok(());
             };
             tx.execute("DELETE FROM attachments WHERE message_id = ?1", [&run])?;
+            search::remove(tx, &run)?;
             tx.execute("DELETE FROM runs WHERE id = ?1", [&run])?;
             tx.execute(
                 "DELETE FROM threads WHERE id = ?1
@@ -697,11 +738,16 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 t::final_state_required()
             );
             // A terminal result is final; a late duplicate changes nothing.
+            let run = id_text(run.0);
             tx.execute(
                 "UPDATE runs SET status = ?2, finished_at = ?3
                  WHERE id = ?1 AND status IN ('running', 'cancelling')",
-                params![id_text(run.0), status_name(status), at],
+                params![run, status_name(status), at],
             )?;
+            // A turn that cannot be found is better than one that never ends.
+            if search::add(tx, &run).is_err() {
+                tracing::warn!(event = "store.index_failed");
+            }
         }
         Change::BindSession { thread, session } => {
             tx.execute(
@@ -1425,6 +1471,18 @@ impl StateStore for SqliteStore {
             }
             Ok(catalogs)
         })
+    }
+
+    fn search(&self, typed: String) -> BoxFuture<'static, Result<Vec<SearchHit>>> {
+        self.call(move |connection| search::search(connection, &typed))
+    }
+
+    fn find(
+        &self,
+        thread: ThreadId,
+        needles: Vec<String>,
+    ) -> BoxFuture<'static, Result<Vec<usize>>> {
+        self.call(move |connection| search::find(connection, thread, &needles))
     }
 
     fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>> {
