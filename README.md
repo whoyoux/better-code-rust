@@ -1,8 +1,15 @@
 # better-code-rust
 
-Projekt lokalnej aplikacji desktopowej w Rust i GPUI na Windows, macOS i Linux.
-Pierwsze wydanie ma obsłużyć Claude Code, Codex i Kilo Code przez ACP oraz
-motywy z podglądem na żywo.
+Better Code to lokalna aplikacja w Rust i GPUI do pracy z agentami Claude, Codex i Kilo Code przez ACP.
+W rozmowie możesz przejrzeć zmiany w kodzie i zdecydować, czy pozwolić agentowi zapisać plik.
+
+![Rozmowa z Claude w motywie Catppuccin Mocha. Agent poprawia funkcję i prosi o zgodę na zapis testu.](docs/screenshots/chat.png)
+
+| Zmiany w kodzie obok edytora | Motywy jasne i ciemne |
+| --- | --- |
+| [![Porównanie zmian, drzewo plików i otwarty plik Rust w motywie Dracula](docs/screenshots/editor.png)](docs/screenshots/editor.png) | [![Ustawienia wyglądu z wybranym motywem Catppuccin Latte i opcją importu z VS Code](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
+
+*Zrzuty z macOS na przykładowych danych.*
 
 **[Plan architektury i katalog funkcji](docs/T3-FUNKCJE-I-ARCHITEKTURA-RUST.md)**
 
