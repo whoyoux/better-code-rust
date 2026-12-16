@@ -805,7 +805,7 @@ Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI ni
 | `xtask sign-macos` | Krok CI z gotowym plikiem wykonywalnym. Sekrety Apple trafiają tylko do kroku podpisywania. Weryfikujemy rozpakowane archiwum. |
 | `cargo xtask install-agents [claude] [codex] [kilo]` | Instalacja wskazanych adapterów lub wszystkich bez argumentów. Deleguje do [instalatora Rust](../crates/bc-app/examples/install_agents.rs) i tych samych funkcji `bc-platform` co ekran Dostawcy. |
 
-Nadal potrzebne są natywne zależności GPUI, narzędzia Apple do podpisywania na macOS oraz Node.js 22+ z npm do instalacji i uruchamiania Codexa (na Linuksie wszystkich adapterów). [Instrukcja wydawania](../README.md#budowanie-w-trybie-release) opisuje tryby podpisu i testy.
+Nadal potrzebne są natywne zależności GPUI, narzędzia Apple do podpisywania na macOS oraz Node.js 22+ z npm do instalacji i uruchamiania Codexa (na Linuksie wszystkich adapterów). [Instrukcja wydawania](../README.md#release-builds) opisuje tryby podpisu i testy.
 
 ## 7. Biblioteki i kryteria wyboru
 

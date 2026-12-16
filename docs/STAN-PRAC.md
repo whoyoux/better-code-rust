@@ -166,7 +166,7 @@ Rewizje `b13c048`…`a8a1391` usuwają błędy z [próby v0.2.0](testy/macos-v0.
 
 ## Narzędzia wydaniowe · 13 grudnia 2026
 
-Rewizja `f393242` przeniosła budowanie paczek, testy, podpis macOS i instalator adapterów do Rust. [Instrukcja budowania](../README.md#budowanie-w-trybie-release) i [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#616-narzędzia-projektu-bez-pythona) opisują dostępne polecenia.
+Rewizja `f393242` przeniosła budowanie paczek, testy, podpis macOS i instalator adapterów do Rust. [Instrukcja budowania](../README.md#release-builds) i [plan](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md#616-narzędzia-projektu-bez-pythona) opisują dostępne polecenia.
 
 - [Testy GitHub Actions](https://github.com/whoyoux/better-code-rust/actions/runs/49098485465) przeszły na Windows, macOS i Ubuntu. Na Windows wykonano 91 testów workspace, w tym 12 testów `xtask`, oraz dwa testy instalatora CLI. W oddzielnym katalogu polecenie `cargo xtask install-agents kilo` zainstalowało adapter i przy drugiej próbie rozpoznało zgodną wersję.
 - [Przebieg z notaryzacją](https://github.com/whoyoux/better-code-rust/actions/runs/49098484459) zbudował trzy paczki. Po pobraniu każdej sprawdzono zawartość i sumę SHA-256. Weryfikacja końcowego ZIP-a na macOS przeszła przez `codesign` i `stapler validate`. Gatekeeper potwierdził `accepted, source=Notarized Developer ID`.

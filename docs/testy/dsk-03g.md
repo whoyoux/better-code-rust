@@ -2,7 +2,7 @@
 
 ## Jak powtórzyć próbę
 
-Wymagane są narzędzia z [README](../../README.md#budowanie-w-trybie-release),
+Wymagane są narzędzia z [README](../../README.md#release-builds),
 `vpk` 1.2.161 i jedna wersja paczek w `dist/`. Ustaw osobne, tymczasowe
 `BETTER_CODE_DATA_DIR` i `BETTER_CODE_AGENTS_DIR`. Uruchom
 `cargo xtask release --velopack`, a potem skrypt właściwy dla systemu.
