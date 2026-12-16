@@ -35,7 +35,7 @@ Licencje: `syntect`, `fancy-regex` i `bincode` MIT, `two-face`, `bit-set` i `bit
 - Kolory pliku i różnic czyta wątek w tle, od góry, po 32 KB. Początek pliku ma je od razu, a koniec pliku 2 MB po 6 s (Rust) lub 21 s (TypeScript). Do tego czasu tekst jest bez kolorów.
 - W rozmowie początek bloku czyta wątek w tle, a wątek okna tylko dopisywane fragmenty do 1 KB. Pierwsza wersja czytała bloki w wątku okna: długi blok TypeScript zatrzymałby je na ok. 0,5 s.
 - Otwarcie rozmowy z 5000 tur trwa 39–41 ms z kolorami bloków i 40–41 ms bez nich (po 3 przebiegi na tym samym kodzie).
-- Przy bloku 47 KB dopisywanym w 240 krokach proces zajmował 603 MiB, a bez kolorów 282 MiB. To skrajny przypadek; nie ustalono, gdzie dokładnie zostaje ta pamięć.
+- Przy bloku 47 KB dopisywanym w 240 krokach proces zajmował 603 MiB, a bez kolorów 282 MiB. Wyjaśnienie: [TML-04d](#tml-04d--pamięć-przy-długim-bloku).
 
 ## Kolory
 
@@ -46,3 +46,18 @@ Zrzuty `BC_UI_CODE=show` i `diffs`: Rust, TypeScript, JSON, Python i Markdown ma
 - PowerShell nie ma kolorów: jego definicja wymaga silnika wyrażeń w C, którego nie dołączamy.
 - Wiersz dłuższy niż 4000 bajtów i blok w rozmowie większy niż 256 KB zostają bez kolorów.
 - Nie sprawdzono Windows na urządzeniu ani odpowiedzi prawdziwych agentów.
+
+## TML-04d · pamięć przy długim bloku
+
+16 grudnia 2026 r., rewizja `5ceede6`, ten sam MacBook i ta sama próba, `vmmap` i `malloc_history` po ostatnim kroku.
+
+| | Z kolorami | Bez kolorów |
+|---|---|---|
+| Proces (RSS) | 602 MiB | 286 MiB |
+| Pamięć naprawdę używana | 182–187 MB | 169 MB |
+| Zwolniona, którą trzyma alokator macOS („Malloc Large (empty)”) | 301 MB | 0 |
+| RSS z `MallocLargeCache=0` | 302 MiB | – |
+
+Kolory zajmują ok. 15 MB, a nic nie wycieka. GPUI Kit w każdej klatce kopiuje listę stylów całego bloku (`CodeBlock::highlighted_styles`), za każdym razem trochę większą. System odkłada zwolnione kawałki do ponownego użycia. To kod biblioteki i zachowanie systemu, więc niczego nie obchodzimy: wyłączenie tej pamięci podręcznej wydłuża klatkę z 5,6 do 6,7 ms. Przy okazji poprawiono u nas drobną rzecz: kolejne stany rosnącego bloku nie zostają już w pamięci kolorów.
+
+Używane 150–170 MB to głównie wzorce języków przygotowane przy pierwszym użyciu, w tej próbie sześciu. PowerShell dodaje ok. 20 MB.

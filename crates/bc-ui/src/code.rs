@@ -539,7 +539,13 @@ impl Blocks {
     }
 
     fn replace(&mut self, block: Growing) {
-        if let Some(old) = self.live.replace(block) {
+        // An earlier state of the same block is not drawn again.
+        let grew = |old: &Growing| {
+            old.language.0.name == block.language.0.name && block.text.starts_with(&old.text)
+        };
+        if self.live.as_ref().is_some_and(grew) {
+            self.live = Some(block);
+        } else if let Some(old) = self.live.replace(block) {
             if self.done.len() == BLOCKS_KEPT {
                 self.done.pop_front();
             }
@@ -895,6 +901,22 @@ mod tests {
         blocks.replace(Growing::new(Language::of_fence("json").unwrap()));
         assert!(blocks.spans(rust, &more).len() > first.len());
         assert!(asks.try_recv().is_err(), "asked again");
+    }
+
+    #[test]
+    fn a_growing_block_is_remembered_once() {
+        let rust = Language::of_fence("rust").unwrap();
+        let mut blocks = Blocks::default();
+        let mut read = |code: &str| {
+            let mut block = Growing::new(rust);
+            block.go_on(code);
+            blocks.replace(block);
+            blocks.done.len()
+        };
+        for lines in 1..20 {
+            assert_eq!(read(&"fn one() {}\n".repeat(lines)), 0);
+        }
+        assert_eq!(read("fn two() {}\n"), 1);
     }
 
     #[test]
