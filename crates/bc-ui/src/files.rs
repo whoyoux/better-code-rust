@@ -406,6 +406,7 @@ impl FilePanel {
         cx: &mut Context<Self>,
     ) {
         self.browsing = false;
+        self.drop_step();
         self.document = Some(Document {
             path,
             outside,
@@ -423,6 +424,7 @@ impl FilePanel {
         self.reads += 1;
         self.reading = false;
         self.document = None;
+        self.drop_step();
         cx.notify();
     }
 

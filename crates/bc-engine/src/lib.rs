@@ -38,7 +38,7 @@ use tracing::{info, warn};
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
 pub use files::{
     FileAction, FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark,
-    GitView, LineBreak, PreviewFrame, PreviewImage, ProjectFiles,
+    GitView, LineBreak, NotReplaced, PreviewFrame, PreviewImage, ProjectFiles, Replacement,
 };
 pub use language::{
     CodeCommand, CodeDocument, CodePhase, CodeProblems, CodeProject, CodeReply, CodeText,
@@ -529,6 +529,18 @@ impl EngineHandle {
         let files = self.file_ops();
         self.on_runtime(Box::pin(async move {
             files?.write(root, path, text, format, expected).await
+        }))
+    }
+
+    /// Changes every file or none (see [`files::replace_all`]).
+    pub fn replace_files(
+        &self,
+        root: PathBuf,
+        changes: Vec<Replacement>,
+    ) -> BoxFuture<'static, Result<Result<(), NotReplaced>>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move {
+            Ok(files::replace_all(&*files?, root, changes).await)
         }))
     }
 

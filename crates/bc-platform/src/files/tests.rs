@@ -1,4 +1,7 @@
 use super::*;
+use anyhow::Result;
+use bc_engine::{FileView, Replacement, files::replace_all};
+use futures::future::BoxFuture;
 use std::fs;
 use tempfile::tempdir;
 
@@ -439,4 +442,110 @@ fn rejects_windows_junctions_and_alternate_streams() {
     );
     fs::remove_dir(junction).unwrap();
     assert!(outside.path().join("file.txt").is_file());
+}
+
+/// Writes over `b.ts` just before we do.
+struct Neighbour(LocalFiles);
+
+impl bc_engine::ProjectFiles for Neighbour {
+    fn list(
+        &self,
+        root: PathBuf,
+        dir: PathBuf,
+    ) -> BoxFuture<'static, Result<Vec<bc_engine::FileEntry>>> {
+        self.0.list(root, dir)
+    }
+    fn change(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        action: bc_engine::FileAction,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.0.change(root, path, action)
+    }
+    fn changed(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+    ) -> BoxFuture<'static, Result<bool>> {
+        self.0.changed(root, path, bytes, modified)
+    }
+    fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
+        self.0.read(root, path)
+    }
+    fn write(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        text: String,
+        format: bc_engine::FileFormat,
+        expected: Option<bc_engine::FileRevision>,
+    ) -> BoxFuture<'static, Result<bc_engine::FileWrite>> {
+        if path == Path::new("b.ts") {
+            fs::write(root.join(&path), "theirs").unwrap();
+        }
+        self.0.write(root, path, text, format, expected)
+    }
+    fn git(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<bc_engine::GitView>>> {
+        self.0.git(root)
+    }
+    fn scratch(&self, thread: bc_core::ThreadId) -> Result<PathBuf> {
+        self.0.scratch(thread)
+    }
+}
+
+#[tokio::test]
+async fn a_change_in_many_files_is_whole_or_none() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let put = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    let get = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let reset = || {
+        put("a.ts", "\u{feff}area();\r\nżółw\r\n");
+        put("b.ts", "area\n");
+        put("c.ts", "area\n");
+    };
+    let change = |name: &str, old: &str, new: &str| Replacement {
+        path: name.into(),
+        old: old.into(),
+        new: new.into(),
+    };
+    let changes = vec![
+        change("a.ts", "area();\nżółw\n", "pole();\nżółw\n"),
+        change("b.ts", "area\n", "pole\n"),
+        change("c.ts", "area\n", "pole\n"),
+    ];
+
+    // The ends of lines and the mark at the beginning stay.
+    reset();
+    let files = LocalFiles;
+    let done = replace_all(&files, root.clone(), changes.clone()).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(get("a.ts"), "\u{feff}pole();\r\nżółw\r\n");
+    assert_eq!(
+        (get("b.ts"), get("c.ts")),
+        ("pole\n".into(), "pole\n".into())
+    );
+
+    // One file is not as it was shown: none is written.
+    reset();
+    put("c.ts", "other\n");
+    let failed = replace_all(&files, root.clone(), changes.clone()).await;
+    let failed = failed.unwrap_err();
+    assert_eq!((failed.path, failed.error), ("c.ts".into(), None));
+    assert_eq!(get("a.ts"), "\u{feff}area();\r\nżółw\r\n");
+
+    // It changes at the last moment: the one before gets its text back.
+    reset();
+    let failed = replace_all(&Neighbour(files), root.clone(), changes).await;
+    let failed = failed.unwrap_err();
+    assert_eq!(failed.path, Path::new("b.ts"));
+    assert!(failed.left.is_empty());
+    assert_eq!(get("a.ts"), "\u{feff}area();\r\nżółw\r\n");
+    assert_eq!(
+        (get("b.ts"), get("c.ts")),
+        ("theirs".into(), "area\n".into())
+    );
 }

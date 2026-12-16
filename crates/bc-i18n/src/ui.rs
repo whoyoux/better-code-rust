@@ -41,6 +41,35 @@ messages! {
     definition_back => { en: "Back to where you came from", pl: "Wróć do poprzedniego miejsca" }
     menu_definition => { en: "Go to Definition", pl: "Przejdź do definicji" }
     menu_hover => { en: "Show Type", pl: "Pokaż typ" }
+    menu_usages => { en: "Find Usages", pl: "Znajdź użycia" }
+    menu_rename => { en: "Rename…", pl: "Zmień nazwę…" }
+    menu_fix => { en: "Quick Fix…", pl: "Szybka poprawka…" }
+    in_files(count) => plural {
+        en: ["{count} file", "{count} files"],
+        pl: ["{count} pliku", "{count} plikach", "{count} plikach"],
+    }
+    usages_places(count) => plural {
+        en: ["{count} usage", "{count} usages"],
+        pl: ["{count} użycie", "{count} użycia", "{count} użyć"],
+    }
+    usages_title(name, places, files) => { en: "{name}: {places} in {files}", pl: "{name}: {places} w {files}" }
+    usages_none => { en: "No usages found here.", pl: "Nie znaleziono tu użyć." }
+    fixes_none => { en: "There is no quick fix here.", pl: "Nie ma tu szybkiej poprawki." }
+    rename_nothing => { en: "There is no name to change here.", pl: "Nie ma tu nazwy, którą można zmienić." }
+    rename_label(name) => { en: "New name for {name}:", pl: "Nowa nazwa zamiast {name}:" }
+    rename_show => { en: "Show changes", pl: "Pokaż zmiany" }
+    rename_not_a_name => { en: "Use letters, digits, _ and $, and do not start with a digit.", pl: "Użyj liter, cyfr, _ i $ i nie zaczynaj od cyfry." }
+    rename_refused => { en: "TypeScript did not give any changes. Try again.", pl: "TypeScript nie podał żadnych zmian. Spróbuj ponownie." }
+    rename_title(old, new) => { en: "Rename {old} to {new}", pl: "Zmiana nazwy {old} na {new}" }
+    change_apply(files) => { en: "Change in {files}", pl: "Zmień w {files}" }
+    change_done(files) => { en: "Changed and saved in {files}.", pl: "Zmieniono i zapisano w {files}." }
+    change_done_unsaved(files) => { en: "Changed in {files}. The open one had unsaved text and still is not saved.", pl: "Zmieniono w {files}. Otwarty plik miał niezapisany tekst i nadal nie jest zapisany." }
+    change_undone(files) => { en: "Undone in {files}.", pl: "Cofnięto w {files}." }
+    change_stale(path) => { en: "{path} has changed in the meantime. No file was changed.", pl: "{path} zmienił się w międzyczasie. Nie zmieniono żadnego pliku." }
+    change_unreadable(path) => { en: "{path} cannot be read as text. No file was changed.", pl: "Nie można odczytać {path} jako tekstu. Nie zmieniono żadnego pliku." }
+    change_outside(path) => { en: "This would change a file outside the project: {path}. No file was changed.", pl: "Ta zmiana obejmuje plik poza projektem: {path}. Nie zmieniono żadnego pliku." }
+    change_files => { en: "This would create or move files. Better Code only changes text here.", pl: "Ta zmiana tworzy lub przenosi pliki. Better Code zmienia tu tylko tekst." }
+    change_half(path, files) => { en: "{path} could not be changed, and these files still have the new text: {files}", pl: "Nie udało się zmienić {path}, a w tych plikach został już nowy tekst: {files}" }
     read_only => { en: "Read-only", pl: "Tylko do odczytu" }
 
     image_fit => { en: "Fit", pl: "Dopasuj" }

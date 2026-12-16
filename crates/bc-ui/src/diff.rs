@@ -1,6 +1,10 @@
 //! A small line diff for the changes an agent proposes or makes.
 
+use crate::theme::Palette;
 use bc_i18n::ui as t;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::{App, Div, SharedString, div, prelude::*, px};
+
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 3;
 /// Above this many line pairs the changed block is shown as removed, then added.
@@ -21,6 +25,34 @@ pub(crate) struct Diff {
     pub lines: Vec<(Mark, String, usize)>,
     pub added: usize,
     pub removed: usize,
+}
+
+/// A line of a difference, all of one height for long lists.
+pub(crate) fn row(mark: Mark, text: SharedString, p: &Palette, cx: &App) -> Div {
+    let (sign, color, background) = match mark {
+        Mark::Added => ("+", p.text, Some(p.diff_added)),
+        Mark::Removed => ("−", p.text, Some(p.diff_removed)),
+        Mark::Same => ("", p.text_muted, None),
+        Mark::Gap => ("", p.secondary_label, None),
+    };
+    h_flex()
+        .h(px(18.))
+        .w_full()
+        .px_2()
+        .gap_2()
+        .text_xs()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(color)
+        .when_some(background, |s, background| s.bg(background))
+        .child(div().flex_shrink_0().w(px(8.)).child(sign))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(text),
+        )
 }
 
 /// `old` is `None` for a new file.

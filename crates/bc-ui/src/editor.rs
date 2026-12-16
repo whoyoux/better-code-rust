@@ -3,10 +3,10 @@
 //! Nothing here writes over a change it has not shown.
 use crate::{
     code::Language,
-    diff::{Mark, diff},
+    diff::{Mark, diff, row},
     files::{Attention, FilePanel, color, note, relative},
     highlight::{Reader, factory},
-    hints::GoBack,
+    hints::{FindUsages, GoBack, Rename, ShowSignature},
     theme::{Palette, palette},
 };
 use bc_engine::{FileFormat, FileRevision, FileText, FileView, FileWrite};
@@ -17,8 +17,9 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{
-        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, GoToDefinition, GutterStyle,
-        InputEvent, Paste, Rope, SelectAll, ShowHover, TabSize, language_config::LanguageConfig,
+        AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, Enter, Escape,
+        GoToDefinition, GutterStyle, IndentInline, InputEditsEvent, InputEvent, Paste, Rope,
+        SelectAll, ShowHover, TabSize, ToggleCodeActions, language_config::LanguageConfig,
         set_language_config,
     },
     v_flex,
@@ -68,7 +69,7 @@ pub(crate) struct Open {
     error: Option<String>,
     conflict: Option<Conflict>,
     pub(crate) hints: crate::hints::EditorHints,
-    _changes: Subscription,
+    _events: [Subscription; 3],
 }
 
 /// The file on disk differs from the one the unsaved text comes from.
@@ -157,7 +158,7 @@ fn indentation(text: &str) -> TabSize {
 }
 
 /// The part of `old` that differs from `new`, and what stands there in `new`.
-fn changed<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+pub(crate) fn changed<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     let mut head = old
         .bytes()
         .zip(new.bytes())
@@ -187,6 +188,40 @@ fn moved(at: usize, range: &Range<usize>, length: usize) -> usize {
     } else {
         at.min(range.start + length)
     }
+}
+
+/// Makes the edits, given in order, at once. The cursor stays at its text and
+/// the text at its place in the window.
+pub(crate) fn amend(
+    state: &mut EditorState,
+    edits: &[(Range<usize>, String)],
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    let Some(((first, _), (last, _))) = edits.first().zip(edits.last()) else {
+        return;
+    };
+    let range = first.start..last.end;
+    let mut with = String::new();
+    let mut at = range.start;
+    for (range, new) in edits {
+        with.push_str(&state.text().slice(at..range.start).to_string());
+        with.push_str(new);
+        at = range.end;
+    }
+    let follow = |offset| {
+        let edits = edits.iter().rev();
+        edits.fold(offset, |at, (range, new)| moved(at, range, new.len()))
+    };
+    let row = |state: &EditorState| state.cursor_position().line as f32;
+    let (selected, mut scroll, before) =
+        (state.selected_range(), state.scroll_offset(), row(state));
+    state.set_selected_range(range, cx);
+    state.replace(with, window, cx);
+    state.set_selected_range(follow(selected.start)..follow(selected.end), cx);
+    scroll.y -= (row(state) - before) * state.line_height().unwrap_or_default();
+    scroll.y = scroll.y.min(px(0.));
+    state.set_scroll_offset(scroll, cx);
 }
 
 impl FilePanel {
@@ -637,6 +672,7 @@ impl FilePanel {
                     .min_h_0()
                     .w_full()
                     .children(self.hint_bar(p, cx))
+                    .children(self.step_bar(p, cx))
                     .when_some(open.error.clone(), |s, error| {
                         s.child(
                             banner(p.error.opacity(0.1))
@@ -647,12 +683,14 @@ impl FilePanel {
                     .when_some(open.conflict.as_ref(), |s, conflict| {
                         s.child(conflict.banner(p, cx))
                     })
-                    .child(
-                        match open.conflict.as_ref().and_then(Conflict::differences) {
-                            Some(differences) => differences,
-                            None => open.view(document.outside.is_some(), cx),
-                        },
-                    )
+                    .child({
+                        let conflict = open.conflict.as_ref();
+                        conflict
+                            .and_then(Conflict::differences)
+                            .or_else(|| self.preview(p, cx))
+                            .unwrap_or_else(|| open.view(document.outside.is_some(), cx))
+                    })
+                    .children(self.usages(p, cx))
                     .into_any_element(),
             }
         };
@@ -661,6 +699,25 @@ impl FilePanel {
             .min_h_0()
             .min_w_0()
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+            .on_action(cx.listener(|this, _: &FindUsages, _, cx| this.find_usages(cx)))
+            .on_action(cx.listener(|this, _: &ShowSignature, _, cx| this.ask_arguments(cx)))
+            .on_action(cx.listener(|this, _: &Rename, window, cx| this.start_rename(window, cx)))
+            // Before the editor indents the line or drops its selection.
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.choose(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if !enter.secondary && !enter.shift && this.choose(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.close_arguments(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(header)
             .child(body)
             .into_any_element()
@@ -716,7 +773,7 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
         state.set_value(text.text, window, cx);
         state
     });
-    let _changes = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
+    let changes = cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
         if let InputEvent::Change = event
             && let Some(open) = this.open_file().filter(|open| open.editor == editor)
         {
@@ -729,6 +786,15 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
             cx.notify();
         }
     });
+    let edits = cx.subscribe_in(
+        &editor,
+        window,
+        |this, editor, event: &InputEditsEvent, window, cx| {
+            this.proposal_written(editor, event, window, cx);
+            this.arguments_typed(event, cx);
+        },
+    );
+    let cursor = cx.observe(&editor, |this, _, cx| this.arguments_left(cx));
     Open {
         saved: editor.read(cx).text().clone(),
         editor,
@@ -742,7 +808,7 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
         error: None,
         conflict: None,
         hints: Default::default(),
-        _changes,
+        _events: [changes, edits, cursor],
     }
 }
 
@@ -772,6 +838,11 @@ impl Open {
     #[cfg(feature = "visual-test")]
     pub(crate) fn in_conflict(&self) -> bool {
         self.conflict.is_some()
+    }
+
+    /// The editor still has this text, and the disk has no news about it.
+    pub(crate) fn holds(&self, text: &str, cx: &App) -> bool {
+        !self.saving && self.conflict.is_none() && *self.editor.read(cx).text() == text
     }
 
     fn compare_text(&mut self, cx: &App) {
@@ -839,6 +910,7 @@ impl Open {
             .flex_1()
             .min_h_0()
             .w_full()
+            .children(self.hints.signature_popover(self.editor.read(cx), cx))
             .child(
                 Editor::new(&self.editor)
                     .appearance(false)
@@ -855,7 +927,15 @@ impl Open {
                         let can = editor.read(cx).context_menu_capabilities();
                         let menu = if hints {
                             menu.menu(t::menu_definition(), Box::new(GoToDefinition))
+                                .menu(t::menu_usages(), Box::new(FindUsages))
                                 .menu(t::menu_hover(), Box::new(ShowHover))
+                                .separator()
+                                .menu_with_disabled(t::menu_rename(), fixed, Box::new(Rename))
+                                .menu_with_disabled(
+                                    t::menu_fix(),
+                                    fixed,
+                                    Box::new(ToggleCodeActions),
+                                )
                                 .separator()
                         } else {
                             menu
@@ -937,35 +1017,9 @@ impl Conflict {
         Some(
             uniform_list("file-differences", lines.len(), move |range, _, cx| {
                 let p = palette(cx);
-                let mono = cx.theme().mono_font_family.clone();
                 lines[range]
                     .iter()
-                    .map(|(mark, text)| {
-                        let (sign, color, background) = match mark {
-                            Mark::Added => ("+", p.text, Some(p.diff_added)),
-                            Mark::Removed => ("−", p.text, Some(p.diff_removed)),
-                            Mark::Same => ("", p.text_muted, None),
-                            Mark::Gap => ("", p.secondary_label, None),
-                        };
-                        h_flex()
-                            .h(px(18.))
-                            .w_full()
-                            .px_2()
-                            .gap_2()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(color)
-                            .when_some(background, |s, background| s.bg(background))
-                            .child(div().flex_shrink_0().w(px(8.)).child(sign))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(text.clone()),
-                            )
-                    })
+                    .map(|(mark, text)| row(*mark, text.clone(), p, cx))
                     .collect()
             })
             .track_scroll(&self.scroll)

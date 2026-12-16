@@ -142,10 +142,10 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 ("ctrl-n", "ctrl-o", "ctrl-,", "ctrl-shift-e", "ctrl-s")
             };
             // As in VS Code.
-            let (hover, back) = if cfg!(target_os = "macos") {
-                ("cmd-k cmd-i", "ctrl--")
+            let (hover, back, arguments) = if cfg!(target_os = "macos") {
+                ("cmd-k cmd-i", "ctrl--", "cmd-shift-space")
             } else {
-                ("ctrl-k ctrl-i", "alt-left")
+                ("ctrl-k ctrl-i", "alt-left", "ctrl-shift-space")
             };
             cx.bind_keys([
                 KeyBinding::new(new, NewChat, None),
@@ -156,6 +156,10 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 KeyBinding::new("f12", input::GoToDefinition, Some(EDITOR)),
                 KeyBinding::new(hover, input::ShowHover, Some(EDITOR)),
                 KeyBinding::new(back, hints::GoBack, Some(EDITOR)),
+                KeyBinding::new("ctrl-space", input::ShowCompletions, Some(EDITOR)),
+                KeyBinding::new(arguments, hints::ShowSignature, Some(EDITOR)),
+                KeyBinding::new("shift-f12", hints::FindUsages, Some(EDITOR)),
+                KeyBinding::new("f2", hints::Rename, Some(EDITOR)),
             ]);
             if cfg!(target_os = "macos") {
                 menus::install(cx);

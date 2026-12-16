@@ -281,6 +281,54 @@ async fn check(engine: &EngineHandle, folder: &Path) -> Result<()> {
     let hover = project.hover(&document, "main.ts", text, "wynik").await?;
     ensure!(hover.contains("const wynik: string"), "{hover}");
     println!("the type follows unsaved text of another file: ok");
+
+    // A proposal with its import, and a new name in both files.
+    let typed = "export const a = are";
+    document.change(Box::new(move || typed.to_owned()));
+    let place = project.about("main.ts", typed, "are")?;
+    let question = document.ask::<lsp::request::Completion>(lsp::CompletionParams {
+        text_document_position: lsp::TextDocumentPositionParams {
+            position: lsp::Position::new(0, typed.len() as u32),
+            ..place
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: None,
+    });
+    let items = match timeout(LONG, question).await??.context("no proposals")? {
+        lsp::CompletionResponse::List(list) => list.items,
+        lsp::CompletionResponse::Array(items) => items,
+    };
+    let area = items.into_iter().find(|item| item.label == "area");
+    let question = document.ask::<lsp::request::ResolveCompletionItem>(area.context("no area")?);
+    let edits = timeout(LONG, question).await??.additional_text_edits;
+    ensure!(
+        edits
+            .iter()
+            .flatten()
+            .any(|edit| edit.new_text.contains("from \"./shapes\"")),
+        "{edits:?}"
+    );
+    document.change(Box::new(move || text.to_owned()));
+    let question = document.ask::<lsp::request::Rename>(lsp::RenameParams {
+        text_document_position: project.about("shapes.ts", shapes, "area")?,
+        new_name: "pole".into(),
+        work_done_progress_params: Default::default(),
+    });
+    let changes = timeout(LONG, question)
+        .await??
+        .and_then(|edit| edit.changes);
+    let mut files: Vec<_> = changes
+        .iter()
+        .flatten()
+        .filter_map(|(uri, edits)| Some((inside(&root, &uri_file(uri)?)?, edits.len())))
+        .collect();
+    files.sort();
+    ensure!(
+        files == [("main.ts".into(), 2), ("shapes.ts".into(), 1)],
+        "{files:?}"
+    );
+    println!("a proposal with its import and a new name in two files: ok");
     ensure!(processes(folder)?.len() == 1);
     ensure!(*phase.borrow_and_update() == CodePhase::Running);
     drop((document, other, project));

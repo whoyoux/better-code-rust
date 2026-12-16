@@ -291,6 +291,69 @@ async fn a_late_answer_is_not_about_the_new_text() {
 }
 
 #[tokio::test]
+async fn proposals_and_names_are_about_one_text() {
+    let mut trial = Trial::new(Limits {
+        settle: Duration::from_secs(60),
+        ..limits()
+    });
+    let mut server = trial.process().await;
+    let (document, _problems) = trial.open("a.ts", "ar");
+    server.greet().await;
+    server.expect("textDocument/didOpen").await;
+    server.expect("textDocument/diagnostic").await;
+    let place = |character| hover(character).text_document_position_params;
+    let complete = |character| lsp::CompletionParams {
+        text_document_position: place(character),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: None,
+    };
+    let list = |label: &str| json!({"isIncomplete": false, "items": [{"label": label, "data": {"żółw": "🦀"}}]});
+
+    // A letter typed before the answer makes the proposals old.
+    let old = tokio::spawn(document.ask::<lsp::request::Completion>(complete(2)));
+    let asked = server.expect("textDocument/completion").await;
+    change(&document, "are");
+    let new = tokio::spawn(document.ask::<lsp::request::Completion>(complete(3)));
+    let sent = server.expect("textDocument/didChange").await;
+    assert_eq!(sent["params"]["contentChanges"][0]["text"], "are");
+    let again = server.expect("textDocument/completion").await;
+    server.answer(&asked, list("arc")).await;
+    server.answer(&again, list("area")).await;
+    assert!(old.await.unwrap().is_err());
+    let Some(lsp::CompletionResponse::List(found)) = new.await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(found.items[0].label, "area");
+
+    // What the server put in an item comes back to it.
+    let item = found.items[0].clone();
+    let resolved = tokio::spawn(document.ask::<lsp::request::ResolveCompletionItem>(item));
+    let asked = server.expect("completionItem/resolve").await;
+    assert_eq!(asked["params"]["data"], json!({"żółw": "🦀"}));
+    let edit = json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import"});
+    server
+        .answer(
+            &asked,
+            json!({"label": "area", "additionalTextEdits": [edit]}),
+        )
+        .await;
+    let resolved = resolved.await.unwrap().unwrap();
+    assert_eq!(
+        resolved.additional_text_edits.unwrap()[0].new_text,
+        "import"
+    );
+
+    // The server refuses to rename here.
+    let refused = tokio::spawn(document.ask::<lsp::request::PrepareRenameRequest>(place(0)));
+    let asked = server.expect("textDocument/prepareRename").await;
+    server
+        .send(json!({"jsonrpc": "2.0", "id": asked["id"], "error": {"code": -32803, "message": "no"}}))
+        .await;
+    assert!(refused.await.unwrap().is_err());
+}
+
+#[tokio::test]
 async fn the_server_gets_its_answers() {
     let mut trial = Trial::new(limits());
     let mut server = trial.process().await;

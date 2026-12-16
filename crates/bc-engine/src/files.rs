@@ -135,3 +135,76 @@ pub trait ProjectFiles: Send + Sync {
     /// The folder of a chat without a project; it may not exist yet.
     fn scratch(&self, thread: bc_core::ThreadId) -> Result<PathBuf>;
 }
+
+/// One file of a change in many.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    pub path: PathBuf,
+    /// The whole text the change is about, as [`FileText::text`] gives it.
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotReplaced {
+    pub path: PathBuf,
+    /// `None` when the file does not hold the old text any more.
+    pub error: Option<String>,
+    /// Files that could not get their old text back.
+    pub left: Vec<PathBuf>,
+}
+
+/// Changes every file or none. Nothing is written before all of them were
+/// found to hold their old text, and each is checked again while it is
+/// replaced. When one fails then, the ones before it get their old text back,
+/// unless somebody has changed them in the meantime.
+pub async fn replace_all(
+    files: &dyn ProjectFiles,
+    root: PathBuf,
+    changes: Vec<Replacement>,
+) -> Result<(), NotReplaced> {
+    let not = |change: &Replacement, error| NotReplaced {
+        path: change.path.clone(),
+        error,
+        left: Vec::new(),
+    };
+    let mut ready = Vec::new();
+    for change in &changes {
+        match files.read(root.clone(), change.path.clone()).await {
+            Ok(FileView::Text(file)) if file.text == change.old => {
+                ready.push((change, file.format, file.revision));
+            }
+            Ok(_) => return Err(not(change, None)),
+            Err(error) => return Err(not(change, Some(format!("{error:#}")))),
+        }
+    }
+    let write = |change: &Replacement, text: &str, format, revision| {
+        files.write(
+            root.clone(),
+            change.path.clone(),
+            text.to_owned(),
+            format,
+            Some(revision),
+        )
+    };
+    let mut written = Vec::new();
+    for (change, format, revision) in ready {
+        let error = match write(change, &change.new, format, revision).await {
+            Ok(FileWrite::Saved(revision)) => {
+                written.push((change, format, revision));
+                continue;
+            }
+            Ok(FileWrite::Conflict) => None,
+            Err(error) => Some(format!("{error:#}")),
+        };
+        let mut failed = not(change, error);
+        for (change, format, revision) in written.into_iter().rev() {
+            let back = write(change, &change.old, format, revision).await;
+            if !matches!(back, Ok(FileWrite::Saved(_))) {
+                failed.left.push(change.path.clone());
+            }
+        }
+        return Err(failed);
+    }
+    Ok(())
+}

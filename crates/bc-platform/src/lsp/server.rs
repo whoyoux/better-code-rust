@@ -519,6 +519,8 @@ async fn greet(
                     "configuration": true,
                     "workspaceFolders": true,
                     "diagnostics": {"refreshSupport": true},
+                    // Text only. Files are not created or moved by a server.
+                    "workspaceEdit": {"documentChanges": true},
                 },
                 "textDocument": {
                     "synchronization": {},
@@ -526,6 +528,35 @@ async fn greet(
                     "definition": {"linkSupport": true},
                     "diagnostic": {},
                     "publishDiagnostics": {"versionSupport": true, "tagSupport": {"valueSet": [1, 2]}},
+                    "completion": {
+                        "contextSupport": true,
+                        "completionItem": {
+                            "snippetSupport": false,
+                            "insertReplaceSupport": false,
+                            "deprecatedSupport": true,
+                            "tagSupport": {"valueSet": [1]},
+                            "labelDetailsSupport": true,
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "resolveSupport": {
+                                "properties": ["documentation", "detail", "additionalTextEdits"],
+                            },
+                        },
+                    },
+                    "signatureHelp": {
+                        "contextSupport": true,
+                        "signatureInformation": {
+                            "documentationFormat": ["plaintext", "markdown"],
+                            "parameterInformation": {"labelOffsetSupport": true},
+                            "activeParameterSupport": true,
+                        },
+                    },
+                    "references": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "source"]}},
+                        "dataSupport": true,
+                        "resolveSupport": {"properties": ["edit"]},
+                    },
+                    "rename": {"prepareSupport": true},
                 },
             },
         }),

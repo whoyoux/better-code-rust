@@ -1,6 +1,6 @@
 # Serwery języków w edytorze
 
-Decyzja do zadania PNL-16, 16 grudnia 2026 r. Edytor bierze typy, błędy i definicje z serwera języka, czyli osobnego programu, z którym rozmawia protokołem LSP.
+Decyzja do zadania PNL-16, 16 grudnia 2026 r. Edytor bierze typy, błędy, definicje i propozycje z serwera języka, czyli osobnego programu, z którym rozmawia protokołem LSP.
 
 ## Wybór dla TypeScriptu: natywny TypeScript 7.0.2
 
@@ -41,6 +41,8 @@ Wersji 7.1 nie wybrano, bo w dniu decyzji była wydaniem próbnym (7.1.1 RC).
 - [`bc-engine/src/language.rs`](../crates/bc-engine/src/language.rs): typy wspólne i port `Languages`. Wiadomości mają typy z `lsp-types`, tej samej biblioteki, której używa GPUI Kit.
 - [`bc-platform/src/lsp/`](../crates/bc-platform/src/lsp/): lista serwerów, instalacja, proces i rozmowa. Jedno zadanie pilnuje kolejności, odrzuca odpowiedzi o starszym tekście i kończy proces.
 - [`bc-ui/src/hints.rs`](../crates/bc-ui/src/hints.rs): podpowiedzi w edytorze. LSP liczy kolumny w jednostkach UTF-16, GPUI Kit w znakach, a tekst w bajtach. Przeliczają to tylko `offset` i `position`.
+- [`bc-ui/src/hints/`](../crates/bc-ui/src/hints): `complete.rs` (propozycje i import), `signature.rs` (argumenty), `usages.rs` (użycia), `change.rs` (poprawki i zmiana nazwy z podglądem).
+- [`bc-engine/src/files.rs`](../crates/bc-engine/src/files.rs): `replace_all` zapisuje zmianę w wielu plikach w całości albo wcale.
 - [`bc-ui/src/languages.rs`](../crates/bc-ui/src/languages.rs): Ustawienia → Kod.
 
 Serwer uruchamia się po otwarciu pliku, który czyta, jeden na projekt. Kończy się, gdy panel plików jest ukryty, pokazuje inny folder albo aplikacja się zamyka. Po awarii wraca najwyżej 3 razy w ciągu 5 minut. Potem edytor pokazuje przyczynę i przycisk ponowienia, a edycja działa dalej.

@@ -20,7 +20,7 @@ use gpui_kit::component::{
     h_flex,
     input::{
         DefinitionProvider, EditorState, HoverProvider, Rope, RopeExt as _, TextDecoration,
-        TextDecorationCollection,
+        TextDecorationCollection, highlight_characters,
     },
 };
 use gpui_kit::{assets::IconName as Glyph, *};
@@ -32,7 +32,12 @@ use std::{
     rc::Rc,
 };
 
-actions!(better_code, [GoBack]);
+mod change;
+mod complete;
+mod signature;
+mod usages;
+
+actions!(better_code, [GoBack, ShowSignature, FindUsages, Rename]);
 
 /// Marked at most; a file with more is broken anyway.
 const PROBLEMS: usize = 1_000;
@@ -125,6 +130,12 @@ pub(crate) struct Server {
     back: Vec<Spot>,
     /// Where to go in the file that is being read.
     pub(crate) goal: Option<Goal>,
+    usages: Option<usages::Usages>,
+    /// A change in the making.
+    step: Option<change::Step>,
+    note: Option<change::Note>,
+    /// The last question of the user. A new one replaces it.
+    asking: Option<Task<()>>,
 }
 
 struct Running {
@@ -156,12 +167,49 @@ pub(crate) struct EditorHints {
     problems: Rc<RefCell<Problems>>,
     /// Errors, warnings and remarks.
     marks: Option<[TextDecorationCollection; 3]>,
+    offer: Rc<RefCell<complete::Offer>>,
+    signature: signature::Help,
 }
 
 struct Attached {
     path: PathBuf,
-    document: Rc<CodeDocument>,
+    link: Rc<Link>,
     _problems: Task<()>,
+}
+
+/// The document of the server and the text it was given last.
+struct Link {
+    document: CodeDocument,
+    uri: lsp::Uri,
+    sent: RefCell<Rope>,
+}
+
+impl Link {
+    /// The editor asks about a typed letter before it says that the text
+    /// changed, so every question brings its text.
+    fn sync(&self, text: &Rope) {
+        let mut sent = self.sent.borrow_mut();
+        if *sent != *text {
+            let copy = text.clone();
+            self.document.change(Box::new(move || copy.to_string()));
+        }
+        *sent = text.clone();
+    }
+
+    /// The question about a place in this text.
+    fn about(&self, text: &Rope, offset: usize) -> lsp::TextDocumentPositionParams {
+        self.sync(text);
+        lsp::TextDocumentPositionParams {
+            text_document: self.id(),
+            position: position(text, offset),
+        }
+    }
+
+    fn id(&self) -> lsp::TextDocumentIdentifier {
+        lsp::TextDocumentIdentifier {
+            uri: self.uri.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -182,6 +230,8 @@ struct Problem {
     deprecated: bool,
     /// Markdown.
     text: String,
+    /// As the server said it: it wants it back when asked for a repair.
+    raw: lsp::Diagnostic,
 }
 
 /// The byte at which the server's position is.
@@ -262,32 +312,21 @@ impl Problem {
             (_, Some(lsp::NumberOrString::String(code))) => format!(" ({code})"),
             _ => String::new(),
         };
-        let tags = found.tags.unwrap_or_default();
+        let tags = found.tags.as_deref().unwrap_or_default();
         Self {
             range,
             severity,
             unused: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
             deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
             text: format!("**{name}:** {}{}", plain(&found.message), plain(&code)),
+            raw: found,
         }
     }
 }
 
 struct Provider {
-    document: Rc<CodeDocument>,
-    uri: lsp::Uri,
+    link: Rc<Link>,
     problems: Rc<RefCell<Problems>>,
-}
-
-impl Provider {
-    fn about(&self, text: &Rope, offset: usize) -> lsp::TextDocumentPositionParams {
-        lsp::TextDocumentPositionParams {
-            text_document: lsp::TextDocumentIdentifier {
-                uri: self.uri.clone(),
-            },
-            position: position(text, offset),
-        }
-    }
 }
 
 fn markdown(contents: lsp::HoverContents) -> String {
@@ -329,9 +368,10 @@ impl HoverProvider for Provider {
         let mut parts: Vec<_> = here.iter().map(|problem| problem.text.clone()).collect();
         parts.dedup();
         let question = self
+            .link
             .document
             .ask::<lsp::request::HoverRequest>(lsp::HoverParams {
-                text_document_position_params: self.about(text, offset),
+                text_document_position_params: self.link.about(text, offset),
                 work_done_progress_params: Default::default(),
             });
         let text = text.clone();
@@ -367,9 +407,10 @@ impl DefinitionProvider for Provider {
         cx: &mut App,
     ) -> Task<Result<Vec<lsp::LocationLink>>> {
         let question =
-            self.document
+            self.link
+                .document
                 .ask::<lsp::request::GotoDefinition>(lsp::GotoDefinitionParams {
-                    text_document_position_params: self.about(text, offset),
+                    text_document_position_params: self.link.about(text, offset),
                     work_done_progress_params: Default::default(),
                     partial_result_params: Default::default(),
                 });
@@ -407,8 +448,7 @@ impl EditorHints {
     pub(crate) fn changed(&self, text: &Rope) {
         self.problems.borrow_mut().stale = true;
         if let Some(attached) = &self.attached {
-            let text = text.clone();
-            attached.document.change(Box::new(move || text.to_string()));
+            attached.link.sync(text);
         }
     }
 
@@ -479,8 +519,12 @@ impl EditorHints {
             lsp.hover_provider = None;
             lsp.definition_provider = None;
             lsp.show_document = None;
-            state.clear_hover_state(cx);
+            lsp.completion_provider = None;
+            lsp.code_action_providers.clear();
+            state.dismiss_lsp_overlays(cx);
         });
+        *self.offer.borrow_mut() = Default::default();
+        self.signature = Default::default();
         *self.problems.borrow_mut() = Problems::default();
         self.mark(cx);
     }
@@ -495,19 +539,47 @@ impl Open {
         cx: &mut Context<FilePanel>,
     ) {
         let Ok(uri) = file_uri(&path) else { return };
-        let text = self.editor.read(cx).text().clone();
+        let sent = self.editor.read(cx).text().clone();
+        let text = sent.clone();
         let (document, mut found) = project.open(path.clone(), Box::new(move || text.to_string()));
-        let document = Rc::new(document);
-        let provider = Rc::new(Provider {
-            document: document.clone(),
+        let link = Rc::new(Link {
+            document,
             uri,
+            sent: RefCell::new(sent),
+        });
+        let provider = Rc::new(Provider {
+            link: link.clone(),
             problems: self.hints.problems.clone(),
         });
+        // A file of a library is not the user's to change.
+        let writer = (!outside).then(|| {
+            let offer = self.hints.offer.clone();
+            let completer = complete::Completer {
+                link: link.clone(),
+                offer,
+            };
+            let fixes = change::Fixes {
+                link: link.clone(),
+                problems: self.hints.problems.clone(),
+                panel: cx.weak_entity(),
+            };
+            (Rc::new(completer), Rc::new(fixes))
+        });
+        let word = self.hints.offer.clone();
         let panel = cx.weak_entity();
         let marks = self.editor.update(cx, |state, cx| {
             let lsp = state.lsp_mut();
             lsp.hover_provider = Some(provider.clone());
             lsp.definition_provider = Some(provider);
+            if let Some((completer, fixes)) = writer {
+                lsp.completion_provider = Some(completer);
+                lsp.code_action_providers = vec![fixes];
+                lsp.completion_menu.max_width = px(complete::WIDTH);
+                // The menu only knows what was typed since it opened.
+                lsp.set_completion_highlighter(Rc::new(move |_, item| {
+                    highlight_characters(&word.borrow().word, item)
+                }));
+            }
             lsp.show_document = Some(Rc::new(move |place, window, cx| {
                 let (panel, place) = (panel.clone(), place.clone());
                 window.defer(cx, move |window, cx| {
@@ -519,13 +591,13 @@ impl Open {
             [(); 3].map(|()| state.create_decorations_collection(Vec::new(), cx))
         });
         self.hints.marks.get_or_insert(marks);
-        let about = document.clone();
+        let about = link.clone();
         let task = cx.spawn(async move |this, cx| {
             while let Some(found) = found.recv().await {
                 let updated = this.update(cx, |this, cx| {
                     let Some(open) = this.open_file() else { return };
                     // A file of a library is not the user's to correct.
-                    if outside || found.version != about.version() {
+                    if outside || found.version != about.document.version() {
                         return;
                     }
                     let text = open.editor.read(cx).text().clone();
@@ -545,7 +617,7 @@ impl Open {
         });
         self.hints.attached = Some(Attached {
             path,
-            document,
+            link,
             _problems: task,
         });
     }
@@ -647,6 +719,10 @@ impl FilePanel {
             open.hints.detach(&editor, cx);
         }
         self.server.running = None;
+        self.server.asking = None;
+        if !self.changing {
+            self.server.step = None;
+        }
         cx.notify();
     }
 
@@ -675,6 +751,11 @@ impl FilePanel {
         let Some((path, range)) = uri_file(&place.uri).zip(place.selection) else {
             return;
         };
+        self.go(&path, Goal::Range(range), window, cx);
+    }
+
+    /// Goes to a place, and remembers this one.
+    fn go(&mut self, path: &Path, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
         let here = self
             .document
             .as_ref()
@@ -684,11 +765,11 @@ impl FilePanel {
             outside: document.outside.clone(),
             goal: Goal::Offset(open.editor.read(cx).cursor()),
         });
-        let (path, outside) = place_in(&self.root, &path);
+        let (path, outside) = place_in(&self.root, path);
         let there = Spot {
             path,
             outside,
-            goal: Goal::Range(range),
+            goal,
         };
         self.travel(there, window, cx, move |this| {
             this.server.back.extend(here);
