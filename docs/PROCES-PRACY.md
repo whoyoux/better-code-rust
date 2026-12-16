@@ -90,7 +90,7 @@ Jeśli kończysz sesję w trakcie pracy, zostaw wiersz „W toku” z notatką: 
 
 1. Opisowe commity po angielsku, w trybie rozkazującym, jeden zakres na commit. Stopkę współautorstwa dodaj zgodnie z ustawieniami swojego narzędzia.
 2. Wypychaj na `main` (taka jest zgoda właściciela dla tego repozytorium), chyba że właściciel poprosi o gałąź lub PR.
-3. Poczekaj na CI (`Rust` i `Release builds`). Czerwony macOS lub Windows naprawiasz od razu. Linux jest odłożony decyzją z 15 grudnia 2026 r.: jego błąd zapisz w stanie prac i idź dalej.
+3. Poczekaj na CI (`Rust` i `Release builds`). Czerwony macOS lub Windows naprawiasz od razu. Linux uruchamia się wyłącznie ręcznie (`linux_only`). Zadanie publikacji na Ubuntu sprawdza paczki macOS i Windows.
 
 ### 7. Raport dla właściciela
 

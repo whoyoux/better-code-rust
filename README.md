@@ -66,7 +66,7 @@ Dostępne poziomy rozumowania zależą od modelu. Próby na macOS i Linuksie poz
 
 ### Uruchomienie
 
-Wersje testowe dla Windows, macOS i Linuksa znajdziesz w
+Nowe wersje testowe dla Windows i macOS znajdziesz w
 [Releases](https://github.com/whoyoux/better-code-rust/releases).
 Od `v0.2.0` paczki zawierają ekran Dostawcy, wybór modelu i podpisaną, notaryzowaną
 aplikację dla macOS, a `v0.2.1` dodaje narzędzia w rozmowie, menu i skróty macOS
@@ -158,10 +158,12 @@ cargo build --locked -p bc-app --features bc-ui/visual-test --bin better-code --
 ```
 
 [Konfiguracja GitHub Actions](.github/workflows/ci.yml) przewiduje te kontrole
-na Windows, macOS i Ubuntu. Testy rdzenia działają bez kont i sieci.
+na Windows i macOS. W obu workflowach zaznaczenie `linux_only` przy ręcznym uruchomieniu wybiera tylko Linux. Testy rdzenia działają bez kont i sieci.
 Testy na pulpicie i z agentami mają osobne kryteria odbioru.
 
 ## Budowanie w trybie release
+
+Linux pozostaje dostępny do lokalnego budowania. AppImage v0.5.0 przy poprawnym manifeście bez swojego kanału pozostaje na obecnej wersji. Ustawienia pokażą „Masz najnowszą wersję.”, bez pobierania paczki.
 
 Na wszystkich trzech systemach korzystamy z [narzędzia xtask](xtask/src/main.rs)
 w Rust. Uruchom polecenia z katalogu repozytorium. Python nie jest potrzebny.
@@ -233,7 +235,7 @@ kontrolnymi pozostają dostępne przez 14 dni.
 
 Tag wymaga obecności `bc-app` i dokładnej zgodności z `v<wersja pakietu>`.
 Taką samą kontrolę można wymusić lokalnie opcją `--tag v0.1.0`.
-Po poprawnym zbudowaniu trzech paczek dla tagu zadanie `publish` publikuje
+Po poprawnym zbudowaniu paczek macOS i Windows dla tagu zadanie `publish` publikuje
 wydanie w GitHub Releases z archiwami i sumami SHA-256. Tag `vX.Y.Z` daje
 wydanie stabilne z podpisanym `update-v1.json` (klucz w sekrecie
 `BC_UPDATE_SIGNING_KEY`, bez niego publikacja się przerywa). Tylko takie

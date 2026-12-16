@@ -555,8 +555,13 @@ mod tests {
 
     #[test]
     fn velopack_packages_get_signed_entries_with_their_index() -> Result<()> {
-        let dist = dist("1.4.0", &TRIPLES)?;
-        for (triple, _) in TRIPLES {
+        verify_channels(&TRIPLES)?;
+        verify_channels(&TRIPLES[..2])
+    }
+
+    fn verify_channels(triples: &[(&str, &str)]) -> Result<()> {
+        let dist = dist("1.4.0", triples)?;
+        for (triple, _) in triples.iter().copied() {
             let out = tempfile::tempdir()?;
             crate::velopack::fake_output(out.path(), "1.4.0", triple, |_| {});
             for file in crate::velopack::collect(out.path(), "1.4.0", triple)? {
@@ -572,7 +577,7 @@ mod tests {
             draft: false,
             prerelease: false,
         };
-        for (triple, _) in TRIPLES {
+        for (triple, _) in triples.iter().copied() {
             let target = Target {
                 triple: triple.into(),
                 installation: VELOPACK_INSTALLATION.into(),
@@ -611,6 +616,35 @@ mod tests {
                 &archive,
             )?;
             assert!(update.index().is_none());
+        }
+        if triples.len() == 2 {
+            let linux = Target {
+                triple: TRIPLES[2].0.into(),
+                installation: VELOPACK_INSTALLATION.into(),
+            };
+            assert!(matches!(
+                verify_manifest(
+                    &bytes,
+                    &sig,
+                    &[public_of(&key)],
+                    release,
+                    &Version::new(1, 3, 9),
+                    &linux
+                ),
+                Err(bc_update::VerifyError::NoPackage)
+            ));
+            #[cfg(unix)]
+            assert!(
+                std::process::Command::new("bash")
+                    .arg(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../scripts/check-release.sh"
+                    ))
+                    .env("TAG", release.tag)
+                    .current_dir(dist.path())
+                    .status()?
+                    .success()
+            );
         }
         Ok(())
     }

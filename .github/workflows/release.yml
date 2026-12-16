@@ -3,6 +3,10 @@ name: Release builds
 on:
   workflow_dispatch:
     inputs:
+      linux_only:
+        description: Run only the Linux trial
+        type: boolean
+        default: false
       macos_signing:
         description: macOS signing on main (tags always require notarization)
         type: choice
@@ -34,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
+        os: ${{ fromJSON(inputs.linux_only && '["ubuntu-24.04"]' || '["windows-2025","macos-15"]') }}
     env:
       RUSTUP_TOOLCHAIN: stable
       MAC_MODE: ${{ github.ref_type == 'tag' && 'notarized' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.macos_signing) || 'adhoc' }}
@@ -70,11 +74,11 @@ jobs:
           "$tool" --skip-updates -h >/dev/null
           echo "VPK=$tool" >> "$GITHUB_ENV"
       - name: Build native archive
-        if: github.ref_type != 'tag' && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
+        if: (github.ref_type != 'tag' || inputs.linux_only) && (runner.os != 'macOS' || env.MAC_MODE == 'adhoc')
         shell: bash
         run: cargo xtask release --velopack
       - name: Build versioned application archive
-        if: github.ref_type == 'tag' && runner.os != 'macOS'
+        if: github.ref_type == 'tag' && runner.os != 'macOS' && !inputs.linux_only
         shell: bash
         run: cargo xtask release --tag "$GITHUB_REF_NAME" --velopack
       - name: Stage macOS app without signing credentials
@@ -101,9 +105,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --locked -p bc-platform --example desktop_shortcut
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p bc-platform --example desktop_shortcut
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          ./scripts/tests/desktop-shortcut.ps1 -Tool target/debug/examples/desktop_shortcut.exe
+          ./scripts/tests/desktop-shortcut.ps1 -Tool target/x86_64-pc-windows-msvc/release/examples/desktop_shortcut.exe
       - name: Verify the AppImage update after exit
         if: runner.os == 'Linux'
         run: bash scripts/tests/velopack-linux.sh
@@ -161,24 +165,13 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo build --locked -p xtask
-      - name: Require all three update channels before signing
+      - name: Require macOS and Windows update channels before signing
         if: steps.update-key.outputs.sign == 'true'
         working-directory: dist
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
-            stem="better-code-${TAG#v}-$target"
-            case "$target" in
-              *linux*) files=("$stem.tar.gz" "better-code-$target.AppImage") ;;
-              *windows*) files=("$stem.zip" "better-code-$target-Setup.exe") ;;
-              *darwin) files=("$stem.zip") ;;
-            esac
-            for file in "${files[@]}" "$stem-full.nupkg" "releases.$target.json"; do
-              test -s "$file"
-              sha256sum "$file" | cmp - "$file.sha256"
-            done
-          done
+          bash ../source/scripts/check-release.sh
       - name: Sign update-v1.json for the downloaded archives
         if: steps.update-key.outputs.sign == 'true'
         env:
@@ -186,7 +179,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         # Use the binary built above. Cargo and build scripts never see the key.
         run: ./source/target/debug/xtask update-manifest --tag "$TAG" --dist dist
-      - name: Create the release with the three archives
+      - name: Create the release with both archives
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -212,30 +205,28 @@ jobs:
           cat >> notes.md <<'NOTES'
           Better Code keeps its data on your computer. The macOS application is signed
           with a Developer ID Application certificate and notarized by Apple.
-          The Windows and Linux packages have no publisher signature.
+          The Windows packages have no publisher signature.
 
           In the application open Settings → Providers, install the agents you want and
           sign in with the providers' tools. You see every file before it is downloaded.
-          Codex also needs Node.js 22+ from nodejs.org. On Linux all agents need it.
+          Codex also needs Node.js 22+ from nodejs.org.
           The archives contain `README.txt`. The `.sha256` files are checksums.
           On macOS move the unpacked application to a writable Applications folder.
-          On Linux make the `.AppImage` file executable. These two versions install
-          updates after they close. Replace the tar.gz and Windows ZIP versions by hand.
+          The macOS app updates after exit. Replace the Windows ZIP by hand.
 
           ---
 
           Better Code zapisuje dane lokalnie. Aplikacja dla macOS ma podpis
           Developer ID Application i potwierdzoną notaryzację Apple.
-          Paczki dla Windows i Linuksa nie mają podpisu wydawcy.
+          Paczki dla Windows nie mają podpisu wydawcy.
 
           W aplikacji otwórz Ustawienia → Dostawcy, zainstaluj wybranych agentów
           i zaloguj się narzędziami dostawców. Przed pobraniem zobaczysz każdy plik.
-          Codex wymaga też Node.js 22+ z nodejs.org. Na Linuksie wymagają go wszyscy.
+          Codex wymaga też Node.js 22+ z nodejs.org.
           Archiwa zawierają `README.txt`. Pliki `.sha256` to sumy kontrolne paczek.
           Na macOS przenieś rozpakowaną aplikację do zapisywalnego folderu Aplikacje.
-          Na Linuksie nadaj plikowi `.AppImage` prawo wykonania. Te dwie wersje
-          instalują aktualizacje po zamknięciu. Archiwa tar.gz i ZIP dla Windows
-          wymagają ręcznej podmiany.
+          Aplikacja macOS instaluje aktualizacje po zamknięciu. Archiwum ZIP dla Windows
+          wymaga ręcznej podmiany.
           NOTES
           if compgen -G "dist/*-Setup.exe" > /dev/null; then
             echo "\`*-Setup.exe\` installs Better Code for Windows without administrator rights and updates it after it closes. \`*-full.nupkg\` and \`releases.*.json\` serve updates. / Plik \`*-Setup.exe\` instaluje Better Code dla Windows bez uprawnień administratora, z aktualizacjami po zamknięciu aplikacji. Pliki \`*-full.nupkg\` i \`releases.*.json\` służą aktualizacjom." >> notes.md

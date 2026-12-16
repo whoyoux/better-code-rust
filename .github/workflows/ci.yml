@@ -2,6 +2,11 @@ name: Rust
 
 on:
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run only the Linux trial
+        type: boolean
+        default: false
   push:
     paths-ignore: ["**/*.md", "docs/**", "LICENSE*"]
   pull_request:
@@ -12,7 +17,7 @@ permissions:
 
 # A newer push to the same branch or PR makes the older run pointless.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.linux_only || false }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -24,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+        os: ${{ fromJSON(inputs.linux_only && '["ubuntu-24.04"]' || '["windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
