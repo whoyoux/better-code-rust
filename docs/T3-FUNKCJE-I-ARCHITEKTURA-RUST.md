@@ -790,8 +790,31 @@ Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI ni
 | PRV-06 | Logowanie i wylogowanie | Metody `terminal` w terminalu systemowym, `agent` przez `authenticate` (zasada 2), potem ponowne sprawdzenie. | `bc-agent/auth` | P0 |
 | PRV-07 | Klucze API | Pole „Klucz API” na dostawcę, pęk kluczy systemu, zmienna tylko dla procesu adaptera | `bc-platform/secrets` | P1 |
 | PRV-08 | Prywatność i telemetria dostawców | Notatka o przepływie danych i przełączniki telemetrii dostawców (zasada 8) | `bc-ui/settings` | P1 |
-| PRV-09 | Aktualizacje adapterów | Porada „Dostępna wersja X” z manifestu. Aktualizacja jak instalacja, z możliwością powrotu do poprzedniej wersji (AGT-22). | `bc-platform/providers` | P1 |
+| PRV-09 | Aktualizacje programów dostawców (Claude, Codex, Kilo Code) | Sprawdzanie w tle, informacja „Dostępna wersja X”, pobranie i instalacja dopiero po wyraźnej zgodzie, powrót do poprzedniej wersji (AGT-22). Opis pod tabelą. | `bc-platform/{native,providers}`, `bc-engine/providers`, `bc-ui/settings` | P1 |
 | PRV-10 | Własna ścieżka CLI i katalog konfiguracji | `CLAUDE_CODE_EXECUTABLE`, `CODEX_PATH`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` na instancję (AGT-06) | `bc-engine/settings` | P2 |
+
+#### Aktualizacje programów dostawców (PRV-09)
+
+**Życzenie właściciela z 16 grudnia 2026 r.** Gdy wyjdzie nowa wersja Claude, Codex lub Kilo Code, Better Code ma o tym wiedzieć i powiedzieć użytkownikowi. Pobiera i instaluje ją dopiero po jego wyraźnej zgodzie.
+
+**Punkt wyjścia.** Wersje, adresy i sumy są zapisane w kodzie ([`native.rs`](../crates/bc-platform/src/native.rs)) i w `scripts/agents/codex/package-lock.json`. Nową wersję użytkownik może więc dostać tylko z nowym wydaniem Better Code, a aplikacja nie porównuje wersji zainstalowanej z dostępną.
+
+**Skąd wiemy o nowej wersji (propozycja).**
+
+1. Zadanie w GitHub Actions raz dziennie porównuje przypięte wersje z najnowszymi stabilnymi wydaniami `agentclientprotocol/claude-agent-acp` i `Kilo-Org/kilocode` oraz z pakietem npm `@agentclientprotocol/codex-acp`. Gdy jest nowsza, zakłada zgłoszenie w repozytorium. Claude i Codex śledzimy przez adapter ACP, bo to jego instalujemy. Nowa wersja samego Claude Code lub Codexa trafia do użytkownika, gdy zawiera ją wydanie adaptera.
+2. Po próbie zgodności zatwierdzamy wersję w podpisanym katalogu: dostawca, wersja, wydawca, adresy, rozmiary, sumy SHA-256 dla każdego systemu, a dla Codexa lockfile z sumami. Katalog publikujemy osobno, bez nowego wydania aplikacji.
+3. Aplikacja pobiera katalog po starcie i potem raz dziennie, sprawdza podpis i porównuje wersje. To mały plik z danymi. Samo sprawdzenie nie pobiera programu, nie uruchamia go i nie wysyła danych użytkownika.
+
+Aplikacja nie instaluje wprost „najnowszej” wersji od dostawcy, bo nie miałaby zaufanej sumy ani pewności, że ta wersja działa z Better Code.
+
+**Co widzi użytkownik.**
+
+- Znacznik przy Ustawieniach i przy dostawcy: „Dostępna wersja X”, obok wersja zainstalowana i odnośnik do opisu zmian.
+- Przycisk „Aktualizuj” otwiera tę samą listę co instalacja (zasada 5). Pobieranie rusza dopiero po potwierdzeniu. Nie ma trybu automatycznego.
+- „Pomiń tę wersję” ukrywa informację do następnej wersji. Ręczne „Sprawdź aktualizacje” działa zawsze, a sprawdzanie w tle można wyłączyć.
+- Każdego dostawcę aktualizuje się osobno. Wyłączony lub niezainstalowany nie pokazuje informacji.
+
+**Instalacja.** Nowa wersja trafia do osobnego katalogu i staje się aktywna dopiero po sprawdzeniu sumy i udanym ACP `initialize`. Trwająca tura kończy się na starej wersji. Poprzednia wersja zostaje na dysku z przyciskiem „Wróć do poprzedniej wersji”. Logowanie i ustawienia dostawcy pozostają bez zmian. Programu zainstalowanego przez użytkownika poza Better Code nie aktualizujemy.
 
 ### 6.16 Narzędzia projektu bez Pythona
 
