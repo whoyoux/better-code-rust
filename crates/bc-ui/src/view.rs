@@ -1203,7 +1203,11 @@ impl Render for Workspace {
             Some(panel) if self.files_open && !self.settings_open => {
                 let width = files::fit(self.files_width, available);
                 narrow = available - SIDEBAR - width < NARROW;
-                panel.update(cx, |panel, _| panel.width = width);
+                let at_work = self.folders_at_work();
+                panel.update(cx, |panel, _| {
+                    panel.width = width;
+                    panel.branches.at_work = at_work;
+                });
                 Some(files::resizable(panel, width, cx))
             }
             _ => None,

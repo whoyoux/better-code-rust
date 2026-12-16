@@ -77,6 +77,23 @@ pub enum Publishing {
     Ready(Outgoing),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    /// The server whose branch it is, when there is no local one.
+    pub remote: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// `None` when HEAD is detached.
+    pub current: Option<String>,
+    /// Local ones first, the last used first.
+    pub list: Vec<Branch>,
+    /// How many folders up the repository begins.
+    pub up: usize,
+}
+
 pub trait Repository: Send + Sync {
     /// `None` outside a repository, or without Git.
     fn changes(
@@ -101,6 +118,10 @@ pub trait Repository: Send + Sync {
     fn outgoing(&self, root: PathBuf) -> BoxFuture<'static, Result<Publishing>>;
     /// Sends what the user agreed to. Never forces.
     fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>>;
+    fn branches(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<Branches>>>;
+    /// Uncommitted changes go along, or Git refuses and nothing changes.
+    fn switch(&self, root: PathBuf, branch: Branch) -> BoxFuture<'static, Result<()>>;
+    fn create_branch(&self, root: PathBuf, name: String) -> BoxFuture<'static, Result<()>>;
 }
 
 impl EngineHandle {
@@ -156,5 +177,24 @@ impl EngineHandle {
     pub fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>> {
         let git = self.repository_ops();
         self.on_runtime(Box::pin(async move { git?.push(root, agreed).await }))
+    }
+
+    pub fn branches(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<Branches>>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(async move { git?.branches(root).await }))
+    }
+
+    /// Runs to the end even if the result is not awaited any more.
+    pub fn switch_branch(&self, root: PathBuf, branch: Branch) -> BoxFuture<'static, Result<()>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(async move { git?.switch(root, branch).await }))
+    }
+
+    /// Runs to the end even if the result is not awaited any more.
+    pub fn create_branch(&self, root: PathBuf, name: String) -> BoxFuture<'static, Result<()>> {
+        let git = self.repository_ops();
+        self.on_runtime(Box::pin(
+            async move { git?.create_branch(root, name).await },
+        ))
     }
 }

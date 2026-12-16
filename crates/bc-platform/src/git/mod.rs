@@ -4,8 +4,10 @@
 //! `--no-optional-locks`, so a background refresh does not take `index.lock`
 //! away from the user or an agent.
 
+mod branches;
 mod changes;
 mod publish;
+pub use branches::{branches, create, switch};
 pub use changes::{LocalGit, changes, compare};
 pub(crate) use changes::{mark, slashed};
 pub use publish::{commit, outgoing, push};

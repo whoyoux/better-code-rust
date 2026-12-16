@@ -97,6 +97,26 @@ messages! {
         en: "There is no commit. Git or a hook refused it:\n{message}",
         pl: "Commit nie powstał. Odrzucił go Git albo hook:\n{message}",
     }
+    git_switch_changes(branch, files) => {
+        en: "Switching to {branch} would overwrite your changes, so nothing was changed. Commit these files first:\n{files}",
+        pl: "Przejście na {branch} nadpisałoby Twoje zmiany, więc nic się nie zmieniło. Najpierw zatwierdź te pliki:\n{files}",
+    }
+    git_switch_refused(message) => {
+        en: "The branch was not changed:\n{message}",
+        pl: "Nie udało się zmienić gałęzi:\n{message}",
+    }
+    git_branch_elsewhere(branch) => {
+        en: "{branch} is open in another folder (worktree) of this repository.",
+        pl: "{branch} jest otwarta w innym folderze (worktree) tego repozytorium.",
+    }
+    git_branch_exists(branch) => {
+        en: "The branch {branch} already exists.",
+        pl: "Gałąź {branch} już istnieje.",
+    }
+    git_branch_name(name) => {
+        en: "“{name}” can’t be the name of a branch. Use letters, digits, - and /, without spaces.",
+        pl: "„{name}” nie może być nazwą gałęzi. Użyj liter, cyfr, - i /, bez spacji.",
+    }
     git_push_changed => {
         en: "The branch changed in the meantime. Check what you are pushing and try again.",
         pl: "Gałąź zmieniła się w międzyczasie. Sprawdź, co wypychasz, i spróbuj ponownie.",

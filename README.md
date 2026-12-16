@@ -64,6 +64,9 @@ If a file with unsaved edits changes on disk, the panel flags the conflict and l
 The changes button in the panel’s header lists the files changed since the last commit, or on your branch since it left the main one, with their differences.
 The list updates by itself. Use the arrow keys to move, Enter to open the file and Escape to go back.
 
+Click the branch name to switch to another branch or to create one from the name you type. Uncommitted changes go along. If they would be overwritten, nothing changes and the app names the files.
+The branch can’t be changed while an agent works in the repository.
+
 To commit, check the files, write a message and click **Commit** (or press Ctrl+Enter / ⌘Enter). Only the checked files are committed, as they are on disk, and whatever else you staged stays staged.
 **Push** shows the commits and where they go, and sends them after you confirm. Better Code never force-pushes and uses the sign-in that Git already has.
 

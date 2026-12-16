@@ -9,7 +9,11 @@
 //! `publish` commits chosen files and pushes them to a repository inside
 //! `.git` (GIT-12). `picked`, `refused`, `ask` and `pushed` stop at that
 //! picture.
-use super::edit::{key, panel, path, text, write};
+//!
+//! `branches` goes through the list of branches (GIT-14) with an agent at work
+//! (`scripts/tests/mock-acp.cjs` as the Claude adapter). `found`, `stopped`,
+//! `kept` and `working` stop at that picture.
+use super::edit::{key, panel, path, text, with, write};
 use super::long::{draw, millis};
 use super::*;
 use std::{path::Path, process::Command, time::Instant};
@@ -120,7 +124,9 @@ pub(super) fn drive(
         fail("BC_UI_FILES must be an empty folder");
     }
     let large = step == "large";
-    let publish = ["publish", "picked", "refused", "ask", "pushed"].contains(&step.as_str());
+    let branches = ["branches", "found", "stopped", "kept", "working"].contains(&step.as_str());
+    let publish =
+        branches || ["publish", "picked", "refused", "ask", "pushed"].contains(&step.as_str());
     if large {
         ok(&folder, &["init", "--quiet"]);
         for at in 0..20_000 {
@@ -180,6 +186,87 @@ pub(super) fn drive(
             }
             wait!("the panel", |_, cx| view.read(cx).files.is_some()
                 && panel(&view, cx).read(cx).repository);
+            if branches {
+                macro_rules! list {
+                    ($typed:expr) => {{
+                        act!(|window, cx| panel(&view, cx)
+                            .update(cx, |panel, cx| panel.open_branches($typed, window, cx)));
+                        // The list takes the keyboard when it is drawn.
+                        act!(draw);
+                        wait!("the branches", |_, cx| panel(&view, cx)
+                            .read(cx)
+                            .branches_state()
+                            .1);
+                    }};
+                }
+                let branch = |cx: &App| panel(&view, cx).read(cx).branch.clone();
+                let disk = |name: &str| {
+                    std::fs::read_to_string(folder.join(name)).unwrap_or_else(|e| fail(e))
+                };
+                let order = disk("src/order.rs");
+                list!("");
+                stop!("found");
+                // A new branch, with the keyboard.
+                list!("praca/nowa");
+                act!(|window, cx| key("enter", window, cx));
+                wait!("the new branch", |_, cx| branch(cx).as_deref() == Some("praca/nowa")
+                    && !panel(&view, cx).read(cx).branches_state().0);
+                eprintln!("branches: created");
+
+                // Unsaved text in a file that the other branch has different.
+                act!(|_, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.reveal("src/price.rs", cx)));
+                wait!("the file", |_, cx| panel(&view, cx).read(cx).settled());
+                act!(draw);
+                act!(|window, cx| write("// unsaved ", window, cx));
+                list!("main");
+                act!(|window, cx| key("enter", window, cx));
+                wait!("the main branch", |_, cx| branch(cx).as_deref() == Some("main")
+                    && panel(&view, cx).read(cx).settled()
+                    && with(&view, cx, |open| open.in_conflict()));
+                assert!(disk("src/price.rs").contains("= 8"));
+                assert!(act!(|_, cx| text(&view, cx))
+                    .starts_with("// unsaved pub const VAT: u32 = 23;"));
+                // The change of another file came along.
+                assert_eq!(disk("src/order.rs"), order);
+                eprintln!("branches: switched, the unsaved text stayed");
+                stop!("kept");
+
+                // Git refuses, and nothing changes.
+                put(&folder, "src/price.rs", "pub const VAT: u32 = 5;\n");
+                list!("discounts");
+                act!(|window, cx| key("enter", window, cx));
+                wait!("the refusal", |_, cx| matches!(
+                    panel(&view, cx).read(cx).branches_state(),
+                    (true, true, Some(text)) if text.contains("src/price.rs")
+                ));
+                assert_eq!(act!(|_, cx| branch(cx)).as_deref(), Some("main"));
+                assert!(disk("src/price.rs").contains("= 5"));
+                eprintln!("branches: refused by Git");
+                stop!("stopped");
+
+                // An agent at work.
+                act!(|window, cx| key("escape", window, cx));
+                assert!(!act!(|_, cx| panel(&view, cx).read(cx).branches_state().0));
+                act!(|window, cx| view.update(cx, |ws, cx| {
+                    ws.input.update(cx, |s, cx| {
+                        s.set_value("Count from 1 to 100", window, cx)
+                    });
+                    ws.send(window, cx);
+                }));
+                wait!("the agent", |_, cx| view.read(cx).chats[view.read(cx).active].busy());
+                list!("praca/inna");
+                act!(|window, cx| key("enter", window, cx));
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                assert_eq!(act!(|_, cx| branch(cx)).as_deref(), Some("main"));
+                assert!(act!(|_, cx| panel(&view, cx).read(cx).branches_state().0));
+                eprintln!("branches: an agent at work blocks them");
+                assert!(["working", "branches"].contains(&step.as_str()));
+                act!(|window, cx| save_frame(output, window, cx));
+                return;
+            }
             act!(|window, cx| panel(&view, cx)
                 .update(cx, |panel, cx| panel.toggle_changes(window, cx)));
             if large {

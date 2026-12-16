@@ -94,6 +94,7 @@ pub(crate) struct FilePanel {
     /// The folder is in a Git repository.
     pub(crate) repository: bool,
     pub(crate) changes: ChangesView,
+    pub(crate) branches: crate::branches::Picker,
     pub(crate) document: Option<Document>,
     /// The number of the last read of the open file. Earlier ones are late.
     pub(crate) reads: usize,
@@ -253,6 +254,7 @@ impl FilePanel {
             branch: None,
             repository: false,
             changes: ChangesView::new(cx),
+            branches: Default::default(),
             document: None,
             reads: 0,
             reading: false,
@@ -740,18 +742,7 @@ impl Render for FilePanel {
                                 name
                             }),
                     )
-                    .when_some(self.branch.clone(), |s, branch| {
-                        s.child(
-                            h_flex()
-                                .flex_shrink_1()
-                                .min_w_0()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(p.text_muted)
-                                .child(Icon::new(Glyph::GitBranch).xsmall())
-                                .child(div().truncate().child(branch)),
-                        )
-                    })
+                    .children(self.branch_button(cx))
                     .children(self.changes_button(cx))
                     .child(
                         Button::new("files-refresh")

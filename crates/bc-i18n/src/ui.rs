@@ -152,6 +152,19 @@ messages! {
     arguments => { en: "Arguments", pl: "Argumenty" }
 
     // diff.rs
+    // branches.rs
+    branch_detached => { en: "no branch", pl: "bez gałęzi" }
+    branch_change => { en: "Switch or create a branch", pl: "Zmień lub utwórz gałąź" }
+    branch_search => { en: "Find or name a new branch", pl: "Znajdź albo nazwij nową gałąź" }
+    branch_create(name) => { en: "Create {name}", pl: "Utwórz {name}" }
+    branch_create_from(name) => { en: "from {name}", pl: "od {name}" }
+    branch_none => { en: "No branches yet.", pl: "Nie ma jeszcze gałęzi." }
+    branch_at_work => {
+        en: "The agent is working in this repository. Switch the branch when it finishes, or stop it first.",
+        pl: "Agent pracuje w tym repozytorium. Zmień gałąź, gdy skończy, albo najpierw go zatrzymaj.",
+    }
+    branch_switching => { en: "Switching…", pl: "Zmiana gałęzi…" }
+
     // changes.rs
     changes => { en: "Changes", pl: "Zmiany" }
     changes_uncommitted => { en: "Uncommitted", pl: "Niezatwierdzone" }

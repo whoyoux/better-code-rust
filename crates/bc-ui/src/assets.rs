@@ -46,6 +46,7 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         File,
         GitBranch,
+        GitBranchPlus,
         Image,
         Paperclip
     ]

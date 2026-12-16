@@ -20,14 +20,19 @@ const LIMIT: Duration = Duration::from_secs(15 * 60);
 const SAID: u64 = 4_000;
 
 /// What Git and the hooks said, and whether it worked.
-struct Done {
-    success: bool,
-    text: String,
+pub(super) struct Done {
+    pub(super) success: bool,
+    pub(super) text: String,
 }
 
 /// Runs a Git command that writes. Its own hooks, signing and credential
 /// helpers work as in a terminal, except that nobody can be asked there.
-async fn write(git: &Path, directory: &Path, args: &[&str], paths: &[&str]) -> Result<Done> {
+pub(super) async fn write(
+    git: &Path,
+    directory: &Path,
+    args: &[&str],
+    paths: &[&str],
+) -> Result<Done> {
     // Files, not pipes: a helper that stays in the background would keep a
     // pipe open long after Git ended.
     let mut list = tempfile::tempfile()?;

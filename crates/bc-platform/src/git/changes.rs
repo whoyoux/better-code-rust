@@ -3,8 +3,8 @@ use super::{Entry, State, failure, locate, os_path, run};
 use crate::files::{self, MAX_DOCUMENT_BYTES};
 use anyhow::{Context, Result, ensure};
 use bc_engine::{
-    ChangeSource, ChangedFile, Changes, Comparison, FileView, GitMark, Outgoing, Publishing,
-    Repository,
+    Branch, Branches, ChangeSource, ChangedFile, Changes, Comparison, FileView, GitMark, Outgoing,
+    Publishing, Repository,
 };
 use bc_i18n::platform as t;
 use futures::future::BoxFuture;
@@ -373,6 +373,18 @@ impl Repository for LocalGit {
 
     fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>> {
         Box::pin(async move { super::push(&root, &agreed).await })
+    }
+
+    fn branches(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<Branches>>> {
+        Box::pin(async move { super::branches(&root).await })
+    }
+
+    fn switch(&self, root: PathBuf, branch: Branch) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { super::switch(&root, &branch).await })
+    }
+
+    fn create_branch(&self, root: PathBuf, name: String) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { super::create(&root, &name).await })
     }
 }
 

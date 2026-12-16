@@ -1,6 +1,7 @@
 mod activity;
 mod assets;
 mod attachments;
+mod branches;
 mod changes;
 mod code;
 mod desktop;
@@ -1631,6 +1632,15 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// The folders in which an agent works or is about to.
+    fn folders_at_work(&self) -> Vec<PathBuf> {
+        self.chats
+            .iter()
+            .filter(|chat| chat.busy() || chat.queue_live())
+            .filter_map(|chat| self.chat_folder(chat))
+            .collect()
     }
 
     /// The panel shows the active chat's folder.

@@ -52,7 +52,8 @@ pub use providers::{
 };
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
 pub use repository::{
-    ChangeSource, ChangedFile, Changes, Comparison, Outgoing, Publishing, Repository,
+    Branch, Branches, ChangeSource, ChangedFile, Changes, Comparison, Outgoing, Publishing,
+    Repository,
 };
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
