@@ -3,7 +3,8 @@
 //! is used only when there is no mode option.
 use super::*;
 use acp::v1::schema::SessionConfigValueId;
-use bc_engine::{Choice, Choices, SessionOptions, Setting};
+use acp::v1::schema::{AvailableCommand, AvailableCommandInput};
+use bc_engine::{AgentCommand, Choice, Choices, SessionOptions, Setting};
 use bc_i18n::agent as t;
 
 #[derive(Clone, Debug)]
@@ -178,6 +179,35 @@ impl Live {
             _ => None,
         }
     }
+}
+
+/// More would not fit any list the user could read.
+const COMMANDS: usize = 1_000;
+
+/// The commands of a message that begins with `/`.
+pub(crate) fn commands(offered: Vec<AvailableCommand>) -> Vec<AgentCommand> {
+    let one_line = |text: &str| -> String {
+        let words: Vec<_> = text.split_whitespace().take(60).collect();
+        words.join(" ")
+    };
+    offered
+        .into_iter()
+        .take(COMMANDS)
+        .filter_map(|command| {
+            let name = command.name.trim().trim_start_matches('/').to_owned();
+            // With a space inside the agent would take the rest for arguments.
+            let usable = !name.is_empty() && !name.contains(char::is_whitespace);
+            usable.then(|| AgentCommand {
+                name,
+                description: one_line(&command.description),
+                hint: match command.input {
+                    Some(AvailableCommandInput::Unstructured(input)) => Some(one_line(&input.hint)),
+                    _ => None,
+                }
+                .filter(|hint| !hint.is_empty()),
+            })
+        })
+        .collect()
 }
 
 const LIMIT: Duration = Duration::from_secs(10);

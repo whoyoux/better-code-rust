@@ -177,6 +177,16 @@ impl Choices {
     }
 }
 
+/// A command the agent runs when a message begins with `/` and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentCommand {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// What may follow the name, in the agent's words.
+    pub hint: Option<String>,
+}
+
 /// What the open session offers for each setting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionOptions {
@@ -394,6 +404,9 @@ pub enum Event {
     Offered(SessionOptions),
     /// The value now in effect after the agent switched it itself.
     Changed(Setting, String),
+    /// The commands the agent takes now, instead of the earlier ones. Can come
+    /// before `Ready`.
+    Commands(Vec<AgentCommand>),
     /// A requested change did not happen; the reason is for the user.
     ChangeFailed(Setting, String),
     Disconnected(String),
@@ -619,6 +632,11 @@ impl EngineHandle {
         span: store::Span,
     ) -> BoxFuture<'static, Result<store::HistoryPage>> {
         self.on_runtime(self.store.history_page(thread, span))
+    }
+
+    /// What the user wrote last in a thread, the newest first.
+    pub fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>> {
+        self.on_runtime(self.store.prompts(thread))
     }
 
     pub fn remember_model(&self, model: ModelPreference) -> BoxFuture<'static, Result<()>> {
@@ -1141,7 +1159,11 @@ impl Session {
             }
             // A session/update may precede the reply and cover unrelated settings.
             // Only our command's response can release the pending switch.
-            Event::Offered(_) | Event::Changed(..) | Event::Quota(..) | Event::Usage(None, _) => {}
+            Event::Offered(_)
+            | Event::Changed(..)
+            | Event::Commands(_)
+            | Event::Quota(..)
+            | Event::Usage(None, _) => {}
             Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;

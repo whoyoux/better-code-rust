@@ -458,7 +458,7 @@ impl Pump {
                             images = info.images;
                         }
                         Event::Started(run) if current(run) => meter.started = true,
-                        Event::ChangeFailed(..) => {}
+                        Event::ChangeFailed(..) | Event::Commands(_) => {}
                         Event::Options(options) | Event::Offered(options) => {
                             let current = options.current();
                             let changes: Vec<Change> = self

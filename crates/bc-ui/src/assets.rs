@@ -48,7 +48,8 @@ gpui_kit::assets::icon_assets!(
         GitBranch,
         GitBranchPlus,
         Image,
-        Paperclip
+        Paperclip,
+        Pencil
     ]
 );
 

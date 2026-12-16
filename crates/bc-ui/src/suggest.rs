@@ -1,8 +1,10 @@
-//! The list above the composer: files of the project after `@` (CMP-13).
-//! Only the name goes into the message. The agent works in the same folder
-//! and opens the file itself.
+//! The list above the composer: files of the project after `@` (CMP-13) and
+//! the agent's commands after `/` at the beginning (CMP-11). Only the name of
+//! a file goes into the message. The agent works in the same folder and opens
+//! it itself. Also the arrow that brings earlier messages back (CMP-09).
 use super::*;
 use crate::theme::Palette;
+use bc_engine::AgentCommand;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{Icon, Sizable as _, h_flex, v_flex},
@@ -24,6 +26,15 @@ pub(super) struct Suggest {
     reading: Option<Task<()>>,
     filtering: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    recall: Option<Recall>,
+}
+
+/// The earlier message shown in the composer, until it is changed.
+struct Recall {
+    chat: usize,
+    /// The newest first.
+    texts: Vec<String>,
+    at: usize,
 }
 
 #[cfg(feature = "visual-test")]
@@ -49,6 +60,8 @@ struct Open {
     /// What a choice replaces, with the sign that opened the list.
     range: Range<usize>,
     query: String,
+    /// Commands of the agent, not files.
+    commands: bool,
     rows: Vec<Row>,
     chosen: usize,
 }
@@ -58,6 +71,7 @@ struct Row {
     label: SharedString,
     detail: SharedString,
     insert: String,
+    icon: Glyph,
 }
 
 /// The word with `@` that ends at the cursor, and what follows the sign.
@@ -71,6 +85,41 @@ fn mention(text: &str, cursor: usize) -> Option<(Range<usize>, &str)> {
     let query = word[opening..].strip_prefix('@')?;
     // A second sign: an address or a package, not a file.
     (!query.contains('@')).then_some((start + opening..cursor, query))
+}
+
+/// The name of a command while it is written: only there the agent reads it.
+fn command(text: &str, cursor: usize) -> Option<(Range<usize>, &str)> {
+    let name = text.get(..cursor)?.strip_prefix('/')?;
+    // A path or a comment is not a command.
+    let plain = !name.contains(|c: char| c.is_whitespace() || c == '/');
+    plain.then_some((0..cursor, name))
+}
+
+/// The agent's order, with names that begin with the word first.
+fn matching(commands: &[AgentCommand], query: &str) -> Vec<Row> {
+    let query = query.to_lowercase();
+    let mut found: Vec<_> = commands
+        .iter()
+        .filter_map(|command| {
+            let at = command.name.to_lowercase().find(&query)?;
+            Some((at > 0, command))
+        })
+        .collect();
+    found.sort_by_key(|(inside, _)| *inside);
+    found
+        .into_iter()
+        .map(|(_, command)| Row {
+            label: format!("/{}", command.name).into(),
+            detail: match &command.hint {
+                Some(hint) if command.description.is_empty() => hint.clone(),
+                Some(hint) => format!("{hint} · {}", command.description),
+                None => command.description.clone(),
+            }
+            .into(),
+            insert: format!("/{} ", command.name),
+            icon: Glyph::SquareTerminal,
+        })
+        .collect()
 }
 
 /// How a path is written in a message.
@@ -133,6 +182,7 @@ fn best(files: &[String], query: &str) -> Vec<Row> {
                 label: name.to_owned().into(),
                 detail: folder.to_owned().into(),
                 insert: reference(path),
+                icon: Glyph::File,
             }
         })
         .collect()
@@ -145,7 +195,9 @@ impl Workspace {
             let input = self.input.read(cx);
             (input.value(), input.cursor())
         };
-        let Some((range, query)) = mention(&text, cursor) else {
+        let command = command(&text, cursor);
+        let commands = command.is_some();
+        let Some((range, query)) = command.or_else(|| mention(&text, cursor)) else {
             self.suggest.dismissed = None;
             return self.close_suggest(cx);
         };
@@ -153,15 +205,37 @@ impl Workspace {
             return;
         }
         self.suggest.dismissed = None;
-        let begins = self.suggest.open.is_none();
+        let begins = self
+            .suggest
+            .open
+            .take_if(|o| o.commands != commands)
+            .is_some()
+            || self.suggest.open.is_none();
         let open = self.suggest.open.get_or_insert_with(|| Open {
             range: range.clone(),
             query: String::new(),
+            commands,
             rows: Vec::new(),
             chosen: 0,
         });
         open.range = range;
         open.query = query.to_owned();
+        if commands {
+            open.rows = matching(&self.chats[self.active].commands, query);
+            open.chosen = 0;
+            self.suggest.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            // The agent names its commands once a session is open.
+            let chat = &self.chats[self.active];
+            if chat.session.is_none()
+                && self.preview.is_none()
+                && self.provider_enabled(chat.profile.name)
+                && !self.offer_setup()
+            {
+                self.connect(cx);
+            }
+            cx.notify();
+            return;
+        }
         if begins {
             self.read_names(cx);
         }
@@ -210,6 +284,110 @@ impl Workspace {
                 }
             });
         }));
+    }
+
+    /// The agent's commands came or changed while the list may be open.
+    pub(super) fn commands_changed(&mut self, key: usize, cx: &mut Context<Self>) {
+        let open = self.suggest.open.as_ref().is_some_and(|o| o.commands);
+        if open && self.chats[self.active].key == key {
+            self.suggest(cx);
+        }
+    }
+
+    /// Up in an empty composer brings the last message back, again the one
+    /// before it, and down goes the other way. Inside a longer text the arrows
+    /// first move the cursor. `true` when the key was for this.
+    pub(super) fn recall(
+        &mut self,
+        older: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input = self.input.read(cx);
+        let (text, cursor) = (input.value(), input.cursor());
+        let key = self.chats[self.active].key;
+        let shown =
+            self.suggest.recall.as_ref().filter(|r| {
+                r.chat == key && r.texts.get(r.at).is_some_and(|known| **known == *text)
+            });
+        let Some(recall) = shown else {
+            if older && text.is_empty() && self.chats[self.active].started() {
+                self.read_prompts(key, cx);
+                return true;
+            }
+            return false;
+        };
+        // On the first or the last line as it is seen, also a wrapped one.
+        let row = |at: usize| {
+            let at = text.floor_char_boundary(at.min(text.len().saturating_sub(1)));
+            let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+            input.range_to_bounds(&(at..end)).map(|b| b.top())
+        };
+        let (edge, beyond) = if older {
+            (0, &text[..cursor])
+        } else {
+            (text.len(), &text[cursor..])
+        };
+        if beyond.contains('\n') || row(cursor) != row(edge) {
+            return false;
+        }
+        let next = if older {
+            Some(recall.at + 1).filter(|at| *at < recall.texts.len())
+        } else {
+            recall.at.checked_sub(1)
+        };
+        match next {
+            Some(at) => self.show_recalled(at, window, cx),
+            // After the oldest one nothing changes.
+            None if older => {}
+            None => {
+                self.suggest.recall = None;
+                self.write_message(String::new(), window, cx);
+            }
+        }
+        true
+    }
+
+    fn read_prompts(&mut self, key: usize, cx: &mut Context<Self>) {
+        let request = self.engine.prompts(self.chats[self.active].thread);
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let texts = request.await.unwrap_or_default();
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    let still = this.chats[this.active].key == key
+                        && this.input.read(cx).value().is_empty();
+                    if still && !texts.is_empty() {
+                        this.suggest.recall = Some(Recall {
+                            chat: key,
+                            texts,
+                            at: 0,
+                        });
+                        this.show_recalled(0, window, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    fn show_recalled(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recall) = &mut self.suggest.recall else {
+            return;
+        };
+        recall.at = at;
+        let text = recall.texts[at].clone();
+        self.write_message(text, window, cx);
+    }
+
+    fn write_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            let end = text.len();
+            s.set_value(text, window, cx);
+            s.set_selected_range(end..end, cx);
+        });
+        self.draft_changed(cx);
+        cx.notify();
     }
 
     pub(super) fn close_suggest(&mut self, cx: &mut Context<Self>) {
@@ -338,11 +516,7 @@ fn suggestion(
         .text_sm()
         .when(chosen, |s| s.bg(p.row_selected))
         .hover(|s| s.bg(p.row_hover))
-        .child(
-            Icon::new(Glyph::File)
-                .xsmall()
-                .text_color(p.secondary_label),
-        )
+        .child(Icon::new(row.icon).xsmall().text_color(p.secondary_label))
         .child(
             div()
                 .flex_shrink_0()
@@ -369,7 +543,7 @@ fn suggestion(
 
 #[cfg(test)]
 mod tests {
-    use super::{best, mention, reference};
+    use super::{AgentCommand, best, command, matching, mention, reference};
 
     #[test]
     fn a_mention_is_the_word_at_the_cursor() {
@@ -382,6 +556,24 @@ mod tests {
         assert_eq!(found("@src/lib.rs "), None);
         // In the middle of a text only what is before the cursor counts.
         assert_eq!(mention("@lib and more", 4), Some((0..4, "lib")));
+    }
+
+    #[test]
+    fn a_command_is_only_the_first_word() {
+        assert_eq!(command("/com", 4), Some((0..4, "com")));
+        assert_eq!(command("/compact now", 12), None);
+        assert_eq!(command("see /com", 8), None);
+        assert_eq!(command("/usr/bin", 8), None);
+        let offered = ["review", "compact", "pr-compact"].map(|name| AgentCommand {
+            name: name.into(),
+            description: "About".into(),
+            hint: (name == "review").then(|| "branch".into()),
+        });
+        let rows = matching(&offered, "COMP");
+        let labels: Vec<_> = rows.iter().map(|row| row.label.to_string()).collect();
+        assert_eq!(labels, ["/compact", "/pr-compact"]);
+        assert_eq!(matching(&offered, "")[0].detail, "branch · About");
+        assert!(matching(&[], "").is_empty());
     }
 
     #[test]

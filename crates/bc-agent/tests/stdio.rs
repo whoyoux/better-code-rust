@@ -2251,3 +2251,48 @@ async fn every_turn_records_what_it_changed() {
     assert!(plan.await.unwrap().redo);
     assert!(undone(chat.stored_run(first).await));
 }
+
+#[tokio::test]
+async fn commands_come_before_the_session_is_ready_and_change_later() {
+    let offer = |session: &str, list: Value| {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,
+            "update":{"sessionUpdate":"available_commands_update","availableCommands":list}}})
+    };
+    let mut chat = TestChat::new();
+    let init = chat.read().await;
+    chat.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1}}))
+        .await;
+    let new = chat.read().await;
+    // Ahead of the reply that names the session.
+    let list = json!([
+        {"name":"review","description":"Looks at\nthe changes","input":{"hint":"branch"}},
+        {"name":"/compact","description":""},
+        {"name":"two words","description":"not usable"},
+    ]);
+    chat.send(offer("chat", list)).await;
+    chat.send(json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":"chat"}}))
+        .await;
+    let (mut commands, mut opened) = (Vec::new(), false);
+    while commands.is_empty() || !opened {
+        match chat.event().await {
+            Event::Commands(list) => commands = list,
+            Event::Ready(_) => opened = true,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let seen: Vec<_> = commands
+        .iter()
+        .map(|c| (&*c.name, &*c.description, c.hint.as_deref()))
+        .collect();
+    let expected = [
+        ("review", "Looks at the changes", Some("branch")),
+        ("compact", "", None),
+    ];
+    assert_eq!(seen, expected);
+    chat.send(offer("another", json!([]))).await;
+    chat.send(offer("chat", json!([{"name":"deploy","description":"x"}])))
+        .await;
+    assert!(matches!(chat.event().await, Event::Commands(list) if list[0].name == "deploy"));
+    chat.send(offer("chat", json!([]))).await;
+    assert!(matches!(chat.event().await, Event::Commands(list) if list.is_empty()));
+}

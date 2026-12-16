@@ -308,6 +308,9 @@ pub enum Change {
     },
 }
 
+/// How far back the arrow in an empty composer goes.
+pub const PROMPTS: usize = 100;
+
 pub trait StateStore: Send + Sync {
     fn default_model(&self) -> BoxFuture<'static, Result<Option<ModelPreference>>>;
     fn commit(&self, changes: Vec<Change>) -> BoxFuture<'static, Result<()>>;
@@ -321,6 +324,8 @@ pub trait StateStore: Send + Sync {
         let page = self.history_page(thread, Span::Latest(usize::MAX));
         Box::pin(async move { Ok(page.await?.runs) })
     }
+    /// The last [`PROMPTS`] different texts the user sent, the newest first.
+    fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>>;
     /// The thread's waiting messages; empty for an unknown thread.
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>>;
     /// Every queue with messages of the threads that are not archived.
@@ -819,6 +824,22 @@ impl StateStore for MemoryStore {
                     models: models.clone(),
                 })
                 .collect())
+        })
+    }
+
+    fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            let runs = memory.runs.iter().rev().filter(|(t, _)| *t == thread);
+            let mut texts: Vec<String> = Vec::new();
+            for (_, run) in runs {
+                if !run.prompt.is_empty() && !texts.contains(&run.prompt) {
+                    texts.push(run.prompt.clone());
+                }
+            }
+            texts.truncate(PROMPTS);
+            Ok(texts)
         })
     }
 

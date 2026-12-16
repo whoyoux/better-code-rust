@@ -242,6 +242,20 @@ impl AgentDriver for AcpDriver {
                 .v1()
                 .on_receive_notification(
                     async move |note: SessionNotification, _cx| {
+                        if let SessionUpdate::AvailableCommandsUpdate(update) = note.update {
+                            // The first list can overtake the reply that names
+                            // the session, and there is only one here.
+                            let ours = settings_watch
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_none_or(|live| live.session == note.session_id);
+                            if ours {
+                                let commands = options::commands(update.available_commands);
+                                let _ = chunks.1.send(Event::Commands(commands)).await;
+                            }
+                            return Ok(());
+                        }
                         let setting = settings_watch
                             .lock()
                             .unwrap()

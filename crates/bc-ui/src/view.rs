@@ -517,13 +517,13 @@ impl Workspace {
                 .relative()
                 .w_full()
                 // Before the text moves its cursor or sends the message.
-                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                    if this.suggest_move(-1, cx) {
+                .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                    if this.suggest_move(-1, cx) || this.recall(true, window, cx) {
                         cx.stop_propagation();
                     }
                 }))
-                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                    if this.suggest_move(1, cx) {
+                .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                    if this.suggest_move(1, cx) || this.recall(false, window, cx) {
                         cx.stop_propagation();
                     }
                 }))

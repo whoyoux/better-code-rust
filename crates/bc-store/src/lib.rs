@@ -7,7 +7,7 @@ use bc_engine::{
     QueueChange, QueueReply, QueuedMessage, Setting, Source, StateStore, StoredPermission,
     StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
     UnsavedFile,
-    store::{HistoryPage, Span, now, parse_status, status_name},
+    store::{HistoryPage, PROMPTS, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
 use bc_i18n::store as t;
@@ -1399,6 +1399,18 @@ impl StateStore for SqliteStore {
                 }
             }
             Ok(catalogs)
+        })
+    }
+
+    fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>> {
+        self.call(move |connection| {
+            Ok(connection
+                .prepare_cached(
+                    "SELECT prompt FROM runs WHERE thread_id = ?1 AND prompt <> ''
+                     GROUP BY prompt ORDER BY MAX(seq) DESC LIMIT ?2",
+                )?
+                .query_map(params![id_text(thread.0), PROMPTS as i64], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
         })
     }
 

@@ -32,6 +32,11 @@ const quota = () => ({ pools: [{ poolId: "mock", meters: [
   { meterId: "week", window: "P7D", usedPercent: 34, resetsAt: "2030-01-05T07:30:00Z" },
 ] }] });
 let sessionId, word, pending, asked, turns = 0;
+// "Commands" in a prompt brings the second list, "No commands" an empty one.
+const commands = (list = [
+  { name: "review", description: "Review the changes in the project", input: { hint: "branch or file" } },
+  { name: "compact", description: "Shorten the conversation so far" },
+]) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: list } } });
 // Every session by id, so that each chat can be resumed after a restart.
 const sessions = () => existsSync(memory) ? JSON.parse(readFileSync(memory, "utf8")) : {};
 const save = () => writeFileSync(memory, JSON.stringify({ ...sessions(), [sessionId]: { word, turns } }));
@@ -52,12 +57,14 @@ createInterface({ input: process.stdin }).on("line", line => {
     case "session/new":
       sessionId = randomUUID();
       save();
-      return reply(id, { sessionId, ...options() });
+      reply(id, { sessionId, ...options() });
+      return commands();
     case "session/load":
       sessionId = params.sessionId;
       if (!sessions()[sessionId]) throw Error("Unknown session");
       ({ word, turns } = sessions()[sessionId]);
-      return reply(id, options());
+      reply(id, options());
+      return commands();
     case "session/set_config_option":
       current[params.configId] = params.value;
       return reply(id, options());
@@ -148,6 +155,8 @@ createInterface({ input: process.stdin }).on("line", line => {
         }, 10);
         return;
       }
+      if (prompt === "Commands") commands([{ name: "deploy", description: "Only in the second list" }]);
+      if (prompt === "No commands") commands([]);
       turns++;
       const match = prompt.match(/Remember the code word ([\w-]+)/);
       if (match) {

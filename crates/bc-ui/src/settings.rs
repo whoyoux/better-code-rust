@@ -69,7 +69,7 @@ impl Page {
 pub(crate) struct Settings {
     pub(crate) page: Page,
     pub(crate) setup: Option<usize>,
-    setup_done: bool,
+    pub(crate) setup_done: bool,
     login_after_install: bool,
     details: bool,
     /// Index into the profiles of the selected provider.

@@ -518,6 +518,7 @@ struct Chat {
     picks: Picks,
     /// What the connected agent offers.
     options: SessionOptions,
+    commands: Vec<bc_engine::AgentCommand>,
     pending_model: Option<ModelPreference>,
     /// Chosen while the agent was still connecting; switched to once it is ready.
     queued_model: Option<ModelPreference>,
@@ -551,6 +552,7 @@ impl Chat {
             profile,
             picks: Picks::default(),
             options: SessionOptions::default(),
+            commands: Vec::new(),
             pending_model: None,
             queued_model: None,
             setting_error: None,
@@ -643,6 +645,7 @@ impl Chat {
         self.listener = None;
         self.session = None;
         self.options = SessionOptions::default();
+        self.commands = Vec::new();
         self.pending_model = None;
         self.queued_model = None;
         self.setting_error = None;
@@ -801,6 +804,10 @@ impl Chat {
                 self.setting_error = None;
                 return;
             }
+            Event::Commands(commands) => {
+                self.commands = commands.clone();
+                return;
+            }
             Event::ChangeFailed(_, reason) => {
                 self.setting_error = Some(reason.clone());
                 return;
@@ -908,6 +915,7 @@ impl Chat {
             | Event::Options(_)
             | Event::Checkpoint(_)
             | Event::Offered(_)
+            | Event::Commands(_)
             | Event::Changed(..)
             | Event::Queue(_)
             | Event::Dequeued(..)
@@ -1648,6 +1656,10 @@ impl Workspace {
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.key == key) else {
             return;
         };
+        if matches!(event, Event::Commands(_)) {
+            chat.receive(event, cx);
+            return self.commands_changed(key, cx);
+        }
         let confirmed = matches!(event, Event::Options(_))
             && chat.session.as_ref().is_some_and(Session::switching);
         if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
