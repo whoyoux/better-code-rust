@@ -799,7 +799,7 @@ Osobny mechanizm odzyskiwania ma wykryć nieudany start nawet wtedy, gdy GPUI ni
 
 **Punkt wyjścia.** Wersje, adresy i sumy są zapisane w kodzie ([`native.rs`](../crates/bc-platform/src/native.rs)) i w `scripts/agents/codex/package-lock.json`. Nową wersję użytkownik może więc dostać tylko z nowym wydaniem Better Code, a aplikacja nie porównuje wersji zainstalowanej z dostępną.
 
-**Skąd wiemy o nowej wersji (propozycja).**
+**Skąd wiemy o nowej wersji (zatwierdzone przez właściciela 16 grudnia 2026 r.).**
 
 1. Zadanie w GitHub Actions raz dziennie porównuje przypięte wersje z najnowszymi stabilnymi wydaniami `agentclientprotocol/claude-agent-acp` i `Kilo-Org/kilocode` oraz z pakietem npm `@agentclientprotocol/codex-acp`. Gdy jest nowsza, zakłada zgłoszenie w repozytorium. Claude i Codex śledzimy przez adapter ACP, bo to jego instalujemy. Nowa wersja samego Claude Code lub Codexa trafia do użytkownika, gdy zawiera ją wydanie adaptera.
 2. Po próbie zgodności zatwierdzamy wersję w podpisanym katalogu: dostawca, wersja, wydawca, adresy, rozmiary, sumy SHA-256 dla każdego systemu, a dla Codexa lockfile z sumami. Katalog publikujemy osobno, bez nowego wydania aplikacji.
