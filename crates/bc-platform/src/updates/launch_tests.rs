@@ -51,9 +51,18 @@ fn failure_message_announces_the_rollback_only_before_the_third_start() {
     assert!(second.contains("0.4.0") && second.contains("restore the previous version"));
 }
 
+/// Other tests start programs all the time. Until such a program has replaced
+/// the copy of this process it began as, it holds every file open here, also a
+/// lock just given back: for a few milliseconds, longer on a busy machine.
 fn lock(data: &Path) -> anyhow::Result<fs::File> {
     let guard = fs::File::create(data.join("state.lock"))?;
-    guard.try_lock()?;
+    let start = std::time::Instant::now();
+    while let Err(error) = guard.try_lock() {
+        if start.elapsed() > std::time::Duration::from_secs(1) {
+            return Err(error.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     Ok(guard)
 }
 
