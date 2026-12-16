@@ -435,7 +435,39 @@ async fn after(
         after: commit,
         files,
         undone: false,
+        late: false,
     })
+}
+
+async fn recover(directory: &Path, run: RunId) -> Result<Option<Checkpoint>> {
+    let Ok(git) = which::which("git") else {
+        return Ok(None);
+    };
+    if !directory.is_dir() || locate(&git, directory).await?.is_none() {
+        return Ok(None);
+    }
+    let state = |name| {
+        let (git, name) = (&git, reference(run, name));
+        async move { commit_of(git, directory, &name).await }
+    };
+    let Some(before) = state("before").await? else {
+        return Ok(None);
+    };
+    // Recorded, but the database does not know: nothing says what else
+    // happened between the two.
+    if let Some(known) = state("after").await? {
+        let files = differences(&git, directory, &before, &known).await?.len();
+        return Ok(Some(Checkpoint {
+            run,
+            before,
+            after: known,
+            files,
+            undone: state("undone").await?.is_some(),
+            late: true,
+        }));
+    }
+    let turn = after(directory, run, before, &[]).await?;
+    Ok(Some(Checkpoint { late: true, ..turn }))
 }
 
 /// The two states an undo goes between, and whether it is a redo.
@@ -1021,6 +1053,10 @@ impl Checkpoints for super::LocalGit {
         edited: Vec<PathBuf>,
     ) -> BoxFuture<'static, Result<Checkpoint>> {
         Box::pin(async move { limited(after(&root, run, before, &edited)).await })
+    }
+
+    fn recover(&self, root: PathBuf, run: RunId) -> BoxFuture<'static, Result<Option<Checkpoint>>> {
+        Box::pin(async move { limited(recover(&root, run)).await })
     }
 
     fn plan(&self, root: PathBuf, turn: Checkpoint) -> BoxFuture<'static, Result<UndoPlan>> {

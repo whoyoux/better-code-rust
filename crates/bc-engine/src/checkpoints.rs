@@ -22,6 +22,9 @@ pub struct Checkpoint {
     pub files: usize,
     /// The changes were taken back.
     pub undone: bool,
+    /// The application closed during the turn. The state after it was recorded
+    /// when the chat was opened again: anybody may have changed these files.
+    pub late: bool,
 }
 
 /// Why a file stays as it is.
@@ -84,6 +87,10 @@ pub trait Checkpoints: Send + Sync {
         before: String,
         edited: Vec<PathBuf>,
     ) -> BoxFuture<'static, Result<Checkpoint>>;
+    /// For a turn whose end the application did not see: records the folder as
+    /// it is now, unless the end was recorded and only the database does not
+    /// know. `None` when there is no state from before the turn.
+    fn recover(&self, root: PathBuf, run: RunId) -> BoxFuture<'static, Result<Option<Checkpoint>>>;
     fn plan(&self, root: PathBuf, turn: Checkpoint) -> BoxFuture<'static, Result<UndoPlan>>;
     /// Takes back the changes of these files, or brings them back when the
     /// turn is undone. All of them or none.
@@ -156,6 +163,22 @@ impl EngineHandle {
                 store.commit(vec![Change::Undone { run, undone }]).await?;
             }
             Ok(plan)
+        }))
+    }
+
+    /// What an interrupted turn changed, recorded late. Changes no files.
+    pub fn recover_turn(
+        &self,
+        root: PathBuf,
+        run: RunId,
+    ) -> BoxFuture<'static, Result<Option<Checkpoint>>> {
+        let (ops, store) = (self.checkpoint_ops(), self.store.clone());
+        self.on_runtime(Box::pin(async move {
+            let found = ops?.recover(root, run).await?;
+            if let Some(turn) = &found {
+                store.commit(vec![Change::Checkpoint(turn.clone())]).await?;
+            }
+            Ok(found)
         }))
     }
 

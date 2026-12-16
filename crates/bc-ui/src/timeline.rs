@@ -256,9 +256,14 @@ impl Workspace {
                 let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) else {
                     return;
                 };
+                let mut cut = None;
                 match result {
                     Ok((page, queue)) => {
                         chat.queue.update(queue, cx);
+                        cut = page.runs.last().and_then(|run| {
+                            let open = run.status == RunStatus::Interrupted;
+                            (open && run.checkpoint.is_none()).then_some(run.id)
+                        });
                         let latest = (page.first..).zip(page.runs);
                         let latest = latest
                             .map(|(number, run)| restore(key, number, run, cx))
@@ -272,6 +277,9 @@ impl Workspace {
                         });
                     }
                     Err(error) => chat.history = History::Failed(t::chat_not_loaded(&error)),
+                }
+                if let Some(run) = cut {
+                    this.recover_turn(key, run, cx);
                 }
                 cx.notify();
             });

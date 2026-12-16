@@ -1163,6 +1163,7 @@ impl Workspace {
                                             .icon(Icon::new(Glyph::FileDiff))
                                             .label(match checkpoint.undone {
                                                 true => t::turn_undone(files),
+                                                false if checkpoint.late => t::turn_late(files),
                                                 false => t::turn_changed(files),
                                             })
                                             .tooltip(t::turn_changes_hint())
@@ -1433,6 +1434,7 @@ impl Render for Workspace {
                                         p.warning_surface,
                                     ))
                                 })
+                                .children(self.cut_banner(cx))
                                 .when(empty, |s| {
                                     s.child(div().flex_1())
                                         .child(

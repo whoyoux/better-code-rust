@@ -289,6 +289,23 @@ messages! {
         en: "You also saved this file during the turn. Undoing removes your changes from that time too.",
         pl: "Ten plik był też zapisany przez Ciebie w czasie tury. Cofnięcie usunie również te zmiany.",
     }
+    undo_file_late => {
+        en: "Better Code closed during this turn. The change may come from the agent or from later work.",
+        pl: "Better Code zamknięto w trakcie tej tury. Zmiana może pochodzić od agenta albo z późniejszej pracy.",
+    }
+    undo_late => {
+        en: "Better Code closed during this turn, so these are all changes since it began. Choose what to undo.",
+        pl: "Better Code zamknięto w trakcie tej tury, więc to wszystkie zmiany od jej początku. Zaznacz, co cofnąć.",
+    }
+    turn_late(files) => plural {
+        en: ["{files} file changed since the start", "{files} files changed since the start"],
+        pl: ["{files} zmieniony plik od początku tury", "{files} zmienione pliki od początku tury", "{files} zmienionych plików od początku tury"],
+    }
+    cut_banner(project) => {
+        en: "Undoing changes in “{project}” was interrupted. Some files may be halfway.",
+        pl: "Cofanie zmian w „{project}” zostało przerwane. Część plików może być w połowie drogi.",
+    }
+    cut_show => { en: "Show changes", pl: "Pokaż zmiany" }
     undo_file_unreported => {
         en: "The agent didn’t report this change. It may come from a command, another program or you.",
         pl: "Agent nie zgłosił tej zmiany. Może pochodzić z polecenia, innego programu albo od Ciebie.",

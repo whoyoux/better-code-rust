@@ -50,6 +50,8 @@
 //!
 //! `BC_UI_DRAFTS` kills the program over unsaved text, see `visual/drafts.rs`.
 //!
+//! `BC_UI_CUT` ends the program in the middle of a turn, see `visual/cut.rs`.
+//!
 //! `BC_UI_NAMES` names and pins a chat, see `visual/names.rs`.
 //!
 //! `BC_UI_SEARCH` searches all chats and one, see `visual/search.rs`.
@@ -81,6 +83,7 @@ use std::time::Duration;
 
 mod changes;
 mod code;
+mod cut;
 mod desktop;
 mod drafts;
 mod edge;
@@ -438,6 +441,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_DRAFTS") {
             drafts::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_CUT") {
+            cut::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_NAMES") {

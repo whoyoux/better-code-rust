@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 20;
+const SCHEMA: i32 = 21;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -260,6 +260,8 @@ CREATE VIRTUAL TABLE run_words USING fts5 (
     content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 0'
 );
 "#,
+    // GIT-05b.
+    "ALTER TABLE checkpoints ADD COLUMN late INTEGER NOT NULL DEFAULT 0;",
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -330,7 +332,8 @@ fn checkpoint(connection: &Connection, run: &str) -> Result<Option<Checkpoint>> 
     let id = RunId(parse_id(run)?);
     Ok(connection
         .prepare_cached(
-            "SELECT state_before, state_after, files, undone FROM checkpoints WHERE run_id = ?1",
+            "SELECT state_before, state_after, files, undone, late FROM checkpoints
+             WHERE run_id = ?1",
         )?
         .query_row([run], |row| {
             Ok(Checkpoint {
@@ -339,6 +342,7 @@ fn checkpoint(connection: &Connection, run: &str) -> Result<Option<Checkpoint>> 
                 after: row.get(1)?,
                 files: row.get::<_, i64>(2)? as usize,
                 undone: row.get(3)?,
+                late: row.get(4)?,
             })
         })
         .optional()?)
@@ -715,14 +719,16 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
         }
         Change::Checkpoint(checkpoint) => {
             tx.execute(
-                "INSERT OR REPLACE INTO checkpoints (run_id, state_before, state_after, files, undone)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO checkpoints
+                 (run_id, state_before, state_after, files, undone, late)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     id_text(checkpoint.run.0),
                     checkpoint.before,
                     checkpoint.after,
                     checkpoint.files as i64,
-                    checkpoint.undone
+                    checkpoint.undone,
+                    checkpoint.late
                 ],
             )?;
         }

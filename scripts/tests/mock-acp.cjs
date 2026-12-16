@@ -117,6 +117,7 @@ createInterface({ input: process.stdin }).on("line", line => {
         return reply(id, { stopReason: "end_turn" });
       }
       // "Change" edits files in the folder and names only some of them.
+      // "Change and wait" never ends the turn.
       if (prompt.startsWith("Change")) {
         const edit = (id, path, change) => {
           const old = existsSync(path) ? readFileSync(path, "utf8") : undefined;
@@ -130,6 +131,7 @@ createInterface({ input: process.stdin }).on("line", line => {
         edit("e2", "src/vat.rs", () => "pub const VAT: u64 = 23;\n");
         appendFileSync("README.md", "Prices include VAT.\n");
         tell("tool_call", { toolCallId: "e3", title: "echo 'Prices include VAT.' >> README.md", kind: "execute", status: "completed" });
+        if (prompt === "Change and wait") return;
         say("message", "Orders now count VAT.");
         return reply(id, { stopReason: "end_turn" });
       }

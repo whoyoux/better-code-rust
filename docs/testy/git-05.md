@@ -31,8 +31,7 @@ Te same polecenia Git w repozytorium z 20 000 plików, z 3000 zmienionych: 1,9 s
 ## Ograniczenia
 
 - Cofają się tylko pliki. Rozmowa zostaje, a agent nie dostaje informacji o cofnięciu. Commity i zmiany gałęzi z tury zostają.
-- Zamknięcie aplikacji w trakcie tury: nie ma zapisu końca, więc tej tury nie można cofnąć z aplikacji.
-- O przerwanym cofaniu informuje dopiero panel zmian.
+- Zamknięcie aplikacji w trakcie tury: zapis końca powstaje przy następnym otwarciu rozmowy (GIT-05b). Zawiera wszystkie zmiany od początku tury, więc żaden plik nie jest zaznaczony. `BC_UI_CUT` sprawdza to na macOS po nagłym końcu procesu.
 - Zapis trzyma treść tak jak Git, więc plik z mieszanymi końcami linii może wrócić z ujednoliconymi.
 - Refy nie zapewniają poufności: kto czyta repozytorium na tym komputerze, odczyta zapisane pliki. `git push --mirror` wyśle je na serwer. Trzymanych jest 200 ostatnich tur.
 - Zmian użytkownika w innym edytorze, w tym samym pliku i w czasie tury, nie da się odróżnić od zmian agenta. Zostają w kopii sprzed cofnięcia.

@@ -4,6 +4,7 @@ mod attachments;
 mod branches;
 mod changes;
 mod code;
+mod cut;
 mod desktop;
 mod diff;
 mod drafts;
@@ -1011,6 +1012,8 @@ struct Workspace {
     renaming: Option<names::Renaming>,
     jump: Option<jump::Jump>,
     find: Option<find::Find>,
+    /// Projects with an undo stopped halfway.
+    cuts: Vec<PathBuf>,
     _subscriptions: [Subscription; 7],
 }
 
@@ -1206,6 +1209,7 @@ impl Workspace {
             renaming: None,
             jump: None,
             find: None,
+            cuts: Vec::new(),
             _subscriptions: [
                 subscription,
                 search_subscription,
@@ -1246,6 +1250,7 @@ impl Workspace {
             ],
         };
         this.recover(unsaved, window, cx);
+        this.find_cuts(cx);
         this
     }
 
@@ -1834,7 +1839,8 @@ impl Workspace {
             this.show_languages(cx);
         })
         .detach();
-        cx.subscribe(&panel, |this, _, undone: &changes::undo::Undone, cx| {
+        cx.subscribe(&panel, |this, panel, undone: &changes::undo::Undone, cx| {
+            this.find_cut(panel.read(cx).root.clone(), cx);
             for chat in &mut this.chats {
                 let Some(at) = chat.turns.number(undone.0) else {
                     continue;

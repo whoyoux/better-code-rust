@@ -42,7 +42,7 @@ impl Undoing {
 
     /// Nobody but the agent is known to have changed it.
     fn certain(&self, file: &Planned) -> bool {
-        !file.edited && self.reported.contains(&file.file.path)
+        !self.turn.late && !file.edited && self.reported.contains(&file.file.path)
     }
 
     /// Takes a new plan. Files of which it is not certain that the agent
@@ -104,6 +104,14 @@ impl FilePanel {
         if !doing {
             self.change_source(source, cx);
         }
+    }
+
+    /// The list of changes, with an interrupted undo above it.
+    pub(crate) fn show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.changes.shown {
+            self.toggle_changes(window, cx);
+        }
+        self.changes.focus.focus(window, cx);
     }
 
     pub(super) fn undo_source(&self) -> Option<ChangeSource> {
@@ -199,6 +207,7 @@ impl FilePanel {
             Some(Obstacle::Filtered) => vec![t::undo_file_filtered()],
             Some(Obstacle::Other) => vec![t::undo_file_other()],
             None if undoing.turn.undone => Vec::new(),
+            None if undoing.turn.late => vec![t::undo_file_late()],
             None if file.edited => vec![t::undo_file_edited()],
             None if !undoing.certain(file) => vec![t::undo_file_unreported()],
             None => Vec::new(),
@@ -376,7 +385,9 @@ impl FilePanel {
         if undone {
             facts.push(t::undo_is_undone().to_owned());
         }
-        if unsure > 0 && !undone {
+        if undoing.turn.late && !undone {
+            facts.push(t::undo_late().to_owned());
+        } else if unsure > 0 && !undone {
             facts.push(t::undo_unsure(unsure as u64));
         }
         if stopped > 0 {
@@ -506,6 +517,7 @@ mod tests {
                 after: String::new(),
                 files: 4,
                 undone: false,
+                late: false,
             },
             reported: names(&["agent", "both", "later"]),
             plan: None,

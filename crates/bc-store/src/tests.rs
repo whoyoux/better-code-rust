@@ -1371,6 +1371,7 @@ fn version_16_keeps_its_turns_and_takes_checkpoints() {
         after: "bb".into(),
         files: 3,
         undone: false,
+        late: true,
     };
     let undone = |run, undone| Change::Undone {
         run: RunId(run),

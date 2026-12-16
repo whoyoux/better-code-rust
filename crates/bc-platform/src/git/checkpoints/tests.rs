@@ -530,3 +530,30 @@ fn likely_secrets() {
         assert!(!secret(path), "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_turn_without_its_end_gets_it_later() {
+    let dir = project();
+    let root = dir.path();
+    write(root, "kept.txt", "one\n");
+    commit(root);
+    assert_eq!(recover(root, RUN).await.unwrap(), None);
+    let state = before(root, RUN).await.unwrap().unwrap();
+    write(root, "kept.txt", "agent\n");
+    write(root, "new.txt", "new\n");
+    let known = untouched(root);
+
+    let turn = recover(root, RUN).await.unwrap().unwrap();
+    assert_eq!((turn.files, turn.late, turn.undone), (2, true, false));
+    assert_eq!(turn.before, state);
+    assert_eq!(untouched(root), known);
+    // Later changes do not get into it, whoever asks again.
+    write(root, "later.txt", "later\n");
+    let again = recover(root, RUN).await.unwrap().unwrap();
+    assert_eq!((again.files, &again.after), (2, &turn.after));
+    take_back(root, &turn, false).await.unwrap();
+    assert_eq!(text(root, "kept.txt").as_deref(), Some("one\n"));
+    assert_eq!(text(root, "new.txt"), None);
+    assert_eq!(text(root, "later.txt").as_deref(), Some("later\n"));
+    assert!(recover(root, RUN).await.unwrap().unwrap().undone);
+}
