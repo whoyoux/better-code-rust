@@ -67,6 +67,16 @@ impl TestChat {
         resume: Option<&str>,
         picks: Picks,
     ) -> Self {
+        Self::open_in(store, thread, resume, picks, |_| Workdir::Scratch(thread))
+    }
+
+    fn open_in(
+        store: MemoryStore,
+        thread: bc_core::ThreadId,
+        resume: Option<&str>,
+        picks: Picks,
+        workdir: impl FnOnce(&std::path::Path) -> Workdir,
+    ) -> Self {
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
         let files = tempfile::tempdir().unwrap();
@@ -76,7 +86,9 @@ impl TestChat {
             Arc::new(AcpDriver(launch)),
             Arc::new(store.clone()),
         )
-        .with_attachments(Arc::new(copies));
+        .with_attachments(Arc::new(copies))
+        .with_files(Arc::new(bc_platform::files::LocalFiles))
+        .with_checkpoints(Arc::new(bc_platform::git::LocalGit));
         let (session, events) = engine.connect(
             thread,
             Profile {
@@ -84,7 +96,7 @@ impl TestChat {
                 ..PROFILES[0]
             },
             SessionPlan {
-                workdir: Workdir::Scratch(thread),
+                workdir: workdir(files.path()),
                 resume: resume.map(str::to_owned),
                 picks,
             },
@@ -2135,4 +2147,107 @@ async fn queued_attachments_are_sent_after_a_restart() {
     assert!(matches!(next.event().await, Event::Dequeued(..)));
     let sent = next.read().await;
     is_link(&sent["params"]["prompt"][0], "a.txt");
+}
+
+/// A turn in a Git repository is recorded before the agent gets it and after
+/// its end, before the queue goes on, and can be taken back.
+#[tokio::test]
+async fn every_turn_records_what_it_changed() {
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let done = git.args(args).current_dir(root).output().unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    };
+    let mut chat = TestChat::open_in(
+        MemoryStore::default(),
+        EngineHandle::new_thread_id(),
+        None,
+        Picks::default(),
+        |files| {
+            let root = files.join("project");
+            std::fs::create_dir(&root).unwrap();
+            git(&root, &["init", "--quiet"]);
+            git(&root, &["config", "core.autocrlf", "false"]);
+            std::fs::write(root.join("a.txt"), "before\n").unwrap();
+            Workdir::Project(root)
+        },
+    );
+    let root = chat.files.path().join("project");
+    chat.initialize().await;
+    let first = chat.session.send("first".into()).unwrap();
+    let prompt = chat.read().await;
+    assert_eq!(prompt["method"], "session/prompt");
+    chat.enqueue("second").await;
+    std::fs::write(root.join("a.txt"), "agent\n").unwrap();
+    // The user saves a file in the meantime.
+    let format = bc_engine::FileFormat::default();
+    chat.engine
+        .write_file(
+            root.clone(),
+            "mine.txt".into(),
+            "mine\n".into(),
+            format,
+            None,
+        )
+        .await
+        .unwrap();
+    let end = json!({"stopReason":"end_turn"});
+    chat.send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":end.clone()}))
+        .await;
+    let mut seen = Vec::new();
+    let checkpoint = loop {
+        match chat.event().await {
+            Event::Checkpoint(checkpoint) => break checkpoint,
+            event => seen.push(event),
+        }
+    };
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, Event::Finished(..)))
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::Dequeued(..)))
+    );
+    assert_eq!((checkpoint.run, checkpoint.files), (first, 2));
+    let stored = chat.stored_run(first).await;
+    assert_eq!(stored.checkpoint, Some(checkpoint.clone()));
+
+    // The second turn changes nothing.
+    let prompt = chat.read().await;
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "second");
+    chat.send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":end}))
+        .await;
+    loop {
+        if let Event::Checkpoint(second) = chat.event().await {
+            assert_ne!(second.run, first);
+            assert_eq!(second.files, 0);
+            break;
+        }
+    }
+
+    let plan = chat.engine.undo_plan(root.clone(), checkpoint.clone());
+    let files = plan.await.unwrap().files;
+    let files: Vec<_> = files.iter().map(|f| (&*f.file.path, f.edited)).collect();
+    assert_eq!(files, [("a.txt", false), ("mine.txt", true)]);
+    let paths = vec!["a.txt".to_owned()];
+    chat.engine
+        .undo_turn(root.clone(), checkpoint.clone(), false, paths)
+        .await
+        .unwrap();
+    let text = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(text("a.txt"), "before\n");
+    assert_eq!(text("mine.txt"), "mine\n");
+    let undone = |run: StoredRun| run.checkpoint.unwrap().undone;
+    assert!(undone(chat.stored_run(first).await));
+    // The database forgot it: Git knows.
+    let lost = Change::Undone {
+        run: first,
+        undone: false,
+    };
+    chat.store.commit(vec![lost]).await.unwrap();
+    let plan = chat.engine.undo_plan(root.clone(), checkpoint);
+    assert!(plan.await.unwrap().redo);
+    assert!(undone(chat.stored_run(first).await));
 }

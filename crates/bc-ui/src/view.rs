@@ -1047,6 +1047,33 @@ impl Workspace {
                         .when_some(turn.notice.map(|text| text()), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })
+                        .when_some(
+                            turn.checkpoint
+                                .as_ref()
+                                .filter(|checkpoint| finished && checkpoint.files > 0),
+                            |s, checkpoint| {
+                                let view = view.downgrade();
+                                let files = checkpoint.files as u64;
+                                s.child(
+                                    h_flex().child(
+                                        Button::new(("turn-changes", ix))
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(Glyph::FileDiff))
+                                            .label(match checkpoint.undone {
+                                                true => t::turn_undone(files),
+                                                false => t::turn_changed(files),
+                                            })
+                                            .tooltip(t::turn_changes_hint())
+                                            .on_click(move |_, window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.open_turn(key, ix, window, cx)
+                                                });
+                                            }),
+                                    ),
+                                )
+                            },
+                        )
                         .when(
                             finished && (!plain.is_empty() || usage::reported(turn, spend)),
                             |s| {

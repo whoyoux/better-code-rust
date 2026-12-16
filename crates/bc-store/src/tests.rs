@@ -1342,3 +1342,58 @@ fn long_threads_are_read_in_pages_with_their_numbers_and_total_cost() {
     assert_eq!(unknown, HistoryPage::default());
     assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 250);
 }
+
+#[test]
+fn version_16_keeps_its_turns_and_takes_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..16] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 16).unwrap();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO threads (id, profile, title, created_at, updated_at)
+                 VALUES ('{0}', 'Codex', 'old', 1, 1);
+                 INSERT INTO runs (id, thread_id, seq, prompt, answer, status, started_at)
+                 VALUES ('{1}', '{0}', 1, 'question', 'answer', 'completed', 1);",
+                id_text(1),
+                id_text(10)
+            ))
+            .unwrap();
+    }
+    let turn = Checkpoint {
+        run: RunId(11),
+        before: "aa".into(),
+        after: "bb".into(),
+        files: 3,
+        undone: false,
+    };
+    let undone = |run, undone| Change::Undone {
+        run: RunId(run),
+        undone,
+    };
+    {
+        let store = SqliteStore::open(dir.path()).unwrap();
+        block(store.commit(vec![
+            start(1, 11, "x", 2),
+            Change::Checkpoint(turn.clone()),
+            undone(11, true),
+            // A turn without a checkpoint.
+            undone(10, true),
+        ]))
+        .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let runs = block(store.history(ThreadId(1))).unwrap();
+    assert_eq!((&*runs[0].answer, &runs[0].checkpoint), ("answer", &None));
+    let expected = Checkpoint {
+        undone: true,
+        ..turn
+    };
+    assert_eq!(runs[1].checkpoint, Some(expected));
+    // A withdrawn turn takes its checkpoint along.
+    block(store.commit(vec![Change::WithdrawRun(RunId(11))])).unwrap();
+    assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 1);
+}

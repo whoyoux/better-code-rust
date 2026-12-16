@@ -26,7 +26,9 @@ use std::{
 };
 
 mod publish;
+pub(crate) mod undo;
 use publish::Draft;
+use undo::{Cut, Undoing};
 
 const ROW: f32 = 26.;
 const LINE: f32 = 18.;
@@ -86,6 +88,8 @@ pub(crate) struct ChangesView {
     picked: BTreeSet<String>,
     draft: Option<Draft>,
     publishing: Publishing,
+    undoing: Option<Undoing>,
+    cut: Cut,
 }
 
 impl ChangesView {
@@ -106,6 +110,8 @@ impl ChangesView {
             picked: BTreeSet::new(),
             draft: None,
             publishing: Publishing::default(),
+            undoing: None,
+            cut: Cut::default(),
         }
     }
 
@@ -197,6 +203,17 @@ impl FilePanel {
                         };
                         let found = engine.outgoing(root.clone()).await.unwrap_or_default();
                         let _ = view.update(cx, |this, cx| this.outgoing(found, cx));
+                        let found = engine.interrupted_undo(root.clone()).await;
+                        let found = found.unwrap_or_default();
+                        let turn = view.update(cx, |this, cx| {
+                            this.cut(found, cx);
+                            this.undo_turn()
+                        });
+                        if let Ok(Some(turn)) = turn {
+                            let run = turn.run;
+                            let found = engine.undo_plan(root.clone(), turn).await;
+                            let _ = view.update(cx, |this, cx| this.planned(run, found, cx));
+                        }
                         file
                     }
                 };
@@ -324,6 +341,11 @@ impl FilePanel {
                 self.changes.list.scroll_to_item(at, ScrollStrategy::Center);
                 self.choose_change(path, cx);
             }
+            "space" if listing && matches!(self.changes.source, ChangeSource::Turn(_)) => {
+                if let Some(path) = self.changes.chosen.clone() {
+                    self.pick_undo(&path, cx);
+                }
+            }
             "space" if listing && self.changes.source == ChangeSource::Uncommitted => {
                 if let Some(file) = self.changes.chosen().cloned() {
                     self.pick(&file, cx);
@@ -373,6 +395,7 @@ impl FilePanel {
                     .border_color(p.border),
                 false => s.flex_1(),
             })
+            .children(self.cut_box(cx))
             .children(self.pick_all_box(cx))
             .child(
                 v_flex()
@@ -381,7 +404,10 @@ impl FilePanel {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_changes))
                     .child(self.change_list(cx)),
             )
-            .children(self.publish_box(cx));
+            .map(|s| match self.changes.source {
+                ChangeSource::Turn(_) => s.children(self.undo_box(cx)),
+                _ => s.children(self.publish_box(cx)),
+            });
         let side = v_flex()
             .flex_1()
             .min_h_0()
@@ -453,6 +479,10 @@ impl FilePanel {
                 t::changes_branch(),
                 ChangeSource::Branch,
             ))
+            .children(
+                self.undo_source()
+                    .map(|source| button("changes-turn", t::changes_turn(), source)),
+            )
             .child(
                 h_flex()
                     .px_1p5()
@@ -479,6 +509,7 @@ impl FilePanel {
             Listed::Ready(changes) if changes.files.is_empty() => {
                 let text = match (self.changes.source, &changes.base) {
                     (ChangeSource::Uncommitted, _) => t::changes_none().to_owned(),
+                    (ChangeSource::Turn(_), _) => t::changes_turn_none().to_owned(),
                     (ChangeSource::Branch, None) => t::changes_no_base().to_owned(),
                     (ChangeSource::Branch, Some(base)) => t::changes_branch_none(base),
                 };
@@ -516,6 +547,10 @@ impl FilePanel {
         let tip: SharedString = title(file).into();
         let checkbox = (self.changes.source == ChangeSource::Uncommitted)
             .then(|| self.checkbox(ix, file, view.clone()));
+        let undo = matches!(self.changes.source, ChangeSource::Turn(_))
+            .then(|| self.undo_checkbox(ix, file, view.clone()))
+            .flatten();
+        let noted = self.undo_noted(&file.path);
         let row = h_flex()
             .id(("changed-file", ix))
             .h(px(ROW))
@@ -567,6 +602,14 @@ impl FilePanel {
                     .text_color(p.text_muted)
                     .child(folder.to_owned()),
             )
+            .when(noted, |s| {
+                s.child(
+                    Icon::new(Glyph::Info)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(p.warning_foreground),
+                )
+            })
             .when_some(file.lines, |s, (added, removed)| {
                 s.child(counts(added.into(), removed.into(), p).text_xs())
             });
@@ -574,6 +617,7 @@ impl FilePanel {
             .h(px(ROW))
             .w_full()
             .children(checkbox)
+            .children(undo)
             .child(row)
             .into_any_element()
     }
@@ -627,6 +671,7 @@ impl FilePanel {
         if file.mark == GitMark::Conflicted {
             notes.push(t::changes_conflict());
         }
+        notes.extend(self.undo_notes(&file.path));
         let edited = |d: &crate::editor::Document| d.unsaved() && d.path == file.path;
         if self.changes.source == ChangeSource::Uncommitted
             && self.document.as_ref().is_some_and(edited)

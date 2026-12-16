@@ -1,8 +1,8 @@
 // Offline ACP fixture for the desktop smoke test. Never contacts a provider.
 const { createInterface } = require("node:readline");
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { createHash, randomUUID } = require("node:crypto");
-const { join } = require("node:path");
+const { dirname, join } = require("node:path");
 if (process.argv.slice(2).join(" ") === "auth list") {
   console.log("└  1 credentials");
   process.exit(0);
@@ -107,6 +107,23 @@ createInterface({ input: process.stdin }).on("line", line => {
         tell("tool_call", { toolCallId: "t1", title: "cargo test", kind: "execute", status: "completed" });
         say("thought", "Both tests pass, so nothing else depends on the old result.");
         say("message", "Fixed: `add` now returns the sum.");
+        return reply(id, { stopReason: "end_turn" });
+      }
+      // "Change" edits files in the folder and names only some of them.
+      if (prompt.startsWith("Change")) {
+        const edit = (id, path, change) => {
+          const old = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+          const text = change(old ?? "");
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, text);
+          tell("tool_call", { toolCallId: id, title: `Edit ${path}`, kind: "edit", status: "completed",
+            content: [{ type: "diff", path: join(process.cwd(), path), oldText: old ?? null, newText: text }] });
+        };
+        edit("e1", "src/order.rs", text => text.replace("in grosze", "in grosze, with VAT"));
+        edit("e2", "src/vat.rs", () => "pub const VAT: u64 = 23;\n");
+        appendFileSync("README.md", "Prices include VAT.\n");
+        tell("tool_call", { toolCallId: "e3", title: "echo 'Prices include VAT.' >> README.md", kind: "execute", status: "completed" });
+        say("message", "Orders now count VAT.");
         return reply(id, { stopReason: "end_turn" });
       }
       // "Stream" answers for about two seconds, then asks before it finishes.

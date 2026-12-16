@@ -132,6 +132,8 @@ pub struct StoredRun {
     /// In the order they first appeared.
     pub tools: Vec<StoredTool>,
     pub thoughts: Vec<StoredThought>,
+    /// What it changed in the project, when that was recorded.
+    pub checkpoint: Option<crate::Checkpoint>,
 }
 
 /// Which runs of a thread to read. Runs are numbered from 0, oldest first.
@@ -222,6 +224,14 @@ pub enum Change {
         run: RunId,
         status: RunStatus,
         at: Millis,
+    },
+    /// What a turn changed in the project.
+    Checkpoint(crate::Checkpoint),
+    /// The changes of a turn were taken back, or brought back again. No-op
+    /// for a turn without a checkpoint.
+    Undone {
+        run: RunId,
+        undone: bool,
     },
     /// Also pauses the thread's queue.
     ArchiveThread(ThreadId),
@@ -350,6 +360,7 @@ impl MemoryStore {
             permissions: Vec::new(),
             tools: Vec::new(),
             thoughts: Vec::new(),
+            checkpoint: None,
         }
     }
 
@@ -482,6 +493,16 @@ impl StateStore for MemoryStore {
                         let run = Self::run_mut(&mut memory, run)?;
                         if let Some(p) = run.permissions.iter_mut().find(|p| p.id == id) {
                             p.choice = choice;
+                        }
+                    }
+                    Change::Checkpoint(checkpoint) => {
+                        let run = checkpoint.run;
+                        Self::run_mut(&mut memory, run)?.checkpoint = Some(checkpoint);
+                    }
+                    Change::Undone { run, undone } => {
+                        let run = memory.runs.iter_mut().find(|(_, r)| r.id == run);
+                        if let Some(known) = run.and_then(|(_, r)| r.checkpoint.as_mut()) {
+                            known.undone = undone;
                         }
                     }
                     Change::FinishRun { run, status, .. } => {

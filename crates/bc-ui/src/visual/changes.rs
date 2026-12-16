@@ -13,6 +13,10 @@
 //! `branches` goes through the list of branches (GIT-14) with an agent at work
 //! (`scripts/tests/mock-acp.cjs` as the Claude adapter). `found`, `stopped`,
 //! `kept` and `working` stop at that picture.
+//!
+//! `turns` takes the changes of a turn back and brings them back again
+//! (GIT-05), with the same adapter. `chat`, `turn`, `undone`, `later` and
+//! `cut` stop at that picture.
 use super::edit::{key, panel, path, text, with, write};
 use super::long::{draw, millis};
 use super::*;
@@ -125,8 +129,10 @@ pub(super) fn drive(
     }
     let large = step == "large";
     let branches = ["branches", "found", "stopped", "kept", "working"].contains(&step.as_str());
-    let publish =
-        branches || ["publish", "picked", "refused", "ask", "pushed"].contains(&step.as_str());
+    let turns = ["turns", "chat", "turn", "undone", "later", "cut"].contains(&step.as_str());
+    let publish = branches
+        || turns
+        || ["publish", "picked", "refused", "ask", "pushed"].contains(&step.as_str());
     if large {
         ok(&folder, &["init", "--quiet"]);
         for at in 0..20_000 {
@@ -264,6 +270,94 @@ pub(super) fn drive(
                 assert!(act!(|_, cx| panel(&view, cx).read(cx).branches_state().0));
                 eprintln!("branches: an agent at work blocks them");
                 assert!(["working", "branches"].contains(&step.as_str()));
+                act!(|window, cx| save_frame(output, window, cx));
+                return;
+            }
+            if turns {
+                let disk = |name: &str| std::fs::read_to_string(folder.join(name)).ok();
+                let order = disk("src/order.rs");
+                let undo = |cx: &App| panel(&view, cx).read(cx).undo_state();
+                let last = |cx: &App| {
+                    let chat = &view.read(cx).chats[view.read(cx).active];
+                    let turn = chat.turns.last()?;
+                    Some((turn.checkpoint.clone()?, chat.turns.len() - 1, chat.key))
+                };
+                act!(|window, cx| view.update(cx, |ws, cx| {
+                    ws.input
+                        .update(cx, |s, cx| s.set_value("Change the prices", window, cx));
+                    ws.send(window, cx);
+                }));
+                wait!("the turn", |_, cx| last(cx).is_some());
+                assert_eq!(act!(|_, cx| last(cx)).map(|(c, ..)| c.files), Some(3));
+                act!(draw);
+                stop!("chat");
+                act!(|window, cx| {
+                    let (_, at, key) = last(cx).unwrap_or_else(|| fail("no turn"));
+                    view.update(cx, |ws, cx| ws.open_turn(key, at, window, cx));
+                });
+                wait!("the plan", |_, cx| undo(cx).is_some_and(|state| state.2)
+                    && panel(&view, cx).read(cx).changes_settled());
+                assert_eq!(
+                    act!(|_, cx| shown(&view, cx).0),
+                    ["M README.md", "M src/order.rs", "A src/vat.rs"]
+                );
+                // What the agent did not name waits for the user.
+                let (picked, undone, ..) = act!(|_, cx| undo(cx)).unwrap_or_default();
+                assert_eq!((picked, undone), (
+                    vec!["src/order.rs".to_owned(), "src/vat.rs".to_owned()],
+                    false,
+                ));
+                eprintln!("turns: the changes of the turn are listed");
+                stop!("turn");
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.undo(cx)));
+                wait!("the undo", |_, cx| undo(cx)
+                    .is_some_and(|(_, undone, ready, said)| undone && ready && said.is_some()));
+                assert_eq!(disk("src/order.rs"), order);
+                assert_eq!(disk("src/vat.rs"), None);
+                assert!(disk("README.md").is_some_and(|text| text.contains("VAT")));
+                assert!(act!(|_, cx| last(cx)).is_some_and(|(turn, ..)| turn.undone));
+                eprintln!("turns: undone, and the file the agent did not name stayed");
+                stop!("undone");
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.undo(cx)));
+                wait!("the redo", |_, cx| undo(cx)
+                    .is_some_and(|(_, undone, ready, said)| !undone && ready && said.is_some()));
+                assert!(disk("src/order.rs").is_some_and(|text| text.contains("with VAT")));
+                assert!(disk("src/vat.rs").is_some());
+                eprintln!("turns: brought back");
+                // Work after the turn stays.
+                put(&folder, "src/order.rs", "// the user was here\n");
+                wait!("the news", |_, cx| undo(cx)
+                    .is_some_and(|(picked, ..)| picked == ["src/vat.rs"]));
+                act!(|_, cx| panel(&view, cx)
+                    .update(cx, |panel, cx| panel.pick_change("src/order.rs", cx)));
+                wait!("the difference", |_, cx| panel(&view, cx).read(cx).changes_settled());
+                stop!("later");
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.undo(cx)));
+                wait!("the second undo", |_, cx| undo(cx)
+                    .is_some_and(|(_, undone, ready, _)| undone && ready));
+                assert_eq!(disk("src/order.rs").as_deref(), Some("// the user was here\n"));
+                assert_eq!(disk("src/vat.rs"), None);
+                eprintln!("turns: later work stayed");
+                // As if the power had failed before the first file moved.
+                let cut = folder.join(".git/better-code/undo");
+                let run = act!(|_, cx| last(cx)).map(|(turn, ..)| turn.run.0);
+                let plan = format!(
+                    "{{\"run\":\"{:032x}\",\"redo\":true,\"steps\":[{{\"path\":\"src/vat.rs\"}}]}}",
+                    run.unwrap_or_default()
+                );
+                std::fs::create_dir_all(&cut).unwrap_or_else(|e| fail(e));
+                std::fs::write(cut.join("plan.json"), plan).unwrap_or_else(|e| fail(e));
+                wait!("the interrupted undo", |_, cx| panel(&view, cx).read(cx).undo_cut());
+                assert!(!act!(|_, cx| panel(&view, cx).read(cx).can_undo()));
+                if step == "cut" && act!(|_, cx| !panel(&view, cx).read(cx).split()) {
+                    act!(|window, cx| key("escape", window, cx));
+                }
+                stop!("cut");
+                act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| panel.settle_cut(false, cx)));
+                wait!("the end of it", |_, cx| !panel(&view, cx).read(cx).undo_cut());
+                assert!(!cut.exists());
+                assert_eq!(step, "turns");
+                eprintln!("turns: all steps passed");
                 act!(|window, cx| save_frame(output, window, cx));
                 return;
             }

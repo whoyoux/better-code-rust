@@ -1,5 +1,5 @@
 //! What changed in a folder and the two texts of a changed file (GIT-07).
-use super::{Entry, State, failure, locate, os_path, run};
+use super::{Entry, State, checkpoints::reference, failure, locate, os_path, run};
 use crate::files::{self, MAX_DOCUMENT_BYTES};
 use anyhow::{Context, Result, ensure};
 use bc_engine::{
@@ -105,7 +105,7 @@ pub(super) async fn branch(git: &Path, directory: &Path) -> Result<Option<String
     .await
 }
 
-async fn diff(git: &Path, directory: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(super) async fn diff(git: &Path, directory: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let args: Vec<&str> = DIFF.iter().chain(args).copied().collect();
     let output = run(git, directory, &args).await?;
     ensure!(output.status.success(), failure(&output));
@@ -113,7 +113,7 @@ async fn diff(git: &Path, directory: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 /// `--numstat -z`: added and removed lines by the new path.
-fn counts(output: &[u8]) -> Result<HashMap<String, (u32, u32)>> {
+pub(super) fn counts(output: &[u8]) -> Result<HashMap<String, (u32, u32)>> {
     let mut counts = HashMap::new();
     let mut records = output.split(|&b| b == 0);
     while let Some(record) = records.next().filter(|record| !record.is_empty()) {
@@ -233,6 +233,17 @@ pub async fn changes(directory: &Path, source: ChangeSource) -> Result<Option<Ch
                 found.base = Some(base);
             }
         }
+        ChangeSource::Turn(run) => {
+            found.branch = branch(&git, directory).await?;
+            let (before, after) = (reference(run, "before"), reference(run, "after"));
+            let range = [before.as_str(), &after, "--", "."];
+            let with = |option| [&["--no-renames", option], &range[..]].concat();
+            found.files = names(&diff(&git, directory, &with("--name-status")).await?)?;
+            let mut counts = counts(&diff(&git, directory, &with("--numstat")).await?)?;
+            for file in &mut found.files {
+                file.lines = counts.remove(&file.path);
+            }
+        }
     }
     let order = |file: &ChangedFile| (file.mark != GitMark::Conflicted, file.path.to_lowercase());
     found.files.sort_by_cached_key(order);
@@ -320,6 +331,10 @@ pub async fn compare(
                 committed(&git, directory, "HEAD", &file.path).await?,
             )
         }
+        ChangeSource::Turn(run) => (
+            committed(&git, directory, &reference(run, "before"), &file.path).await?,
+            committed(&git, directory, &reference(run, "after"), &file.path).await?,
+        ),
     };
     // Git may change the ends of lines between a commit and the disk.
     let text = |side| match side {

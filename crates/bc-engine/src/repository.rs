@@ -14,6 +14,8 @@ pub enum ChangeSource {
     Uncommitted,
     /// The commits of the branch that its base does not have.
     Branch,
+    /// From the beginning to the end of a turn (see [`crate::checkpoints`]).
+    Turn(bc_core::RunId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

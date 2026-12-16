@@ -3,8 +3,9 @@
 //! result before the UI does, and streamed text in short batches. It also
 //! starts the thread's queued messages, one after each completed turn.
 use crate::{
-    Attachment, Attachments, Command, Content, Event, PauseReason, PermissionRequest, Picks,
-    Prompt, Queue, QueueChange, SessionOptions, Setting, ToolCall,
+    Attachment, Attachments, Checkpoints, Command, Content, Event, PauseReason, PermissionRequest,
+    Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, ToolCall,
+    checkpoints::Saved,
     queue::Control,
     store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
     usage::Meter,
@@ -17,7 +18,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -88,6 +89,15 @@ pub(crate) struct Pump {
     pub to_driver: mpsc::Sender<Command>,
     pub closing: Arc<AtomicBool>,
     pub attachments: Option<Arc<dyn Attachments>>,
+    pub checkpoints: Option<Arc<dyn Checkpoints>>,
+    pub saved: Saved,
+}
+
+/// The state of the project before the turn in progress.
+struct Before {
+    run: RunId,
+    state: String,
+    at: Instant,
 }
 
 /// Also when the window drops the session, which aborts its task.
@@ -240,6 +250,7 @@ impl Pump {
         // A stored prompt waiting for the agent to finish connecting.
         let mut held: Option<Prompt> = None;
         let mut active: Option<RunId> = None;
+        let mut before: Option<Before> = None;
         let mut said = Said::default();
         let mut tools = Tools::default();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
@@ -329,7 +340,7 @@ impl Pump {
                     stopping = false;
                     if !ready {
                         held = Some(prompt);
-                    } else if !self.deliver(prompt, images).await? {
+                    } else if !self.deliver(prompt, images, &mut before).await? {
                         active = None;
                     }
                 }
@@ -388,6 +399,7 @@ impl Pump {
                     if self.ui.send(Event::Dequeued(message, queue)).await.is_err() {
                         return Ok(());
                     }
+                    before = self.before(prompt.id).await;
                     place.send(Command::Prompt(prompt));
                 }
                 _ = stopped(&mut held) => {
@@ -580,27 +592,78 @@ impl Pump {
                                     .await;
                             }
                             self.disconnect_queue().await;
+                            self.after(before.take()).await;
                             let _ = self.ui.send(event).await;
                             return Ok(());
                         }
                         // Late events of an earlier turn.
                         _ => continue,
                     }
+                    let finished = matches!(event, Event::Finished(..));
                     if self.ui.send(event).await.is_err() {
                         return Ok(());
+                    }
+                    if finished {
+                        // Before the next turn changes anything.
+                        self.after(before.take()).await;
                     }
                     if paused {
                         self.show_queue().await?;
                     }
                     if ready
                         && let Some(prompt) = held.take()
-                        && !self.deliver(prompt, images).await?
+                        && !self.deliver(prompt, images, &mut before).await?
                     {
                         active = None;
                     }
                 }
             }
         }
+    }
+
+    /// A turn goes on without a checkpoint when it cannot be recorded.
+    async fn before(&self, run: RunId) -> Option<Before> {
+        let (ops, project) = self.checkpoints.as_ref().zip(self.project.clone())?;
+        let at = Instant::now();
+        let state = match ops.before(project, run).await {
+            Ok(state) => state?,
+            Err(error) => {
+                self.unrecorded(run, &error);
+                return None;
+            }
+        };
+        Some(Before { run, state, at })
+    }
+
+    async fn after(&self, before: Option<Before>) {
+        let Some(before) = before else { return };
+        let Some((ops, project)) = self.checkpoints.as_ref().zip(self.project.clone()) else {
+            return;
+        };
+        let edited = self.saved.since(before.at, &project);
+        let run = before.run;
+        let done = async {
+            let checkpoint = ops.after(project, run, before.state, edited).await?;
+            let change = Change::Checkpoint(checkpoint.clone());
+            self.store.commit(vec![change]).await?;
+            anyhow::Ok(checkpoint)
+        };
+        match done.await {
+            Ok(checkpoint) => {
+                // A closed window ends the loop at its next event.
+                let _ = self.ui.send(Event::Checkpoint(checkpoint)).await;
+            }
+            Err(error) => self.unrecorded(run, &error),
+        }
+    }
+
+    fn unrecorded(&self, run: RunId, error: &anyhow::Error) {
+        warn!(
+            event = "checkpoint.failed",
+            kind = crate::error::class(error),
+            thread = self.thread.0,
+            run = run.0
+        );
     }
 
     async fn show_queue(&self) -> Result<(), String> {
@@ -659,10 +722,16 @@ impl Pump {
 
     /// Hands a stored prompt over to the agent. `false` when an attachment
     /// cannot be sent: the agent got nothing and the turn is undone.
-    async fn deliver(&self, mut prompt: Prompt, images: bool) -> Result<bool, String> {
+    async fn deliver(
+        &self,
+        mut prompt: Prompt,
+        images: bool,
+        before: &mut Option<Before>,
+    ) -> Result<bool, String> {
         match self.load(&prompt.attachments, images).await {
             Ok(content) => {
                 prompt.content = content;
+                *before = self.before(prompt.id).await;
                 self.send(Command::Prompt(prompt)).await?;
                 Ok(true)
             }

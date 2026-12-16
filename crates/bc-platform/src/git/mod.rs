@@ -6,6 +6,7 @@
 
 mod branches;
 mod changes;
+mod checkpoints;
 mod publish;
 pub use branches::{branches, create, switch};
 pub use changes::{LocalGit, changes, compare};

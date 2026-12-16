@@ -2,10 +2,10 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Attachment, Change, Choice, ChoiceName, ColorMode, ImageKind, ModelCatalog, ModelPreference,
-    PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage, Setting, Source,
-    StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall,
-    ToolContent, ToolKind, ToolStatus,
+    Attachment, Change, Checkpoint, Choice, ChoiceName, ColorMode, ImageKind, ModelCatalog,
+    ModelPreference, PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage,
+    Setting, Source, StateStore, StoredPermission, StoredRun, StoredThought, StoredTool,
+    ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
     store::{HistoryPage, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -21,7 +21,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 16;
+const SCHEMA: i32 = 17;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -204,6 +204,16 @@ CREATE TABLE thoughts (
     PRIMARY KEY (run_id, id)
 ) STRICT;
 "#,
+    // GIT-05: commits with the project before and after a turn.
+    r#"
+CREATE TABLE checkpoints (
+    run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
+    state_before TEXT NOT NULL,
+    state_after TEXT NOT NULL,
+    files INTEGER NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+) STRICT;
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -268,6 +278,24 @@ fn setting_name(setting: Setting) -> &'static str {
         Setting::Model => "model",
         Setting::Effort => "effort",
     }
+}
+
+fn checkpoint(connection: &Connection, run: &str) -> Result<Option<Checkpoint>> {
+    let id = RunId(parse_id(run)?);
+    Ok(connection
+        .prepare_cached(
+            "SELECT state_before, state_after, files, undone FROM checkpoints WHERE run_id = ?1",
+        )?
+        .query_row([run], |row| {
+            Ok(Checkpoint {
+                run: id,
+                before: row.get(0)?,
+                after: row.get(1)?,
+                files: row.get::<_, i64>(2)? as usize,
+                undone: row.get(3)?,
+            })
+        })
+        .optional()?)
 }
 
 fn parse_id(text: &str) -> rusqlite::Result<u128> {
@@ -610,6 +638,25 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             tx.execute(
                 "UPDATE permissions SET choice = ?3, allowed = ?4 WHERE run_id = ?1 AND id = ?2",
                 params![id_text(run.0), id as i64, label, allowed],
+            )?;
+        }
+        Change::Checkpoint(checkpoint) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO checkpoints (run_id, state_before, state_after, files, undone)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id_text(checkpoint.run.0),
+                    checkpoint.before,
+                    checkpoint.after,
+                    checkpoint.files as i64,
+                    checkpoint.undone
+                ],
+            )?;
+        }
+        Change::Undone { run, undone } => {
+            tx.execute(
+                "UPDATE checkpoints SET undone = ?2 WHERE run_id = ?1",
+                params![id_text(run.0), undone],
             )?;
         }
         Change::FinishRun { run, status, at } => {
@@ -1365,6 +1412,7 @@ impl StateStore for SqliteStore {
                     usage,
                     tools: tools(connection, &id)?,
                     thoughts: thoughts(connection, &id)?,
+                    checkpoint: checkpoint(connection, &id)?,
                 });
             }
             Ok(HistoryPage {

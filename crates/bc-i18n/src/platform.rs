@@ -129,6 +129,26 @@ messages! {
         en: "The push failed:\n{message}",
         pl: "Nie udało się wypchnąć zmian:\n{message}",
     }
+    checkpoint_too_much => {
+        en: "Too many files changed to record them. Something may be missing in .gitignore.",
+        pl: "Zmieniło się zbyt wiele plików, aby je zapisać. Być może czegoś brakuje w .gitignore.",
+    }
+    checkpoint_missing => {
+        en: "The state recorded for this turn is no longer in the repository.",
+        pl: "Stanu zapisanego dla tej tury nie ma już w repozytorium.",
+    }
+    undo_changed => {
+        en: "The files changed in the meantime. Nothing was undone. Check the list and try again.",
+        pl: "Pliki zmieniły się w międzyczasie. Nic nie zostało cofnięte. Sprawdź listę i spróbuj ponownie.",
+    }
+    undo_interrupted => {
+        en: "An earlier undo was interrupted. Finish it or put the files back first.",
+        pl: "Wcześniejsze cofanie zostało przerwane. Najpierw je dokończ albo przywróć pliki.",
+    }
+    undo_link(path) => {
+        en: "{path} is a link to another folder. Nothing was changed.",
+        pl: "{path} to łącze do innego folderu. Nic nie zostało zmienione.",
+    }
     git_format => {
         en: "Unknown format of the git status output.",
         pl: "Nieznany format wyniku git status.",

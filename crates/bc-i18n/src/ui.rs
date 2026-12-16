@@ -183,6 +183,135 @@ messages! {
         en: "This branch has no commits that {base} doesn’t have.",
         pl: "Ta gałąź nie ma commitów, których nie ma {base}.",
     }
+    changes_turn => {
+        en: "Turn",
+        pl: "Tura",
+    }
+    changes_turn_none => {
+        en: "This turn changed no files.",
+        pl: "Ta tura nie zmieniła plików.",
+    }
+    turn_changed(files) => plural {
+        en: ["{files} file changed", "{files} files changed"],
+        pl: ["{files} zmieniony plik", "{files} zmienione pliki", "{files} zmienionych plików"],
+    }
+    turn_undone(files) => plural {
+        en: ["{files} file changed, undone", "{files} files changed, undone"],
+        pl: ["{files} zmieniony plik, cofnięto", "{files} zmienione pliki, cofnięto", "{files} zmienionych plików, cofnięto"],
+    }
+    turn_changes_hint => {
+        en: "Show what changed during this turn and undo it",
+        pl: "Pokaż, co zmieniło się w tej turze, i cofnij to",
+    }
+    undo_pick(path) => { en: "Undo changes in {path}", pl: "Cofnij zmiany w {path}" }
+    undo_files(files) => plural {
+        en: ["Undo changes in {files} file", "Undo changes in {files} files"],
+        pl: ["Cofnij zmiany w {files} pliku", "Cofnij zmiany w {files} plikach", "Cofnij zmiany w {files} plikach"],
+    }
+    redo_files(files) => plural {
+        en: ["Bring back changes in {files} file", "Bring back changes in {files} files"],
+        pl: ["Przywróć zmiany w {files} pliku", "Przywróć zmiany w {files} plikach", "Przywróć zmiany w {files} plikach"],
+    }
+    undo_none => {
+        en: "Undo changes",
+        pl: "Cofnij zmiany",
+    }
+    redo_none => {
+        en: "Bring back changes",
+        pl: "Przywróć zmiany",
+    }
+    undo_doing => {
+        en: "Moving files…",
+        pl: "Przenoszenie plików…",
+    }
+    undone(files) => plural {
+        en: ["Undone in {files} file. You can bring the changes back.", "Undone in {files} files. You can bring the changes back."],
+        pl: ["Cofnięto zmiany w {files} pliku. Możesz je przywrócić.", "Cofnięto zmiany w {files} plikach. Możesz je przywrócić.", "Cofnięto zmiany w {files} plikach. Możesz je przywrócić."],
+    }
+    redone(files) => plural {
+        en: ["Brought back in {files} file.", "Brought back in {files} files."],
+        pl: ["Przywrócono zmiany w {files} pliku.", "Przywrócono zmiany w {files} plikach.", "Przywrócono zmiany w {files} plikach."],
+    }
+    undo_is_undone => {
+        en: "The changes of this turn are undone.",
+        pl: "Zmiany z tej tury są cofnięte.",
+    }
+    undo_unsure(files) => plural {
+        en: ["{files} file may not come from the agent, so it isn’t checked.", "{files} files may not come from the agent, so they aren’t checked."],
+        pl: ["{files} plik może nie pochodzić od agenta, więc nie jest zaznaczony.", "{files} pliki mogą nie pochodzić od agenta, więc nie są zaznaczone.", "{files} plików może nie pochodzić od agenta, więc nie są zaznaczone."],
+    }
+    undo_stopped(files) => plural {
+        en: ["{files} file stays as it is. Select it to see why.", "{files} files stay as they are. Select one to see why."],
+        pl: ["{files} plik zostanie bez zmian. Wybierz go, aby zobaczyć powód.", "{files} pliki zostaną bez zmian. Wybierz plik, aby zobaczyć powód.", "{files} plików zostanie bez zmian. Wybierz plik, aby zobaczyć powód."],
+    }
+    undo_unrecorded(files) => plural {
+        en: ["{files} file wasn’t recorded because it is too large or may hold a secret.", "{files} files weren’t recorded because they are too large or may hold a secret."],
+        pl: ["{files} plik nie został zapisany, bo jest za duży albo może zawierać sekret.", "{files} pliki nie zostały zapisane, bo są za duże albo mogą zawierać sekret.", "{files} plików nie zostało zapisanych, bo są za duże albo mogą zawierać sekret."],
+    }
+    undo_head_moved => {
+        en: "Commits and branch switches from this turn stay.",
+        pl: "Commity i zmiany gałęzi z tej tury zostaną.",
+    }
+    undo_talk => {
+        en: "Only files change. The conversation stays, and the agent isn’t told.",
+        pl: "Zmienią się tylko pliki. Rozmowa zostanie, a agent nie dostanie informacji o cofnięciu.",
+    }
+    undo_unsaved(file) => {
+        en: "{file} has unsaved text. Save or discard it first.",
+        pl: "{file} ma niezapisany tekst. Najpierw go zapisz albo odrzuć.",
+    }
+    undo_at_work => {
+        en: "The agent is working in this repository. Undo the changes when it finishes, or stop it first.",
+        pl: "Agent pracuje w tym repozytorium. Cofnij zmiany, gdy skończy, albo najpierw go zatrzymaj.",
+    }
+    undo_file_changed => {
+        en: "This file changed after the turn. It stays as it is, so nothing gets lost.",
+        pl: "Ten plik zmienił się po tej turze. Zostanie bez zmian, żeby nic nie zginęło.",
+    }
+    undo_file_staged => {
+        en: "The change is in the Git index. Unstage the file first to undo it.",
+        pl: "Zmiana jest w indeksie Git. Aby ją cofnąć, najpierw usuń plik z indeksu.",
+    }
+    undo_file_unrecorded => {
+        en: "The state before the turn isn’t known for sure. The file stays as it is.",
+        pl: "Stan sprzed tury nie jest pewny. Plik zostanie bez zmian.",
+    }
+    undo_file_filtered => {
+        en: "This repository converts the file with a Git filter. It stays as it is.",
+        pl: "To repozytorium przetwarza ten plik filtrem Git. Zostanie bez zmian.",
+    }
+    undo_file_other => {
+        en: "This can’t be undone here. It stays as it is.",
+        pl: "Tego nie można tu cofnąć. Zostanie bez zmian.",
+    }
+    undo_file_edited => {
+        en: "You also saved this file during the turn. Undoing removes your changes from that time too.",
+        pl: "Ten plik był też zapisany przez Ciebie w czasie tury. Cofnięcie usunie również te zmiany.",
+    }
+    undo_file_unreported => {
+        en: "The agent didn’t report this change. It may come from a command, another program or you.",
+        pl: "Agent nie zgłosił tej zmiany. Może pochodzić z polecenia, innego programu albo od Ciebie.",
+    }
+    undo_cut(files) => plural {
+        en: ["An undo was interrupted. It covers {files} file.", "An undo was interrupted. It covers {files} files."],
+        pl: ["Cofanie zostało przerwane. Obejmuje {files} plik.", "Cofanie zostało przerwane. Obejmuje {files} pliki.", "Cofanie zostało przerwane. Obejmuje {files} plików."],
+    }
+    undo_finish => {
+        en: "Finish",
+        pl: "Dokończ",
+    }
+    undo_reverse => {
+        en: "Put files back",
+        pl: "Przywróć pliki",
+    }
+    undo_settled => {
+        en: "Done. All files are in order.",
+        pl: "Gotowe. Wszystkie pliki są w porządku.",
+    }
+    undo_kept(files) => {
+        en: "These files changed in the meantime and stay as they are: {files}",
+        pl: "Te pliki zmieniły się w międzyczasie i zostają bez zmian: {files}",
+    }
     changes_nowhere => {
         en: "This folder isn’t in a Git repository, or Git isn’t installed.",
         pl: "Ten folder nie jest w repozytorium Git albo Git nie jest zainstalowany.",

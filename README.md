@@ -67,6 +67,10 @@ The list updates by itself. Use the arrow keys to move, Enter to open the file a
 Click the branch name to switch to another branch or to create one from the name you type. Uncommitted changes go along. If they would be overwritten, nothing changes and the app names the files.
 The branch can’t be changed while an agent works in the repository.
 
+In a Git repository, a button under each answer shows the files that changed during that turn and undoes the changes you pick.
+Files changed later are left alone, your index, branch, and history stay as they are, and an undo can be reversed.
+The states before and after a turn are kept in hidden references under `refs/better-code/checkpoints`. `git push --mirror` would send them too.
+
 To commit, check the files, write a message and click **Commit** (or press Ctrl+Enter / ⌘Enter). Only the checked files are committed, as they are on disk, and whatever else you staged stays staged.
 **Push** shows the commits and where they go, and sends them after you confirm. Better Code never force-pushes and uses the sign-in that Git already has.
 

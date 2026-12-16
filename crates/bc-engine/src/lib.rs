@@ -1,5 +1,6 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
 pub mod attachments;
+pub mod checkpoints;
 pub mod error;
 pub mod files;
 pub mod language;
@@ -37,6 +38,7 @@ use tokio::{
 use tracing::{info, warn};
 
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
+pub use checkpoints::{Checkpoint, Checkpoints, Interrupted, Kept, Obstacle, Planned, UndoPlan};
 pub use files::{
     FileAction, FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark,
     GitView, LineBreak, NotReplaced, PreviewFrame, PreviewImage, ProjectFiles, Replacement,
@@ -374,6 +376,8 @@ pub enum Event {
     /// `None` when it was cancelled.
     PermissionResolved(RunId, u64, Option<String>),
     Finished(RunId, AgentOutcome),
+    /// What the turn changed in the project. Follows its end.
+    Checkpoint(Checkpoint),
     /// The queue was paused or resumed, or could not go on.
     Queue(Queue),
     /// The next queued message became a turn; it is already stored.
@@ -413,6 +417,8 @@ pub struct EngineHandle {
     providers: Option<Arc<dyn Providers>>,
     files: Option<Arc<dyn ProjectFiles>>,
     repository: Option<Arc<dyn Repository>>,
+    checkpoints: Option<Arc<dyn Checkpoints>>,
+    saved: checkpoints::Saved,
     attachments: Option<Arc<dyn Attachments>>,
     languages: Option<Arc<dyn Languages>>,
     /// Set when the application quits: no queue starts another turn.
@@ -428,6 +434,8 @@ impl EngineHandle {
             providers: None,
             files: None,
             repository: None,
+            checkpoints: None,
+            saved: Default::default(),
             attachments: None,
             languages: None,
             closing: Arc::default(),
@@ -502,6 +510,14 @@ impl EngineHandle {
         action: FileAction,
     ) -> BoxFuture<'static, Result<()>> {
         let files = self.file_ops();
+        if !matches!(action, FileAction::Inspect) {
+            self.saved.add(&root, &path);
+        }
+        match &action {
+            FileAction::Rename(name) => self.saved.add(&root, &path.with_file_name(name)),
+            FileAction::CreateFile(name) => self.saved.add(&root, &path.join(name)),
+            _ => {}
+        }
         self.on_runtime(Box::pin(
             async move { files?.change(root, path, action).await },
         ))
@@ -534,7 +550,9 @@ impl EngineHandle {
         expected: Option<FileRevision>,
     ) -> BoxFuture<'static, Result<FileWrite>> {
         let files = self.file_ops();
+        let saved = self.saved.clone();
         self.on_runtime(Box::pin(async move {
+            saved.add(&root, &path);
             files?.write(root, path, text, format, expected).await
         }))
     }
@@ -546,6 +564,9 @@ impl EngineHandle {
         changes: Vec<Replacement>,
     ) -> BoxFuture<'static, Result<Result<(), NotReplaced>>> {
         let files = self.file_ops();
+        for change in &changes {
+            self.saved.add(&root, &change.path);
+        }
         self.on_runtime(Box::pin(async move {
             Ok(files::replace_all(&*files?, root, changes).await)
         }))
@@ -846,6 +867,7 @@ impl EngineHandle {
         let driver = self.driver.clone();
         let store = self.store.clone();
         let attachments = self.attachments.clone();
+        let (checkpoints, saved) = (self.checkpoints.clone(), self.saved.clone());
         info!(
             event = "session.opening",
             provider = profile.id,
@@ -901,6 +923,8 @@ impl EngineHandle {
                     to_driver,
                     closing,
                     attachments,
+                    checkpoints,
+                    saved,
                 },
                 prompts,
                 controls,
@@ -1051,6 +1075,8 @@ impl Session {
             return false;
         }
         match event {
+            // Of any turn, also one before the current one.
+            Event::Checkpoint(_) => return true,
             Event::Ready(_) => self.ready = true,
             Event::Started(id)
             | Event::Usage(Some(id), _)

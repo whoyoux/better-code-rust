@@ -130,7 +130,7 @@ impl FilePanel {
     }
 
     /// An agent must not find other files in the middle of its work.
-    fn branch_taken(&self) -> bool {
+    pub(crate) fn branch_taken(&self) -> bool {
         let up = self.branches.known.as_ref().map_or(0, |known| known.up);
         taken(&self.root, up, &self.branches.at_work)
     }

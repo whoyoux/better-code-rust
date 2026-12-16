@@ -108,7 +108,7 @@ async fn ask(git: &Path, directory: &Path, args: &[&str]) -> Result<Option<Strin
 }
 
 /// A merge or another operation that Git finishes as a whole.
-async fn in_progress(git: &Path, directory: &Path) -> Result<bool> {
+pub(super) async fn in_progress(git: &Path, directory: &Path) -> Result<bool> {
     for name in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",

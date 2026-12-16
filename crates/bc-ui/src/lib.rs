@@ -239,6 +239,9 @@ struct Turn {
     shown_whole: HashSet<usize>,
     /// The user opened or folded something in it.
     touched: bool,
+    run: Option<bc_core::RunId>,
+    /// What it changed in the project, when that was recorded.
+    checkpoint: Option<bc_engine::Checkpoint>,
 }
 
 /// A stretch of the answer, from byte `start` to the next part.
@@ -337,6 +340,8 @@ impl Turn {
             fresh_session: false,
             shown_whole: HashSet::new(),
             touched: false,
+            run: None,
+            checkpoint: None,
         }
     }
 
@@ -396,6 +401,8 @@ impl Turn {
             fresh_session: false,
             shown_whole: HashSet::new(),
             touched: false,
+            run: Some(run.id),
+            checkpoint: run.checkpoint,
         }
     }
 
@@ -714,6 +721,28 @@ impl Chat {
         }
     }
 
+    /// What a turn changed. The next one may have begun already.
+    fn recorded(
+        &mut self,
+        checkpoint: bc_engine::Checkpoint,
+        current: Option<bc_core::RunId>,
+        cx: &mut App,
+    ) {
+        let current = current == Some(checkpoint.run);
+        let last = self.turns.len().checked_sub(1).filter(|_| current);
+        if let Some(at) = self.turns.number(checkpoint.run).or(last)
+            && let Some(turn) = self.turns.get_mut(at)
+        {
+            turn.checkpoint = Some(checkpoint);
+            self.remeasure(at, cx);
+        }
+    }
+
+    fn remeasure(&self, at: usize, cx: &mut App) {
+        self.scroll
+            .update(cx, |s, cx| s.remeasure_items(at..at + 1, cx));
+    }
+
     /// Shows a turn that has just been handed over to be sent.
     fn begin(&mut self, text: String, attachments: Vec<bc_engine::Attachment>, cx: &mut App) {
         let mut turn = Turn::new(text, cx);
@@ -827,9 +856,14 @@ impl Chat {
             _ => {}
         }
         let count = self.turns.len();
+        let current = session.current().map(|run| run.id);
+        if let Event::Checkpoint(checkpoint) = event {
+            return self.recorded(checkpoint, current, cx);
+        }
         let Some(turn) = self.turns.last_mut() else {
             return;
         };
+        turn.run = turn.run.or(current);
         match event {
             Event::Usage(_, update) => usage::apply(turn, &mut self.context, update),
             Event::Quota(..) => return,
@@ -863,6 +897,7 @@ impl Chat {
             }
             Event::Started(_)
             | Event::Options(_)
+            | Event::Checkpoint(_)
             | Event::Offered(_)
             | Event::Changed(..)
             | Event::Queue(_)
@@ -1678,7 +1713,57 @@ impl Workspace {
             this.show_languages(cx);
         })
         .detach();
+        cx.subscribe(&panel, |this, _, undone: &changes::undo::Undone, cx| {
+            for chat in &mut this.chats {
+                let Some(at) = chat.turns.number(undone.0) else {
+                    continue;
+                };
+                let turn = chat.turns.get_mut(at);
+                if let Some(checkpoint) = turn.and_then(|turn| turn.checkpoint.as_mut()) {
+                    checkpoint.undone = undone.1;
+                }
+                chat.remeasure(at, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         self.files = Some(panel);
+    }
+
+    /// Shows the changes of a turn in the file panel.
+    fn open_turn(&mut self, key: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats[self.active].key != key {
+            return;
+        }
+        let Some(turn) = self.chats[self.active].turns.get(at) else {
+            return;
+        };
+        let Some(checkpoint) = turn.checkpoint.clone() else {
+            return;
+        };
+        let reported = turn
+            .tools
+            .iter()
+            .flat_map(|used| &used.call.content)
+            .filter_map(|content| match content {
+                bc_engine::ToolContent::Diff { path, .. } => Some(path.replace('\\', "/")),
+                bc_engine::ToolContent::Text(_) => None,
+            })
+            .collect();
+        if !self.files_open {
+            self.toggle_files(cx);
+        }
+        self.sync_files(cx);
+        let folder = self.chat_folder(&self.chats[self.active]);
+        if let Some(panel) = &self.files {
+            panel.update(cx, |panel, cx| {
+                // Unsaved text of another project keeps its panel.
+                if Some(&panel.root) == folder.as_ref() {
+                    panel.open_turn(checkpoint, reported, window, cx);
+                }
+            });
+        }
+        cx.notify();
     }
 
     fn refresh_files(&mut self, key: usize, cx: &mut Context<Self>) {

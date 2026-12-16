@@ -181,6 +181,12 @@ impl<T> Timeline<T> {
 }
 
 impl Timeline {
+    /// The number of the turn with this run, if it is in memory.
+    pub(crate) fn number(&self, run: bc_core::RunId) -> Option<usize> {
+        let found = |turn: &Option<Turn>| turn.as_ref().is_some_and(|turn| turn.run == Some(run));
+        self.turns.iter().rposition(found)
+    }
+
     /// Cost of all turns by currency, also of those not in memory.
     pub(crate) fn spent(&self) -> std::collections::BTreeMap<&str, i64> {
         let mut totals = std::collections::BTreeMap::<&str, i64>::new();
