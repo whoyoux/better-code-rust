@@ -18,6 +18,7 @@ mod identity;
 mod language;
 mod languages;
 mod menus;
+mod names;
 mod queue;
 mod settings;
 mod suggest;
@@ -58,7 +59,15 @@ use timeline::{TURN_HEIGHT, Timeline};
 
 actions!(
     better_code,
-    [NewChat, OpenFolder, OpenSettings, SaveFile, ToggleFiles]
+    [
+        NewChat,
+        OpenFolder,
+        OpenSettings,
+        SaveFile,
+        ToggleFiles,
+        RenameChat,
+        PinChat
+    ]
 );
 
 /// The code editor has the keyboard.
@@ -154,7 +163,14 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             } else {
                 ("ctrl-k ctrl-i", "alt-left", "ctrl-shift-space")
             };
+            let (rename, pin) = if cfg!(target_os = "macos") {
+                ("cmd-shift-r", "cmd-shift-p")
+            } else {
+                ("ctrl-shift-r", "ctrl-shift-p")
+            };
             cx.bind_keys([
+                KeyBinding::new(rename, RenameChat, None),
+                KeyBinding::new(pin, PinChat, None),
                 KeyBinding::new(new, NewChat, None),
                 KeyBinding::new(open, OpenFolder, None),
                 KeyBinding::new(settings, OpenSettings, None),
@@ -511,6 +527,10 @@ struct Chat {
     updated_at: Option<bc_engine::Millis>,
     /// Title from the database of a chat from an earlier run.
     saved_title: Option<String>,
+    /// The user's own name, shown instead of any title.
+    name: Option<String>,
+    /// When it was pinned to the top of the list.
+    pinned: Option<bc_engine::Millis>,
     history: History,
     profile: Profile,
     /// Mode, model and effort of this thread: the ones in effect, or the ones
@@ -548,6 +568,8 @@ impl Chat {
             fresh_on_send: false,
             updated_at: None,
             saved_title: None,
+            name: None,
+            pinned: None,
             history: History::Ready,
             profile,
             picks: Picks::default(),
@@ -580,6 +602,8 @@ impl Chat {
             picks: info.picks,
             updated_at: Some(info.updated_at),
             saved_title: Some(info.title),
+            name: info.name,
+            pinned: info.pinned,
             history: History::NotLoaded,
             ..Self::new(key, profile, cx)
         }
@@ -599,7 +623,7 @@ impl Chat {
     }
 
     fn title(&self) -> String {
-        if let Some(title) = &self.saved_title {
+        if let Some(title) = self.name.as_ref().or(self.saved_title.as_ref()) {
             return title.clone();
         }
         let draft = self.draft.trim().lines().next();
@@ -975,6 +999,7 @@ struct Workspace {
     updates: updates::UpdatesUi,
     drafts: drafts::Drafts,
     suggest: suggest::Suggest,
+    renaming: Option<names::Renaming>,
     _subscriptions: [Subscription; 7],
 }
 
@@ -1167,6 +1192,7 @@ impl Workspace {
             color_mode: startup.color_mode,
             drafts,
             suggest: Default::default(),
+            renaming: None,
             _subscriptions: [
                 subscription,
                 search_subscription,
@@ -1577,6 +1603,12 @@ impl Workspace {
         self.open_menu = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
+    }
+
+    /// A chat that works, or has messages it will send, stays in the list.
+    fn can_close(&self, index: usize) -> bool {
+        let chat = &self.chats[index];
+        !chat.busy() && !chat.queue_live() && (chat.started() || self.chats.len() > 1)
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

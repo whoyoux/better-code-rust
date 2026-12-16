@@ -98,6 +98,8 @@ fn main() -> Result<()> {
         id: ThreadId(1),
         profile: "Claude Code".into(),
         title: "A long conversation".into(),
+        name: None,
+        pinned: None,
         updated_at: bc_engine::store::now(),
         project: None,
         agent_session: None,

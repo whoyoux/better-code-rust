@@ -890,6 +890,24 @@ impl EngineHandle {
         self.closing.store(true, Ordering::SeqCst);
     }
 
+    /// Names a chat, or shows its title again.
+    pub fn name_thread(
+        &self,
+        thread: ThreadId,
+        name: Option<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::NameThread(thread, name)]))
+    }
+
+    /// Pins a chat to the top of the list, or lets it go.
+    pub fn pin_thread(
+        &self,
+        thread: ThreadId,
+        at: Option<Millis>,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::PinThread(thread, at)]))
+    }
+
     /// Hides the thread from the list. Its turns stay stored.
     pub fn archive(&self, thread: ThreadId) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::ArchiveThread(thread)]))

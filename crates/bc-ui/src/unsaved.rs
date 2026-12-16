@@ -80,7 +80,7 @@ impl Workspace {
     }
 
     /// Chats are found again by key: the list can change during the question.
-    fn index_of(&self, key: usize) -> Option<usize> {
+    pub(crate) fn index_of(&self, key: usize) -> Option<usize> {
         self.chats.iter().position(|chat| chat.key == key)
     }
 

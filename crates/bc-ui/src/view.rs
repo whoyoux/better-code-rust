@@ -11,6 +11,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Enter, Escape, IndentInline, Input, MoveDown, MoveUp, Textarea},
+    menu::ContextMenuExt as _,
     message_scroller::MessageScroller,
     popover::Popover,
     tooltip::Tooltip,
@@ -70,13 +71,35 @@ impl Workspace {
         };
         // Groups in order of their most recent chat; chats newest first.
         let mut groups: Vec<(Option<PathBuf>, Vec<usize>)> = Vec::new();
+        let mut pinned: Vec<usize> = Vec::new();
         for i in (0..self.chats.len()).rev() {
+            if self.chats[i].pinned.is_some() {
+                pinned.push(i);
+                continue;
+            }
             let project = self.chats[i].project.clone();
             match groups.iter_mut().find(|(key, _)| *key == project) {
                 Some((_, members)) => members.push(i),
                 None => groups.push((project, vec![i])),
             }
         }
+        pinned.sort_by_key(|&i| self.chats[i].pinned);
+        let pinned = (!pinned.is_empty()).then(|| {
+            v_flex()
+                .gap_px()
+                .child(
+                    h_flex()
+                        .h(px(32.))
+                        .px_1p5()
+                        .gap_1p5()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text.opacity(0.9))
+                        .child(Icon::new(Glyph::Pin).small().text_color(p.secondary_label))
+                        .child(t::pinned_chats()),
+                )
+                .children(pinned.into_iter().map(|i| self.thread_row(i, &p, cx)))
+        });
         let group = |(index, (project, members)): (usize, (Option<PathBuf>, Vec<usize>))| {
             let collapsed = self.collapsed.contains(&project);
             let count = members.len();
@@ -205,6 +228,7 @@ impl Workspace {
                     .min_h_0()
                     .gap_3()
                     .overflow_y_scroll()
+                    .children(pinned)
                     .children(groups.into_iter().enumerate().map(group)),
             )
             .children(self.update_pill(cx))
@@ -239,8 +263,9 @@ impl Workspace {
     fn thread_row(&self, i: usize, p: &Palette, cx: &Context<Self>) -> impl IntoElement {
         let chat = &self.chats[i];
         let selected = i == self.active;
-        let can_close =
-            !chat.busy() && !chat.queue_live() && (chat.started() || self.chats.len() > 1);
+        let can_close = self.can_close(i);
+        let key = chat.key;
+        let view = cx.weak_entity();
         let group: SharedString = format!("thread-{}", chat.key).into();
         h_flex()
             .id(("chat", chat.key))
@@ -266,7 +291,29 @@ impl Workspace {
                     .justify_center()
                     .child(model_mark(chat.profile.name, chat.model(), 14., p)),
             )
-            .child(div().flex_1().min_w_0().truncate().child(chat.title()))
+            .child(self.name_input(key, cx).unwrap_or_else(|| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(chat.title())
+                    .into_any_element()
+            }))
+            // Away from its project in the list.
+            .when_some(
+                chat.folder_name().filter(|_| chat.pinned.is_some()),
+                |s, folder| {
+                    s.child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(80.))
+                            .truncate()
+                            .text_xs()
+                            .text_color(p.secondary_label)
+                            .child(folder),
+                    )
+                },
+            )
             .when(!selected && chat.has_draft(), |s| {
                 s.child(
                     div()
@@ -327,6 +374,7 @@ impl Workspace {
                     }),
             )
             .on_click(cx.listener(move |this, _, w, cx| this.ask_show(i, w, cx)))
+            .context_menu(move |menu, _, cx| names::menu(menu, &view, key, cx))
     }
 
     /// The project's icon file or monogram; icon lookups are cached per folder.
@@ -1316,6 +1364,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.open_folder(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(None, cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_files(cx)))
+            .on_action(cx.listener(|this, _: &RenameChat, w, cx| {
+                this.rename_chat(this.chats[this.active].key, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PinChat, _, cx| {
+                this.pin_chat(this.chats[this.active].key, cx);
+            }))
             .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<files::Edge>, window, cx| {

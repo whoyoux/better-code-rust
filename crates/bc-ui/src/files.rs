@@ -43,7 +43,7 @@ pub(crate) const CHAT_MIN: f32 = 300.;
 const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
 
-mod menu;
+pub(crate) mod menu;
 pub(crate) mod preview;
 use gpui_kit::component::{input::Input, menu::ContextMenuExt as _};
 use menu::{Command, Edit};

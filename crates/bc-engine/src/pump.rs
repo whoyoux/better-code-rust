@@ -322,6 +322,8 @@ impl Pump {
                             id: self.thread,
                             profile: self.profile.to_owned(),
                             title: title(&prompt.text, &prompt.attachments),
+                            name: None,
+                            pinned: None,
                             updated_at: now(),
                             project: self.project.clone(),
                             agent_session: None,

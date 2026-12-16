@@ -6,6 +6,8 @@ fn thread(id: u128, title: &str, at: i64) -> ThreadInfo {
         id: ThreadId(id),
         profile: "Claude Code".into(),
         title: title.into(),
+        name: None,
+        pinned: None,
         updated_at: at,
         project: None,
         agent_session: None,
@@ -1499,4 +1501,54 @@ fn sending_forgets_the_draft_it_was_but_not_the_next_one() {
     keep(draft(1, "Archived", Vec::new()));
     block(store.commit(vec![Change::ArchiveThread(ThreadId(1))])).unwrap();
     assert!(drafts().is_empty());
+}
+
+#[test]
+fn version_18_keeps_its_chats_and_takes_names_and_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut old = Connection::open(dir.path().join("state.db")).unwrap();
+        let tx = old.transaction().unwrap();
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(18) {
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index as i32 + 1)
+                .unwrap();
+        }
+        tx.execute_batch(
+            "INSERT INTO threads (id, profile, title, created_at, updated_at)
+             VALUES ('00000000000000000000000000000001', 'Claude Code', 'Old', 1, 1);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let labels = |store: &SqliteStore, id: u128| {
+        let threads = block(store.threads()).unwrap();
+        let found = threads.into_iter().find(|t| t.id == ThreadId(id)).unwrap();
+        (found.title, found.name, found.pinned)
+    };
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(labels(&store, 1), ("Old".into(), None, None));
+    let (one, two) = (ThreadId(1), ThreadId(2));
+    block(store.commit(vec![
+        Change::NameThread(one, Some("Zażółć 🦀".into())),
+        Change::PinThread(one, Some(7)),
+        // Named before its first turn reached the store.
+        Change::NameThread(two, Some("Early".into())),
+    ]))
+    .unwrap();
+    block(store.commit(vec![start(2, 20, "First message", 200)])).unwrap();
+    block(store.commit(vec![start(1, 21, "Later message", 300)])).unwrap();
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(
+        labels(&store, 1),
+        ("Old".into(), Some("Zażółć 🦀".into()), Some(7))
+    );
+    assert_eq!(labels(&store, 2).1.as_deref(), Some("Early"));
+    block(store.commit(vec![
+        Change::NameThread(one, None),
+        Change::PinThread(one, None),
+    ]))
+    .unwrap();
+    assert_eq!(labels(&store, 1), ("Old".into(), None, None));
 }

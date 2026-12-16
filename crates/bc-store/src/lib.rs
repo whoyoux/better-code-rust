@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 18;
+const SCHEMA: i32 = 19;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -235,6 +235,14 @@ CREATE TABLE unsaved_files (
     revision BLOB CHECK (revision IS NULL OR length(revision) = 32),
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (root, path)
+) STRICT;
+"#,
+    // Apart from `threads`: a chat can be named before its first turn is stored.
+    r#"
+CREATE TABLE thread_labels (
+    thread_id TEXT PRIMARY KEY,
+    name TEXT,
+    pinned_at INTEGER
 ) STRICT;
 "#,
 ];
@@ -776,6 +784,20 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             pause_queue(tx, &id_text(thread.0), PauseReason::Archived)?;
         }
         Change::PauseQueue(thread, reason) => pause_queue(tx, &id_text(thread.0), reason)?,
+        Change::NameThread(thread, name) => {
+            tx.execute(
+                "INSERT INTO thread_labels (thread_id, name) VALUES (?1, ?2)
+                 ON CONFLICT (thread_id) DO UPDATE SET name = ?2",
+                params![id_text(thread.0), name],
+            )?;
+        }
+        Change::PinThread(thread, at) => {
+            tx.execute(
+                "INSERT INTO thread_labels (thread_id, pinned_at) VALUES (?1, ?2)
+                 ON CONFLICT (thread_id) DO UPDATE SET pinned_at = ?2",
+                params![id_text(thread.0), at],
+            )?;
+        }
     }
     Ok(())
 }
@@ -1213,7 +1235,8 @@ impl StateStore for SqliteStore {
         self.call(|connection| {
             let mut query = connection.prepare_cached(
                 "SELECT id, profile, title, updated_at, project, agent_session, mode, model, effort,
-                 context_used, context_size FROM threads
+                 context_used, context_size, name, pinned_at FROM threads
+                 LEFT JOIN thread_labels ON thread_id = id
                  WHERE archived_at IS NULL ORDER BY updated_at DESC",
             )?;
             let rows = query.query_map([], |row| {
@@ -1221,6 +1244,8 @@ impl StateStore for SqliteStore {
                     id: ThreadId(parse_id(&row.get::<_, String>(0)?)?),
                     profile: row.get(1)?,
                     title: row.get(2)?,
+                    name: row.get(11)?,
+                    pinned: row.get(12)?,
                     updated_at: row.get(3)?,
                     project: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
                     agent_session: row.get(5)?,

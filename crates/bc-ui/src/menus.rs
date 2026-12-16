@@ -1,6 +1,8 @@
 //! The macOS menu bar and its shortcuts (DSK-06). Other systems have no
 //! application menu; their window shortcuts come from the window manager.
-use super::{NewChat, OpenFolder, OpenSettings, SaveFile, unsaved::leave_window};
+use super::{
+    NewChat, OpenFolder, OpenSettings, PinChat, RenameChat, SaveFile, unsaved::leave_window,
+};
 use bc_i18n::ui as t;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
@@ -66,6 +68,9 @@ fn menus() -> [Menu; 4] {
             vec![
                 MenuItem::action(t::menu_new_chat(), NewChat),
                 MenuItem::action(t::menu_open_folder(), OpenFolder),
+                MenuItem::separator(),
+                MenuItem::action(t::menu_rename_chat(), RenameChat),
+                MenuItem::action(t::menu_pin_chat(), PinChat),
                 MenuItem::separator(),
                 MenuItem::action(t::menu_save(), SaveFile),
                 MenuItem::action(t::menu_close_window(), CloseWindow),

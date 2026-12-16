@@ -50,6 +50,8 @@
 //!
 //! `BC_UI_DRAFTS` kills the program over unsaved text, see `visual/drafts.rs`.
 //!
+//! `BC_UI_NAMES` names and pins a chat, see `visual/names.rs`.
+//!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
@@ -83,6 +85,7 @@ mod edge;
 mod edit;
 mod hints;
 mod long;
+mod names;
 mod suggest;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
@@ -432,6 +435,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_DRAFTS") {
             drafts::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_NAMES") {
+            names::drive(view, step, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_SUGGEST").is_some() {

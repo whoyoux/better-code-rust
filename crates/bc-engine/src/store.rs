@@ -85,7 +85,12 @@ pub struct ThreadInfo {
     pub id: ThreadId,
     /// Agent profile name, e.g. "Claude Code".
     pub profile: String,
+    /// Made from the first message.
     pub title: String,
+    /// The user's own name, shown instead of the title.
+    pub name: Option<String>,
+    /// When the chat was pinned to the top of the list.
+    pub pinned: Option<Millis>,
     pub updated_at: Millis,
     /// Project folder; `None` for a chat in its own scratch directory.
     pub project: Option<std::path::PathBuf>,
@@ -257,6 +262,11 @@ pub enum Change {
         status: RunStatus,
         at: Millis,
     },
+    /// The user's own name of a chat; `None` shows its title again. The first
+    /// turn may still be on its way to the store.
+    NameThread(ThreadId, Option<String>),
+    /// Keeps a chat at the top of the list since then.
+    PinThread(ThreadId, Option<Millis>),
     /// What a turn changed in the project.
     Checkpoint(crate::Checkpoint),
     /// The changes of a turn were taken back, or brought back again. No-op
@@ -382,6 +392,7 @@ struct Memory {
     costs: std::collections::HashMap<ThreadId, Cost>,
     disabled: Vec<String>,
     queues: std::collections::HashMap<ThreadId, Queue>,
+    labels: std::collections::HashMap<ThreadId, (Option<String>, Option<Millis>)>,
     drafts: Vec<Draft>,
     unsaved: Vec<UnsavedFile>,
     fail: bool,
@@ -635,6 +646,12 @@ impl StateStore for MemoryStore {
                         }
                         Self::pause(&mut memory, id, PauseReason::Archived);
                     }
+                    Change::NameThread(id, name) => {
+                        memory.labels.entry(id).or_default().0 = name;
+                    }
+                    Change::PinThread(id, at) => {
+                        memory.labels.entry(id).or_default().1 = at;
+                    }
                     Change::PauseQueue(thread, reason) => Self::pause(&mut memory, thread, reason),
                 }
             }
@@ -651,7 +668,14 @@ impl StateStore for MemoryStore {
                 .threads
                 .iter()
                 .filter(|(_, archived)| !archived)
-                .map(|(t, _)| t.clone())
+                .map(|(t, _)| {
+                    let (name, pinned) = memory.labels.get(&t.id).cloned().unwrap_or_default();
+                    ThreadInfo {
+                        name,
+                        pinned,
+                        ..t.clone()
+                    }
+                })
                 .collect();
             threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
             Ok(threads)

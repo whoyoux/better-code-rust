@@ -34,6 +34,29 @@ impl Edit {
     }
 }
 
+/// An item with its key on the right.
+pub(crate) fn hinted(label: &str, key: &str, danger: bool) -> PopupMenuItem {
+    let label = label.to_owned();
+    if key.is_empty() {
+        return PopupMenuItem::new(label);
+    }
+    let key = key.to_owned();
+    PopupMenuItem::element({
+        let label = label.clone();
+        move |_, cx| {
+            let p = palette(cx);
+            h_flex()
+                .w_full()
+                .justify_between()
+                .gap_3()
+                .when(danger, |s| s.text_color(p.error))
+                .child(label.clone())
+                .child(div().text_xs().text_color(p.text_muted).child(key.clone()))
+        }
+    })
+    .accessibility_label(label)
+}
+
 pub(super) fn build(
     mut menu: PopupMenu,
     view: WeakEntity<FilePanel>,
@@ -57,27 +80,7 @@ pub(super) fn build(
     let item = |label: &str, key: &str, command| {
         let view = view.clone();
         let target = target.clone();
-        let label = label.to_owned();
-        let key = key.to_owned();
-        let item = if key.is_empty() {
-            PopupMenuItem::new(label)
-        } else {
-            PopupMenuItem::element({
-                let label = label.clone();
-                move |_, cx| {
-                    let p = palette(cx);
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .gap_3()
-                        .when(command == Trash, |s| s.text_color(p.error))
-                        .child(label.clone())
-                        .child(div().text_xs().text_color(p.text_muted).child(key.clone()))
-                }
-            })
-            .accessibility_label(label)
-        };
-        let mut item = item.on_click(move |_, window, cx| {
+        let mut item = hinted(label, key, command == Trash).on_click(move |_, window, cx| {
             let view = view.clone();
             let target = target.clone();
             window.defer(cx, move |w, cx| {

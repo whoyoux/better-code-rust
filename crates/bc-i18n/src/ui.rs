@@ -535,6 +535,8 @@ messages! {
     menu_quit => { en: "Quit Better Code", pl: "Zakończ Better Code" }
     menu_file => { en: "File", pl: "Plik" }
     menu_open_folder => { en: "Open Folder…", pl: "Otwórz folder…" }
+    menu_rename_chat => { en: "Rename Chat", pl: "Zmień nazwę rozmowy" }
+    menu_pin_chat => { en: "Pin or Unpin Chat", pl: "Przypnij lub odepnij rozmowę" }
     menu_save => { en: "Save", pl: "Zapisz" }
     menu_close_window => { en: "Close Window", pl: "Zamknij okno" }
     menu_edit => { en: "Edit", pl: "Edycja" }
@@ -970,6 +972,10 @@ messages! {
         en: "Queue paused. {reason}",
         pl: "Kolejka wstrzymana. {reason}",
     }
+    rename_chat => { en: "Rename", pl: "Zmień nazwę" }
+    pin_chat => { en: "Pin to the top", pl: "Przypnij na górze" }
+    unpin_chat => { en: "Unpin", pl: "Odepnij" }
+    pinned_chats => { en: "Pinned", pl: "Przypięte" }
     archive_chat => { en: "Archive chat", pl: "Archiwizuj rozmowę" }
     no_project => { en: "No project", pl: "Bez projektu" }
     files_mac => { en: "Files (⌘⇧E)", pl: "Pliki (⌘⇧E)" }
