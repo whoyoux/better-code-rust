@@ -44,6 +44,7 @@ const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
 
 pub(crate) mod menu;
+pub(crate) mod pdf;
 pub(crate) mod preview;
 use gpui_kit::component::{input::Input, menu::ContextMenuExt as _};
 use menu::{Command, Edit};
@@ -468,6 +469,8 @@ impl FilePanel {
                         Ok(view) => {
                             if let bc_engine::FileView::Image(image) = &view {
                                 this.watch_image(path, image.bytes, image.modified, cx);
+                            } else if let bc_engine::FileView::Pdf { bytes, modified } = &view {
+                                this.watch_image(path, *bytes, *modified, cx);
                             }
                             this.arrived(view, window, cx);
                         }
@@ -521,15 +524,17 @@ impl FilePanel {
 
     /// Nothing is being read (visual test).
     #[cfg(feature = "visual-test")]
-    pub(crate) fn settled(&self) -> bool {
+    pub(crate) fn settled(&self, cx: &App) -> bool {
         !self.changing
             && (!self.changes.shown || self.changes_settled())
             && self.folders.contains_key("")
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
             && !self.reading
             && !self.document.as_ref().is_some_and(|document| {
-                if document.preview.is_some() && !document.source {
-                    return false;
+                match &document.preview {
+                    Some(crate::editor::Preview::Pdf(pdf)) => return !pdf.read(cx).settled(),
+                    Some(crate::editor::Preview::Image(_)) if !document.source => return false,
+                    _ => {}
                 }
                 let colors = document.open().and_then(|open| open.colors.as_ref());
                 colors.is_some_and(|colors| !colors.borrow().settled())

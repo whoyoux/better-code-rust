@@ -157,6 +157,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             theme::follow(startup.color_mode, cx.window_appearance(), cx);
             code::install(cx);
             editor::install(cx);
+            files::pdf::install(cx);
             terminal::install(cx);
             cx.set_global(hints::Languages::default());
             hints::Languages::load(&engine, cx);

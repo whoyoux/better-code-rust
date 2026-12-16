@@ -133,7 +133,7 @@ pub(super) fn drive(
             }
             macro_rules! settled {
                 () => {
-                    wait!("the file", |_, cx| panel(&view, cx).read(cx).settled())
+                    wait!("the file", |_, cx| panel(&view, cx).read(cx).settled(cx))
                 };
             }
             macro_rules! errors {
@@ -347,7 +347,7 @@ pub(super) fn drive(
                     .update(cx, |p, cx| p.press_usage(4, window, cx)));
                 wait!("a usage in another file", |_, cx| path(&view, cx).as_deref()
                     == Some("other.ts")
-                    && panel(&view, cx).read(cx).settled()
+                    && panel(&view, cx).read(cx).settled(cx)
                     && selected(&view, cx) == "area");
                 act!(|window, cx| panel(&view, cx).update(cx, |p, cx| {
                     p.close_usages(cx);
@@ -355,7 +355,7 @@ pub(super) fn drive(
                 }));
                 wait!("the way back", |_, cx| path(&view, cx).as_deref()
                     == Some("main.ts")
-                    && panel(&view, cx).read(cx).settled());
+                    && panel(&view, cx).read(cx).settled(cx));
                 errors!(0);
                 eprintln!("hints: usages");
 
@@ -452,7 +452,7 @@ pub(super) fn drive(
                 act!(|window, cx| panel(&view, cx)
                     .update(cx, |p, cx| p.press_undo(window, cx)));
                 wait!("the old name", |_, cx| text(&view, cx) == before);
-                wait!("the old files", |_, cx| panel(&view, cx).read(cx).settled());
+                wait!("the old files", |_, cx| panel(&view, cx).read(cx).settled(cx));
                 assert_eq!(disk("shapes.ts"), SHAPES);
                 assert_eq!(disk("other.ts"), OTHER);
                 errors!(0);
@@ -535,7 +535,7 @@ pub(super) fn drive(
             });
             wait!("the definition", |_, cx| panel(&view, cx)
                 .read(cx)
-                .settled()
+                .settled(cx)
                 && selected(&view, cx) == "area");
             act!(|window, cx| key(
                 if cfg!(target_os = "macos") {
@@ -548,7 +548,7 @@ pub(super) fn drive(
             ));
             wait!("the way back", |_, cx| path(&view, cx).as_deref()
                 == Some("main.ts")
-                && panel(&view, cx).read(cx).settled());
+                && panel(&view, cx).read(cx).settled(cx));
             eprintln!("hints: a definition in another file and back");
 
             // F12 into the library: read only, far down the file, with types.
@@ -561,7 +561,7 @@ pub(super) fn drive(
             });
             wait!("the library", |_, cx| path(&view, cx)
                 .is_some_and(|path| path.ends_with("lib.es5.d.ts"))
-                && panel(&view, cx).read(cx).settled()
+                && panel(&view, cx).read(cx).settled(cx)
                 && selected(&view, cx) == "toFixed");
             act!(draw);
             let place = act!(|window, cx| {
@@ -600,7 +600,7 @@ pub(super) fn drive(
             });
             wait!("the file again", |_, cx| path(&view, cx).as_deref()
                 == Some("main.ts")
-                && panel(&view, cx).read(cx).settled());
+                && panel(&view, cx).read(cx).settled(cx));
             errors!(1);
             // Switched off, nothing is left of it.
             act!(|_, cx| {

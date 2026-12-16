@@ -302,7 +302,10 @@ async fn present(directory: &Path, path: &str) -> Result<Side> {
             },
             FileView::Missing => Side::None,
             FileView::TooLarge => Side::TooLarge,
-            FileView::InvalidImage | FileView::ImageLimit | FileView::Binary => Side::Binary,
+            FileView::InvalidImage
+            | FileView::ImageLimit
+            | FileView::Pdf { .. }
+            | FileView::Binary => Side::Binary,
         })
     })
     .await

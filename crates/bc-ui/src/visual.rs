@@ -56,6 +56,7 @@
 //!
 //! `BC_UI_SEARCH` searches all chats and one, see `visual/search.rs`.
 //!
+//! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
@@ -93,6 +94,7 @@ mod edit;
 mod hints;
 mod long;
 mod names;
+mod pdf;
 mod search;
 mod suggest;
 mod terminal;
@@ -456,6 +458,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_SEARCH").is_some() {
             search::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_PDF").is_some() {
+            pdf::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_TERMINAL").is_some() {
@@ -937,7 +943,7 @@ fn save_when_loaded(
                 .all(|p| p.checking.is_none());
         let files = workspace.files.clone().filter(|_| workspace.files_open);
         let files_ready = match &files {
-            Some(panel) => panel.read(cx).settled(),
+            Some(panel) => panel.read(cx).settled(cx),
             None => !workspace.files_open,
         };
         if !ready || !files_ready {
@@ -984,7 +990,9 @@ fn save_when_loaded(
             if stage == 0 {
                 long::draw(window, cx);
                 let doc = panel.read(cx).document.as_ref().unwrap();
-                let picture = doc.preview.clone().expect("expected an image");
+                let Some(crate::editor::Preview::Image(picture)) = doc.preview.clone() else {
+                    fail("expected an image");
+                };
                 match mode.as_str() {
                     "source" => {
                         assert!(doc.open().is_some());
@@ -1022,16 +1030,9 @@ fn save_when_loaded(
                 return;
             }
             if mode == "animation"
-                && !panel
-                    .read(cx)
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .preview
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .advanced
+                && let Some(crate::editor::Preview::Image(picture)) =
+                    &panel.read(cx).document.as_ref().unwrap().preview
+                && !picture.read(cx).advanced
             {
                 save_when_loaded(view, output, window, cx);
                 return;

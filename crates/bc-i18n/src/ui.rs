@@ -78,6 +78,15 @@ messages! {
     image_show => { en: "Image", pl: "Obraz" }
     image_limit => { en: "Preview limit exceeded (32 MiB, 2 MiB for SVG, 8192 px per side, 24 million pixels across up to 300 frames).", pl: "Przekroczono limit podglądu (32 MiB, 2 MiB dla SVG, 8192 px na bok, 24 mln pikseli łącznie w maks. 300 klatkach)." }
     image_invalid => { en: "The image is damaged or its format is unsupported.", pl: "Obraz jest uszkodzony lub jego format nie jest obsługiwany." }
+    pdf_fit => { en: "Fit width", pl: "Do szerokości" }
+    pdf_find => { en: "Find in file", pl: "Znajdź w pliku" }
+    pdf_locked => { en: "This file needs a password. It is not saved.", pl: "Ten plik wymaga hasła. Nie jest ono zapisywane." }
+    pdf_password => { en: "Password", pl: "Hasło" }
+    pdf_password_wrong => { en: "Wrong password.", pl: "Nieprawidłowe hasło." }
+    pdf_open => { en: "Open", pl: "Otwórz" }
+    pdf_invalid => { en: "The PDF file is damaged or uses unsupported encryption.", pl: "Plik PDF jest uszkodzony lub używa nieobsługiwanego szyfrowania." }
+    pdf_too_large => { en: "The PDF file is larger than 256 MiB.", pl: "Plik PDF ma ponad 256 MiB." }
+    pdf_page_failed => { en: "This page cannot be shown.", pl: "Tej strony nie można pokazać." }
 
     tree_open => { en: "Open", pl: "Otwórz" }
     tree_external => { en: "Open in Default App", pl: "Otwórz w domyślnym programie" }

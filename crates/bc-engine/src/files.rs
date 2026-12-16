@@ -15,6 +15,11 @@ pub struct FileEntry {
 pub enum FileView {
     Text(FileText),
     Image(Box<PreviewImage>),
+    /// To be opened with [`ProjectFiles::open_pdf`].
+    Pdf {
+        bytes: u64,
+        modified: Option<std::time::SystemTime>,
+    },
     InvalidImage,
     ImageLimit,
     /// Not UTF-8 text.
@@ -120,6 +125,12 @@ pub trait ProjectFiles: Send + Sync {
         modified: Option<std::time::SystemTime>,
     ) -> BoxFuture<'static, Result<bool>>;
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>>;
+    fn open_pdf(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        password: Option<String>,
+    ) -> BoxFuture<'static, Result<crate::pdf::PdfOpen>>;
     /// Replaces the file at once and as a whole, if it still is `expected`.
     /// `None` expects no file and creates one.
     fn write(

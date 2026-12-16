@@ -15,6 +15,7 @@ pub const MAX_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
 
 mod changes;
 mod index;
+mod pdf;
 mod preview;
 mod project;
 pub use project::LocalFiles;

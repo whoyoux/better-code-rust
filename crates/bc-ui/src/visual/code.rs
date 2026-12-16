@@ -125,7 +125,7 @@ pub(super) fn drive(
                 view.read(cx)
                     .files
                     .as_ref()
-                    .is_none_or(|panel| panel.read(cx).settled())
+                    .is_none_or(|panel| panel.read(cx).settled(cx))
             };
             let step = std::env::var("BC_UI_CODE").unwrap_or_default();
             act!(|window, cx| set(false, window, cx));

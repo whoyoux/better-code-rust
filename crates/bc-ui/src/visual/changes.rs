@@ -174,7 +174,7 @@ pub(super) fn drive(
                     act!(|_, cx| panel(&view, cx).update(cx, |panel, cx| {
                         panel.pick_change($file, cx);
                     }));
-                    wait!($file, |_, cx| panel(&view, cx).read(cx).settled());
+                    wait!($file, |_, cx| panel(&view, cx).read(cx).settled(cx));
                     act!(|_, cx| shown(&view, cx).1)
                 }};
             }
@@ -222,13 +222,13 @@ pub(super) fn drive(
                 // Unsaved text in a file that the other branch has different.
                 act!(|_, cx| panel(&view, cx)
                     .update(cx, |panel, cx| panel.reveal("src/price.rs", cx)));
-                wait!("the file", |_, cx| panel(&view, cx).read(cx).settled());
+                wait!("the file", |_, cx| panel(&view, cx).read(cx).settled(cx));
                 act!(draw);
                 act!(|window, cx| write("// unsaved ", window, cx));
                 list!("main");
                 act!(|window, cx| key("enter", window, cx));
                 wait!("the main branch", |_, cx| branch(cx).as_deref() == Some("main")
-                    && panel(&view, cx).read(cx).settled()
+                    && panel(&view, cx).read(cx).settled(cx)
                     && with(&view, cx, |open| open.in_conflict()));
                 assert!(disk("src/price.rs").contains("= 8"));
                 assert!(act!(|_, cx| text(&view, cx))
@@ -417,7 +417,7 @@ pub(super) fn drive(
                 act!(|window, cx| panel(&view, cx).update(cx, |panel, cx| {
                     panel.fill_draft(&["src/order.rs"], message, window, cx);
                 }));
-                wait!("the difference", |_, cx| panel(&view, cx).read(cx).settled());
+                wait!("the difference", |_, cx| panel(&view, cx).read(cx).settled(cx));
                 stop!("picked");
                 // A hook refuses, and the message stays.
                 let hook = folder.join(".git/hooks/pre-commit");

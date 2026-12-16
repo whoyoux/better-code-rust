@@ -56,6 +56,8 @@ F2 selects the name without its extension. Press Enter to confirm or Escape to c
 Select a PNG, JPEG, WebP, GIF, SVG, BMP, TIFF or ICO file to preview it. Use Ctrl or ⌘ with the wheel to zoom, then drag to pan.
 **Fit** keeps small images at their original size. For SVG, **Source** opens the editor. Save changes before switching back to the image.
 Previews allow 32 MiB, 8192 pixels per side and 24 million pixels across at most 300 frames. SVG follows the 2 MiB text limit and loads no linked images.
+
+PDF files open in the same place, up to 256 MiB: zoom, fit to width, text selection and search (⌘F or Ctrl+F). A password is used once and never saved.
 Use the external app button for HEIC or files above those limits.
 
 Edit text files in the panel and save with Ctrl+S / ⌘S. The panel refreshes after each turn and after any tool call that might have written files.

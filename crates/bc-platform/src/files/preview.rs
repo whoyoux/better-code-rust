@@ -12,6 +12,9 @@ const SIDE: u32 = 8192;
 impl DocumentService {
     pub(super) fn preview(&self, path: &Path) -> io::Result<FileView> {
         let path = workspace_relative(path)?;
+        if let Some(pdf) = pdf::sniff(self, &path)? {
+            return Ok(pdf);
+        }
         let Some((bytes, stamp)) = self.read_limited(&path, BYTES)? else {
             return Ok(FileView::ImageLimit);
         };

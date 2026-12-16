@@ -144,6 +144,17 @@ impl ProjectFiles for LocalFiles {
         })
     }
 
+    fn open_pdf(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        password: Option<String>,
+    ) -> BoxFuture<'static, Result<bc_engine::pdf::PdfOpen>> {
+        Box::pin(blocking(move || {
+            super::pdf::open(&DocumentService::open(&root)?, &path, password)
+        }))
+    }
+
     fn write(
         &self,
         root: PathBuf,

@@ -4,6 +4,7 @@ pub mod checkpoints;
 pub mod error;
 pub mod files;
 pub mod language;
+pub mod pdf;
 pub mod providers;
 mod pump;
 mod queue;
@@ -563,6 +564,19 @@ impl EngineHandle {
     pub fn read_file(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
         let files = self.file_ops();
         self.on_runtime(Box::pin(async move { files?.read(root, path).await }))
+    }
+
+    /// The password is used once and kept nowhere.
+    pub fn open_pdf(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        password: Option<String>,
+    ) -> BoxFuture<'static, Result<pdf::PdfOpen>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(async move {
+            files?.open_pdf(root, path, password).await
+        }))
     }
 
     pub fn write_file(

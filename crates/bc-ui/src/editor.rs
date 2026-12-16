@@ -4,7 +4,7 @@
 use crate::{
     code::Language,
     diff::{Mark, diff, row},
-    files::{Attention, FilePanel, color, note, relative},
+    files::{Attention, FilePanel, color, note, pdf::PdfPreview, preview::FilePreview, relative},
     highlight::{Reader, factory},
     hints::{FindUsages, GoBack, Rename, ShowSignature},
     theme::{Palette, palette},
@@ -41,8 +41,24 @@ pub(crate) struct Document {
     /// The own folder of a file outside the project. It is only read.
     pub(crate) outside: Option<std::path::PathBuf>,
     pub(crate) shown: Shown,
-    pub(crate) preview: Option<Entity<crate::files::preview::FilePreview>>,
+    pub(crate) preview: Option<Preview>,
     pub(crate) source: bool,
+}
+
+/// What is shown instead of the text.
+#[derive(Clone)]
+pub(crate) enum Preview {
+    Image(Entity<FilePreview>),
+    Pdf(Entity<PdfPreview>),
+}
+
+impl Preview {
+    fn view(&self) -> AnyElement {
+        match self {
+            Self::Image(view) => view.clone().into_any_element(),
+            Self::Pdf(view) => view.clone().into_any_element(),
+        }
+    }
 }
 
 pub(crate) enum Shown {
@@ -244,8 +260,7 @@ impl FilePanel {
         let view = match view {
             FileView::Image(mut image) if !document.unsaved() => {
                 let text = image.source.take();
-                document.preview =
-                    Some(cx.new(|cx| crate::files::preview::FilePreview::new(*image, cx)));
+                document.preview = Some(Preview::Image(cx.new(|cx| FilePreview::new(*image, cx))));
                 self.focus = false;
                 if let Some(text) = text {
                     FileView::Text(text)
@@ -255,6 +270,23 @@ impl FilePanel {
                     cx.notify();
                     return;
                 }
+            }
+            FileView::Pdf { .. } if !document.unsaved() => {
+                let place = match &document.preview {
+                    Some(Preview::Pdf(old)) => old.read(cx).place(),
+                    _ => Default::default(),
+                };
+                let file = document.place(&self.root);
+                let engine = self.engine.clone();
+                let view = cx.new(|cx| PdfPreview::new(engine, file, place, window, cx));
+                if std::mem::take(&mut self.focus) {
+                    view.read(cx).focus_handle().focus(window, cx);
+                }
+                document.preview = Some(Preview::Pdf(view));
+                document.source = false;
+                document.shown = Shown::Loading;
+                cx.notify();
+                return;
             }
             FileView::Image(mut image) => {
                 image.source.take().map_or(FileView::Binary, FileView::Text)
@@ -673,7 +705,7 @@ impl FilePanel {
         let body = if let Some(preview) = &document.preview
             && !document.source
         {
-            preview.clone().into_any_element()
+            preview.view()
         } else {
             match &document.shown {
                 Shown::Loading => note(t::loading(), p).into_any_element(),
@@ -868,7 +900,7 @@ impl Shown {
             FileView::ImageLimit => t::image_limit,
             FileView::InvalidImage | FileView::Image(_) => t::image_invalid,
             FileView::Missing => t::file_missing,
-            FileView::Binary | FileView::Text(_) => t::binary_file,
+            FileView::Binary | FileView::Pdf { .. } | FileView::Text(_) => t::binary_file,
         })
     }
 }
@@ -926,6 +958,7 @@ impl Open {
             FileView::Binary
             | FileView::TooLarge
             | FileView::Image(_)
+            | FileView::Pdf { .. }
             | FileView::InvalidImage
             | FileView::ImageLimit => Disk::Other,
         };

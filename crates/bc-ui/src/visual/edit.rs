@@ -156,7 +156,7 @@ pub(super) fn drive(
             }
             macro_rules! settled {
                 () => {
-                    wait!("the file", |_, cx| panel(&view, cx).read(cx).settled())
+                    wait!("the file", |_, cx| panel(&view, cx).read(cx).settled(cx))
                 };
             }
             macro_rules! unsaved {
@@ -195,7 +195,7 @@ pub(super) fn drive(
                 let mut frames = Vec::new();
                 // Also counts what the window does between two frames.
                 let (mut before, mut pause) = (Instant::now(), 0f64);
-                while !act!(|_, cx| panel(&view, cx).read(cx).settled()) || frames.len() < 20 {
+                while !act!(|_, cx| panel(&view, cx).read(cx).settled(cx)) || frames.len() < 20 {
                     frames.push(act!(draw));
                     cx.background_executor()
                         .timer(Duration::from_millis(2))

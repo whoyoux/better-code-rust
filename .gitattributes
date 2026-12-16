@@ -10,3 +10,4 @@
 Cargo.lock text eol=lf
 *.sublime-syntax text eol=lf
 *.packdump binary
+*.pdf binary
