@@ -105,8 +105,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p bc-platform --example desktop_shortcut
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           ./scripts/tests/desktop-shortcut.ps1 -Tool target/x86_64-pc-windows-msvc/release/examples/desktop_shortcut.exe
       - name: Verify the AppImage update after exit
         if: runner.os == 'Linux'
