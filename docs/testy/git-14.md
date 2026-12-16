@@ -24,3 +24,7 @@ Praca agenta blokuje zmianę gałęzi zamiast prosić o potwierdzenie. Warunek o
 
 - Okna na komputerze z Windows. Testy Gita działają tam w CI.
 - Usuwania, zmiany nazwy i pobierania gałęzi: nie ma ich w zakresie.
+
+## Prawdziwy GitHub
+
+16 grudnia 2026 r. za zgodą właściciela, na `9836239`, w prywatnym repozytorium testowym przez HTTPS i logowanie zapisane w Git. Jeden przebieg bez okna: commit, push nowej gałęzi i kolejnych commitów, cofnięcie i przywrócenie tury (ukryte refy nie trafiły na serwer), przejście na gałąź znaną tylko serwerowi, odmowa pushu, gdy serwer miał nowsze commity, oraz błąd dla nieistniejącego repozytorium. Podpisywania commitów nie sprawdzono.

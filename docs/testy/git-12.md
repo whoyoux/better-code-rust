@@ -28,5 +28,9 @@ Pytanie o push zaraz po commicie korzystało z poprzedniego odczytu. Kontrola pr
 
 ## Czego nie sprawdzono
 
-- Prawdziwego serwera (GitHub), logowania, kluczy SSH i podpisywania commitów. Aplikacja nie pyta o hasło: korzysta z tego, co Git ma skonfigurowane, i pokazuje błąd.
+- Kluczy SSH i podpisywania commitów. Aplikacja nie pyta o hasło: korzysta z tego, co Git ma skonfigurowane, i pokazuje błąd.
 - Okna na komputerze z Windows. Testy Gita działają tam w CI.
+
+## Prawdziwy GitHub
+
+16 grudnia 2026 r. za zgodą właściciela, na `9836239`, w prywatnym repozytorium testowym przez HTTPS i logowanie zapisane w Git. Jeden przebieg bez okna: commit, push nowej gałęzi i kolejnych commitów, cofnięcie i przywrócenie tury (ukryte refy nie trafiły na serwer), przejście na gałąź znaną tylko serwerowi, odmowa pushu, gdy serwer miał nowsze commity, oraz błąd dla nieistniejącego repozytorium. Podpisywania commitów nie sprawdzono.
