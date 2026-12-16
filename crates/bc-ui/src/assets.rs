@@ -36,6 +36,7 @@ gpui_kit::assets::icon_assets!(
         Ban,
         FileText,
         FilePen,
+        FileDiff,
         Trash,
         ArrowRight,
         Globe,

@@ -1,6 +1,7 @@
 mod activity;
 mod assets;
 mod attachments;
+mod changes;
 mod code;
 mod desktop;
 mod diff;

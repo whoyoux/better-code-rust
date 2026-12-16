@@ -50,6 +50,8 @@
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
 //!
+//! `BC_UI_CHANGES` goes through changes in Git, see `visual/changes.rs`.
+//!
 //! `BC_UI_CODE` shows and measures the colors of code, see `visual/code.rs`.
 //!
 //! The saved model catalog is checked in two runs on one disposable
@@ -69,6 +71,7 @@
 use super::*;
 use std::time::Duration;
 
+mod changes;
 mod code;
 mod desktop;
 mod edge;
@@ -431,6 +434,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_HINTS").is_some() {
             hints::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_CHANGES").is_some() {
+            changes::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_CODE").is_some() {

@@ -125,7 +125,7 @@ impl EventEmitter<ShowLanguages> for FilePanel {}
 #[derive(Default)]
 pub(crate) struct Server {
     /// Nobody sees the panel: no server runs for it.
-    hidden: bool,
+    pub(crate) hidden: bool,
     running: Option<Running>,
     back: Vec<Spot>,
     /// Where to go in the file that is being read.
@@ -731,6 +731,7 @@ impl FilePanel {
         if self.server.hidden != hidden {
             self.server.hidden = hidden;
             self.sync_hints(cx);
+            self.watch_changes(cx);
         }
     }
 

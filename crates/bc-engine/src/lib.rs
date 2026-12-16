@@ -6,6 +6,7 @@ pub mod language;
 pub mod providers;
 mod pump;
 mod queue;
+pub mod repository;
 pub mod secrets;
 pub mod store;
 mod tools;
@@ -50,6 +51,7 @@ pub use providers::{
     Providers, SignInCheck, SignInReply,
 };
 pub use queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage};
+pub use repository::{ChangeSource, ChangedFile, Changes, Comparison, Repository};
 pub use store::{
     Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
     StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo,
@@ -407,6 +409,7 @@ pub struct EngineHandle {
     store: Arc<dyn StateStore>,
     providers: Option<Arc<dyn Providers>>,
     files: Option<Arc<dyn ProjectFiles>>,
+    repository: Option<Arc<dyn Repository>>,
     attachments: Option<Arc<dyn Attachments>>,
     languages: Option<Arc<dyn Languages>>,
     /// Set when the application quits: no queue starts another turn.
@@ -421,6 +424,7 @@ impl EngineHandle {
             store,
             providers: None,
             files: None,
+            repository: None,
             attachments: None,
             languages: None,
             closing: Arc::default(),

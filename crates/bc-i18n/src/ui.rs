@@ -152,6 +152,56 @@ messages! {
     arguments => { en: "Arguments", pl: "Argumenty" }
 
     // diff.rs
+    // changes.rs
+    changes => { en: "Changes", pl: "Zmiany" }
+    changes_uncommitted => { en: "Uncommitted", pl: "Niezatwierdzone" }
+    changes_branch => { en: "Branch", pl: "Gałąź" }
+    changes_since(base) => { en: "since {base}", pl: "od {base}" }
+    changes_files(files) => plural {
+        en: ["{files} file", "{files} files"],
+        pl: ["{files} plik", "{files} pliki", "{files} plików"],
+    }
+    changes_none => { en: "No uncommitted changes.", pl: "Brak niezatwierdzonych zmian." }
+    changes_no_base => {
+        en: "There is no main branch to compare with.",
+        pl: "Nie ma głównej gałęzi do porównania.",
+    }
+    changes_branch_none(base) => {
+        en: "This branch has no commits that {base} doesn’t have.",
+        pl: "Ta gałąź nie ma commitów, których nie ma {base}.",
+    }
+    changes_nowhere => {
+        en: "This folder isn’t in a Git repository, or Git isn’t installed.",
+        pl: "Ten folder nie jest w repozytorium Git albo Git nie jest zainstalowany.",
+    }
+    changes_back => { en: "Back to the list", pl: "Wróć do listy" }
+    changes_open_file => { en: "Open file", pl: "Otwórz plik" }
+    changes_conflict => {
+        en: "This file has a merge conflict. Both versions are between the <<<<<<< and >>>>>>> lines.",
+        pl: "W tym pliku jest konflikt. Obie wersje są między liniami <<<<<<< i >>>>>>>.",
+    }
+    changes_unsaved => {
+        en: "Your unsaved text in the editor isn’t included here.",
+        pl: "Nie ma tu niezapisanego tekstu z edytora.",
+    }
+    changes_binary => { en: "This file isn’t text.", pl: "Ten plik nie jest tekstem." }
+    changes_too_large => {
+        en: "This file is too large to compare here (over 2 MB).",
+        pl: "Ten plik jest za duży, żeby go tu porównać (ponad 2 MB).",
+    }
+    changes_other => {
+        en: "This is a link or another repository, not a file.",
+        pl: "To dowiązanie albo inne repozytorium, a nie plik.",
+    }
+    changes_same_text => {
+        en: "The text is the same. Only the line endings or the permissions differ.",
+        pl: "Tekst jest taki sam. Różnią się tylko końce linii albo uprawnienia.",
+    }
+    changes_renamed_only => {
+        en: "Only the name changed.",
+        pl: "Zmieniła się tylko nazwa.",
+    }
+    changes_empty_file => { en: "The file is empty.", pl: "Plik jest pusty." }
     unchanged_lines(lines) => { en: "⋯ unchanged: {lines}", pl: "⋯ bez zmian: {lines}" }
 
     // failure.rs

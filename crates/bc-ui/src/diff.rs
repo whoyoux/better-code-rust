@@ -4,6 +4,7 @@ use crate::theme::Palette;
 use bc_i18n::ui as t;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{App, Div, SharedString, div, prelude::*, px};
+use std::collections::HashMap;
 
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 3;
@@ -112,10 +113,57 @@ fn gap(lines: usize) -> (Mark, String, usize) {
     (Mark::Gap, t::unchanged_lines(lines), 0)
 }
 
+/// The longest run of lines in the same order that are there exactly once in
+/// the old text and once in the new one, as pairs of numbers.
+fn anchors(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    let mut seen: HashMap<&str, [(usize, usize); 2]> = HashMap::new();
+    for (side, lines) in [old, new].into_iter().enumerate() {
+        for (at, line) in lines.iter().enumerate() {
+            let place = &mut seen.entry(line).or_default()[side];
+            *place = (place.0 + 1, at);
+        }
+    }
+    let mut pairs: Vec<_> = seen
+        .into_values()
+        .filter_map(|[old, new]| (old.0 == 1 && new.0 == 1).then_some((old.1, new.1)))
+        .collect();
+    pairs.sort_unstable();
+    // For each length, the pair with the smallest end; and the one before it.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![None; pairs.len()];
+    for (at, pair) in pairs.iter().enumerate() {
+        let length = ends.partition_point(|&end| pairs[end].1 < pair.1);
+        before[at] = length.checked_sub(1).map(|last| ends[last]);
+        match ends.get_mut(length) {
+            Some(end) => *end = at,
+            None => ends.push(at),
+        }
+    }
+    let mut at = ends.last().copied();
+    let mut found = Vec::with_capacity(ends.len());
+    while let Some(here) = at {
+        found.push(pairs[here]);
+        at = before[here];
+    }
+    found.reverse();
+    found
+}
+
 /// Longest common subsequence of the part that differs at both ends.
 fn middle<'a>(old: &[&'a str], new: &[&'a str], out: &mut Vec<(Mark, &'a str)>) {
     let (n, m) = (old.len(), new.len());
     if n.saturating_mul(m) > PAIRS {
+        // Between the lines that both sides have once, the blocks are smaller.
+        let (mut i, mut j) = (0, 0);
+        let anchors = anchors(old, new);
+        for &(a, b) in &anchors {
+            middle(&old[i..a], &new[j..b], out);
+            out.push((Mark::Same, old[a]));
+            (i, j) = (a + 1, b + 1);
+        }
+        if !anchors.is_empty() {
+            return middle(&old[i..], &new[j..], out);
+        }
         out.extend(old.iter().map(|l| (Mark::Removed, *l)));
         out.extend(new.iter().map(|l| (Mark::Added, *l)));
         return;
@@ -164,6 +212,21 @@ mod tests {
                 format!("{sign}{line}")
             })
             .collect()
+    }
+
+    #[test]
+    fn distant_changes_in_a_large_file_stay_small() {
+        let old: Vec<String> = (0..20_000).map(|i| format!("line {i}")).collect();
+        let mut new = old.clone();
+        new[10] = "first".into();
+        new.insert(9_000, "}".into());
+        new.remove(15_000);
+        new[19_990] = "last".into();
+        let diff = diff(Some(&old.join("\n")), &new.join("\n"));
+        assert_eq!((diff.added, diff.removed), (3, 3));
+        // A line that moved is there once on each side, in another order.
+        let found = anchors(&["a", "b", "c", "x", "x"], &["c", "a", "b", "x"]);
+        assert_eq!(found, [(0, 1), (1, 2)]);
     }
 
     #[test]

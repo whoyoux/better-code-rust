@@ -1,9 +1,10 @@
 //! The file panel's port, on top of [`DocumentService`] and [`crate::git`].
 use super::{DocumentService, DocumentWrite, EntryKind, LineEndings};
+use crate::git;
 use anyhow::{Context, Result};
 use bc_engine::{
-    FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark, GitView,
-    LineBreak, ProjectFiles,
+    FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitView, LineBreak,
+    ProjectFiles,
 };
 use bc_i18n::platform as t;
 use futures::future::BoxFuture;
@@ -100,27 +101,6 @@ pub(crate) fn write(
     })
 }
 
-fn slashed(path: &Path) -> String {
-    path.components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn mark(entry: &crate::git::Entry) -> GitMark {
-    use crate::git::State::*;
-    if entry.conflicted {
-        return GitMark::Conflicted;
-    }
-    match (entry.index, entry.worktree) {
-        (_, Untracked) => GitMark::Untracked,
-        (Deleted, _) | (_, Deleted) => GitMark::Deleted,
-        (Renamed | Copied, _) => GitMark::Renamed,
-        (Added, _) => GitMark::Added,
-        _ => GitMark::Modified,
-    }
-}
-
 impl ProjectFiles for LocalFiles {
     fn list(&self, root: PathBuf, dir: PathBuf) -> BoxFuture<'static, Result<Vec<FileEntry>>> {
         Box::pin(blocking(move || list(&root, &dir)))
@@ -183,7 +163,7 @@ impl ProjectFiles for LocalFiles {
             if which::which("git").is_err() || !root.is_dir() {
                 return Ok(None);
             }
-            let Some(status) = crate::git::status(&root).await? else {
+            let Some(status) = git::status(&root).await? else {
                 return Ok(None);
             };
             Ok(Some(GitView {
@@ -191,7 +171,7 @@ impl ProjectFiles for LocalFiles {
                 changes: status
                     .entries
                     .iter()
-                    .map(|entry| (slashed(&entry.path), mark(entry)))
+                    .map(|entry| (git::slashed(&entry.path), git::mark(entry)))
                     .collect(),
             }))
         })

@@ -4,6 +4,10 @@
 //! `--no-optional-locks`, so a background refresh does not take `index.lock`
 //! away from the user or an agent.
 
+mod changes;
+pub use changes::{LocalGit, changes, compare};
+pub(crate) use changes::{mark, slashed};
+
 use crate::providers::hidden;
 use anyhow::{Context, Result, bail, ensure};
 use bc_i18n::platform as t;
@@ -80,16 +84,9 @@ pub async fn status(directory: &Path) -> Result<Option<Status>> {
     ensure!(directory.is_dir(), t::folder_missing(directory.display()));
     let git = which::which("git").context(t::git_missing())?;
 
-    // Porcelain paths start at the repository root, so ask where we are in it.
-    let prefix = run(&git, directory, &["rev-parse", "--show-prefix"]).await?;
-    if !prefix.status.success() {
-        if String::from_utf8_lossy(&prefix.stderr).contains("not a git repository") {
-            return Ok(None);
-        }
-        return Err(failure(&prefix));
-    }
-    let prefix = prefix.stdout.strip_suffix(b"\n").unwrap_or(&prefix.stdout);
-
+    let Some(prefix) = locate(&git, directory).await? else {
+        return Ok(None);
+    };
     let output = run(
         &git,
         directory,
@@ -110,7 +107,23 @@ pub async fn status(directory: &Path) -> Result<Option<Status>> {
     if !output.status.success() {
         return Err(failure(&output));
     }
-    parse(&output.stdout, prefix).map(Some)
+    parse(&output.stdout, &prefix).map(Some)
+}
+
+/// The folder's path from the root of its repository, where the paths Git
+/// prints begin: empty or ending with `/`. `None` outside a repository.
+async fn locate(git: &Path, directory: &Path) -> Result<Option<Vec<u8>>> {
+    let mut prefix = run(git, directory, &["rev-parse", "--show-prefix"]).await?;
+    if !prefix.status.success() {
+        if String::from_utf8_lossy(&prefix.stderr).contains("not a git repository") {
+            return Ok(None);
+        }
+        return Err(failure(&prefix));
+    }
+    if prefix.stdout.ends_with(b"\n") {
+        prefix.stdout.pop();
+    }
+    Ok(Some(prefix.stdout))
 }
 
 async fn run(git: &Path, directory: &Path, args: &[&str]) -> Result<Output> {
@@ -262,7 +275,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Setup commands for disposable repositories, without the user's config.
-    fn git(directory: &Path, args: &[&str]) -> Output {
+    pub(super) fn git(directory: &Path, args: &[&str]) -> Output {
         let mut command = Command::new(which::which("git").unwrap());
         command
             .args([
@@ -282,7 +295,7 @@ mod tests {
         command.output().unwrap()
     }
 
-    fn ok(directory: &Path, args: &[&str]) {
+    pub(super) fn ok(directory: &Path, args: &[&str]) {
         let output = git(directory, args);
         assert!(
             output.status.success(),
@@ -291,19 +304,19 @@ mod tests {
         );
     }
 
-    fn write(root: &Path, path: &str, text: &str) {
+    pub(super) fn write(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
-    fn repository() -> TempDir {
+    pub(super) fn repository() -> TempDir {
         let dir = tempfile::tempdir().unwrap();
         ok(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
         dir
     }
 
-    fn commit(root: &Path) {
+    pub(super) fn commit(root: &Path) {
         ok(root, &["add", "--all"]);
         ok(root, &["commit", "--quiet", "-m", "test"]);
     }

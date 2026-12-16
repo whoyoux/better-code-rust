@@ -4,6 +4,7 @@
 //! side by side, a narrow one either of them.
 use crate::{
     Workspace,
+    changes::ChangesView,
     editor::{Document, Shown, dot},
     theme::{Palette, palette},
 };
@@ -88,8 +89,11 @@ pub(crate) struct FilePanel {
     rows: Vec<Row>,
     pub(crate) marks: HashMap<String, GitMark>,
     /// Folders that contain a change, with the strongest mark inside.
-    changed: HashMap<String, GitMark>,
-    branch: Option<String>,
+    pub(crate) changed: HashMap<String, GitMark>,
+    pub(crate) branch: Option<String>,
+    /// The folder is in a Git repository.
+    pub(crate) repository: bool,
+    pub(crate) changes: ChangesView,
     pub(crate) document: Option<Document>,
     /// The number of the last read of the open file. Earlier ones are late.
     pub(crate) reads: usize,
@@ -185,7 +189,7 @@ pub(crate) fn relative(path: &str) -> PathBuf {
 }
 
 /// Every folder above a changed path gets its mark, conflicts first.
-fn spread(changes: &[(String, GitMark)]) -> HashMap<String, GitMark> {
+pub(crate) fn spread(changes: &[(String, GitMark)]) -> HashMap<String, GitMark> {
     let mut folders: HashMap<String, GitMark> = HashMap::new();
     for (path, mark) in changes {
         let mut dir = parent(path);
@@ -200,7 +204,7 @@ fn spread(changes: &[(String, GitMark)]) -> HashMap<String, GitMark> {
     folders
 }
 
-fn letter(mark: GitMark) -> &'static str {
+pub(crate) fn letter(mark: GitMark) -> &'static str {
     match mark {
         GitMark::Modified => "M",
         GitMark::Added => "A",
@@ -247,6 +251,8 @@ impl FilePanel {
             marks: HashMap::new(),
             changed: HashMap::new(),
             branch: None,
+            repository: false,
+            changes: ChangesView::new(cx),
             document: None,
             reads: 0,
             reading: false,
@@ -273,17 +279,16 @@ impl FilePanel {
             self.load(dir, cx);
         }
         self.read(cx);
+        self.refresh_changes(cx);
         let request = self.engine.git_changes(self.root.clone());
         self.spawn(cx, async move |this, cx| {
-            let view = request
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(GitView::default);
+            let view = request.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
+                this.repository = view.is_some();
+                let view = view.unwrap_or_else(GitView::default);
                 this.changed = spread(&view.changes);
                 this.marks = view.changes.into_iter().collect();
                 this.branch = view.branch;
@@ -384,7 +389,7 @@ impl FilePanel {
     }
 
     /// Opens a file from the tree. An unsaved one is asked about first.
-    fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.as_ref().is_some_and(|d| d.path == path) {
             self.browsing = false;
             cx.notify();
@@ -507,6 +512,7 @@ impl FilePanel {
     #[cfg(feature = "visual-test")]
     pub(crate) fn settled(&self) -> bool {
         !self.changing
+            && (!self.changes.shown || self.changes_settled())
             && self.folders.contains_key("")
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
             && !self.reading
@@ -746,6 +752,7 @@ impl Render for FilePanel {
                                 .child(div().truncate().child(branch)),
                         )
                     })
+                    .children(self.changes_button(cx))
                     .child(
                         Button::new("files-refresh")
                             .ghost()
@@ -755,84 +762,90 @@ impl Render for FilePanel {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .items_stretch()
-                    .when(
-                        self.split() || self.browsing || self.document.is_none(),
-                        |s| {
-                            s.child(
-                                v_flex()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .p_1p5()
-                                    .map(|s| {
-                                        if self.split() {
-                                            s.w(px(TREE))
-                                                .flex_shrink_0()
-                                                .border_r_1()
-                                                .border_color(p.border)
-                                        } else {
-                                            s.flex_1()
-                                        }
-                                    })
-                                    .id("tree-focus")
-                                    .track_focus(&self.tree_focus)
-                                    .tab_stop(true)
-                                    .capture_action(cx.listener(
-                                        |this,
-                                         _: &gpui_kit::component::menu::ShowContextMenu,
-                                         _,
-                                         cx| {
-                                            this.keyboard_menu = true;
-                                            cx.propagate();
-                                        },
-                                    ))
-                                    .capture_key_down(cx.listener(Self::tree_key))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, w, cx| {
-                                            if this.edit.is_none() {
-                                                this.tree_focus.focus(w, cx);
-                                            }
-                                        }),
-                                    )
-                                    .child(self.tree(cx))
-                                    .when_some(
-                                        self.problem.clone().filter(|_| self.edit.is_none()),
-                                        |s, error| {
-                                            s.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.error_foreground)
-                                                    .child(error),
-                                            )
-                                        },
-                                    )
-                                    .context_menu({
-                                        let view = cx.weak_entity();
-                                        move |menu, _, cx| menu::build(menu, view.clone(), None, cx)
-                                    }),
-                            )
-                        },
-                    )
-                    .when(
-                        self.split() || (!self.browsing && self.document.is_some()),
-                        |s| {
-                            let open = self.document.as_ref().is_some_and(|d| d.open().is_some());
-                            let side = v_flex().flex_1().min_h_0().min_w_0().p_1p5();
-                            s.child(side.when(open, |s| s.bg(p.editor)).map(
-                                |s| match &self.document {
-                                    Some(document) => s.child(self.document(document, cx)),
-                                    None => s.child(note(t::pick_file(), &p)),
+            .child(if self.changes.shown {
+                self.changes_body(cx)
+            } else {
+                self.files_body(cx)
+            })
+    }
+}
+
+impl FilePanel {
+    /// The tree and the open file.
+    fn files_body(&self, cx: &Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_stretch()
+            .when(
+                self.split() || self.browsing || self.document.is_none(),
+                |s| {
+                    s.child(
+                        v_flex()
+                            .min_h_0()
+                            .min_w_0()
+                            .p_1p5()
+                            .map(|s| {
+                                if self.split() {
+                                    s.w(px(TREE))
+                                        .flex_shrink_0()
+                                        .border_r_1()
+                                        .border_color(p.border)
+                                } else {
+                                    s.flex_1()
+                                }
+                            })
+                            .id("tree-focus")
+                            .track_focus(&self.tree_focus)
+                            .tab_stop(true)
+                            .capture_action(cx.listener(
+                                |this, _: &gpui_kit::component::menu::ShowContextMenu, _, cx| {
+                                    this.keyboard_menu = true;
+                                    cx.propagate();
                                 },
                             ))
-                        },
-                    ),
+                            .capture_key_down(cx.listener(Self::tree_key))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    if this.edit.is_none() {
+                                        this.tree_focus.focus(w, cx);
+                                    }
+                                }),
+                            )
+                            .child(self.tree(cx))
+                            .when_some(
+                                self.problem.clone().filter(|_| self.edit.is_none()),
+                                |s, error| {
+                                    s.child(
+                                        div().text_xs().text_color(p.error_foreground).child(error),
+                                    )
+                                },
+                            )
+                            .context_menu({
+                                let view = cx.weak_entity();
+                                move |menu, _, cx| menu::build(menu, view.clone(), None, cx)
+                            }),
+                    )
+                },
             )
+            .when(
+                self.split() || (!self.browsing && self.document.is_some()),
+                |s| {
+                    let open = self.document.as_ref().is_some_and(|d| d.open().is_some());
+                    let side = v_flex().flex_1().min_h_0().min_w_0().p_1p5();
+                    s.child(
+                        side.when(open, |s| s.bg(p.editor))
+                            .map(|s| match &self.document {
+                                Some(document) => s.child(self.document(document, cx)),
+                                None => s.child(note(t::pick_file(), p)),
+                            }),
+                    )
+                },
+            )
+            .into_any_element()
     }
 }
 

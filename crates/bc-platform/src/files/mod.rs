@@ -17,6 +17,7 @@ mod changes;
 mod preview;
 mod project;
 pub use project::LocalFiles;
+pub(crate) use project::read;
 
 static NEXT_WORKSPACE_ID: AtomicU64 = AtomicU64::new(1);
 

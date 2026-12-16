@@ -61,6 +61,9 @@ Use the external app button for HEIC or files above those limits.
 Edit text files in the panel and save with Ctrl+S / ⌘S. The panel refreshes after each turn and after any tool call that might have written files.
 If a file with unsaved edits changes on disk, the panel flags the conflict and leaves the file untouched.
 
+The changes button in the panel’s header lists the files changed since the last commit, or on your branch since it left the main one, with their differences.
+The list updates by itself. Use the arrow keys to move, Enter to open the file and Escape to go back.
+
 ### Choose a model before your first message
 
 Click **Claude** or the current model’s logo and name below the message box.

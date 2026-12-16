@@ -7,6 +7,10 @@ messages! {
         en: "This build has no file panel.",
         pl: "Ta kompilacja nie ma panelu plików.",
     }
+    no_git => {
+        en: "This build has no Git support.",
+        pl: "Ta kompilacja nie obsługuje Gita.",
+    }
     no_code_hints => {
         en: "This build has no code hints.",
         pl: "Ta kompilacja nie ma podpowiedzi w kodzie.",
