@@ -75,6 +75,7 @@ pub(crate) struct FilePanel {
     /// A chat's own folder rather than a project.
     scratch: bool,
     selected: String,
+    pub(crate) browsing: bool,
     keyboard_menu: bool,
     tree_focus: FocusHandle,
     edit: Option<Edit>,
@@ -230,6 +231,7 @@ impl FilePanel {
             width: WIDTH,
             scratch,
             selected: String::new(),
+            browsing: false,
             keyboard_menu: false,
             tree_focus: cx.focus_handle(),
             edit: None,
@@ -376,12 +378,15 @@ impl FilePanel {
     /// Opens a file from the tree. An unsaved one is asked about first.
     fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.as_ref().is_some_and(|d| d.path == path) {
+            self.browsing = false;
+            cx.notify();
             return self.read(cx);
         }
         self.leave(window, cx, |this, _, cx| this.show(path, cx));
     }
 
     fn show(&mut self, path: String, cx: &mut Context<Self>) {
+        self.browsing = false;
         self.document = Some(Document {
             path,
             shown: Shown::Loading,
@@ -601,6 +606,11 @@ impl FilePanel {
             .into_any_element()
     }
 
+    pub(crate) fn browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.browsing = true;
+        self.tree_focus.focus(w, cx);
+        cx.notify();
+    }
     pub(crate) fn split(&self) -> bool {
         self.width >= SPLIT
     }
@@ -680,72 +690,77 @@ impl Render for FilePanel {
                     .min_h_0()
                     .w_full()
                     .items_stretch()
-                    .when(self.split() || self.document.is_none(), |s| {
-                        s.child(
-                            v_flex()
-                                .min_h_0()
-                                .min_w_0()
-                                .p_1p5()
-                                .map(|s| {
-                                    if self.split() {
-                                        s.w(px(TREE))
-                                            .flex_shrink_0()
-                                            .border_r_1()
-                                            .border_color(p.border)
-                                    } else {
-                                        s.flex_1()
-                                    }
-                                })
-                                .id("tree-focus")
-                                .track_focus(&self.tree_focus)
-                                .tab_stop(true)
-                                .capture_action(cx.listener(
-                                    |this,
-                                     _: &gpui_kit::component::menu::ShowContextMenu,
-                                     _,
-                                     cx| {
-                                        this.keyboard_menu = true;
-                                        cx.propagate();
-                                    },
-                                ))
-                                .capture_key_down(cx.listener(Self::tree_key))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, w, cx| {
-                                        if this.edit.is_none() {
-                                            this.tree_focus.focus(w, cx);
+                    .when(
+                        self.split() || self.browsing || self.document.is_none(),
+                        |s| {
+                            s.child(
+                                v_flex()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .p_1p5()
+                                    .map(|s| {
+                                        if self.split() {
+                                            s.w(px(TREE))
+                                                .flex_shrink_0()
+                                                .border_r_1()
+                                                .border_color(p.border)
+                                        } else {
+                                            s.flex_1()
                                         }
+                                    })
+                                    .id("tree-focus")
+                                    .track_focus(&self.tree_focus)
+                                    .tab_stop(true)
+                                    .capture_action(cx.listener(
+                                        |this,
+                                         _: &gpui_kit::component::menu::ShowContextMenu,
+                                         _,
+                                         cx| {
+                                            this.keyboard_menu = true;
+                                            cx.propagate();
+                                        },
+                                    ))
+                                    .capture_key_down(cx.listener(Self::tree_key))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, w, cx| {
+                                            if this.edit.is_none() {
+                                                this.tree_focus.focus(w, cx);
+                                            }
+                                        }),
+                                    )
+                                    .child(self.tree(cx))
+                                    .when_some(
+                                        self.problem.clone().filter(|_| self.edit.is_none()),
+                                        |s, error| {
+                                            s.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(p.error_foreground)
+                                                    .child(error),
+                                            )
+                                        },
+                                    )
+                                    .context_menu({
+                                        let view = cx.weak_entity();
+                                        move |menu, _, cx| menu::build(menu, view.clone(), None, cx)
                                     }),
-                                )
-                                .child(self.tree(cx))
-                                .when_some(
-                                    self.problem.clone().filter(|_| self.edit.is_none()),
-                                    |s, error| {
-                                        s.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.error_foreground)
-                                                .child(error),
-                                        )
-                                    },
-                                )
-                                .context_menu({
-                                    let view = cx.weak_entity();
-                                    move |menu, _, cx| menu::build(menu, view.clone(), None, cx)
-                                }),
-                        )
-                    })
-                    .when(self.split() || self.document.is_some(), |s| {
-                        let open = self.document.as_ref().is_some_and(|d| d.open().is_some());
-                        let side = v_flex().flex_1().min_h_0().min_w_0().p_1p5();
-                        s.child(
-                            side.when(open, |s| s.bg(p.editor))
-                                .map(|s| match &self.document {
+                            )
+                        },
+                    )
+                    .when(
+                        self.split() || (!self.browsing && self.document.is_some()),
+                        |s| {
+                            let open = self.document.as_ref().is_some_and(|d| d.open().is_some());
+                            let side = v_flex().flex_1().min_h_0().min_w_0().p_1p5();
+                            s.child(side.when(open, |s| s.bg(p.editor)).map(
+                                |s| match &self.document {
                                     Some(document) => s.child(self.document(document, cx)),
                                     None => s.child(note(t::pick_file(), &p)),
-                                }),
-                        )
-                    }),
+                                },
+                            ))
+                        },
+                    ),
             )
     }
 }
@@ -803,6 +818,11 @@ impl FilePanel {
                     s.replace("unsaved".to_owned(), w, cx);
                 });
             }
+            if !panel.read(cx).split() {
+                panel.update(cx, |this, cx| this.browse(w, cx));
+            }
+            w.refresh();
+            w.draw(cx).clear(cx);
             panel.read(cx).tree_focus.clone().focus(w, cx);
             key("down", w, cx);
             key("f2", w, cx);

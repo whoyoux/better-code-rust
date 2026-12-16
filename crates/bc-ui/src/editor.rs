@@ -493,7 +493,11 @@ impl FilePanel {
                     .icon(Icon::new(close.0))
                     .tooltip(close.1)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.leave(window, cx, |this, _, cx| this.close(cx));
+                        if !this.split() && this.unsaved() {
+                            this.browse(window, cx);
+                        } else {
+                            this.leave(window, cx, |this, _, cx| this.close(cx));
+                        }
                     })),
             )
             .child(

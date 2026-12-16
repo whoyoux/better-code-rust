@@ -11,7 +11,7 @@ try {
     const output=join(root,mode+".png");
     const env={...process.env,BETTER_CODE_DATA_DIR:join(root,"data"),BETTER_CODE_AGENTS_DIR:join(root,"agents"),
       BC_UI_CAPTURE:output, BC_UI_FILES:project, BC_UI_FILES_WIDTH:"640", BC_UI_TREE:mode, BC_UI_LANG:lang};
-    if(mode==="commit") { env.BC_UI_FILE="example.rs"; env.BC_UI_WINDOW="1500x900"; }
+    if(mode==="commit") { env.BC_UI_FILE="example.rs"; env.BC_UI_FILES_WIDTH="360"; }
     if(lang==="pl") env.BC_UI_LIGHT="1";
     execFileSync(resolve(process.argv[2]),{env,stdio:"inherit",timeout:60000});
     if(mode==="commit" && require("node:fs").readFileSync(join(project,"changed.rs"),"utf8")!=="fn main() {}\n") throw Error("Unexpected save");
