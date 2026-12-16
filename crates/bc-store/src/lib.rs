@@ -2,10 +2,11 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
 use bc_engine::{
-    Attachment, Change, Checkpoint, Choice, ChoiceName, ColorMode, ImageKind, ModelCatalog,
-    ModelPreference, PauseReason, Picks, Place, Queue, QueueChange, QueueReply, QueuedMessage,
-    Setting, Source, StateStore, StoredPermission, StoredRun, StoredThought, StoredTool,
-    ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
+    Attachment, Change, Checkpoint, Choice, ChoiceName, ColorMode, Draft, FileFormat, FileRevision,
+    ImageKind, LineBreak, ModelCatalog, ModelPreference, PauseReason, Picks, Place, Queue,
+    QueueChange, QueueReply, QueuedMessage, Setting, Source, StateStore, StoredPermission,
+    StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
+    UnsavedFile,
     store::{HistoryPage, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
 };
@@ -21,7 +22,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 17;
+const SCHEMA: i32 = 18;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -212,6 +213,28 @@ CREATE TABLE checkpoints (
     state_after TEXT NOT NULL,
     files INTEGER NOT NULL,
     undone INTEGER NOT NULL DEFAULT 0
+) STRICT;
+"#,
+    // CMP-08 and GIT-11b. A chat without turns has a draft but no row in
+    // `threads`. Attachments of a draft are kept under the id of its thread.
+    r#"
+CREATE TABLE drafts (
+    thread_id TEXT PRIMARY KEY,
+    profile TEXT NOT NULL,
+    project TEXT,
+    text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE unsaved_files (
+    root TEXT NOT NULL,
+    path TEXT NOT NULL,
+    text TEXT NOT NULL,
+    bom INTEGER NOT NULL CHECK (bom IN (0, 1)),
+    line_break TEXT NOT NULL CHECK (line_break IN ('lf', 'crlf', 'cr')),
+    revision BLOB CHECK (revision IS NULL OR length(revision) = 32),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (root, path)
 ) STRICT;
 "#,
 ];
@@ -531,6 +554,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 [&id],
             )?;
             insert_run(tx, &run, &id, &prompt, thread.updated_at)?;
+            forget_draft(tx, &id, Some(&prompt))?;
             attach(tx, &run, attachments)?;
         }
         Change::WithdrawRun(run) => {
@@ -689,6 +713,14 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(thread.0), value],
             )?;
         }
+        Change::Draft(draft) => store_draft(tx, draft)?,
+        Change::UnsavedFile(file) => store_unsaved(tx, file)?,
+        Change::ForgetUnsaved { root, path } => {
+            tx.execute(
+                "DELETE FROM unsaved_files WHERE root = ?1 AND path = ?2",
+                params![root.to_string_lossy(), path],
+            )?;
+        }
         Change::DefaultModel(model) => {
             tx.execute(
                 "INSERT OR REPLACE INTO default_model (singleton, profile, model, label, effort)
@@ -758,7 +790,71 @@ fn insert_run(tx: &Transaction, run: &str, thread: &str, prompt: &str, at: i64) 
     Ok(())
 }
 
-/// Replaces the attachments of a queued message or a run.
+/// With `sent`, only the draft with this text: the user may have begun the
+/// next message already.
+fn forget_draft(tx: &Transaction, thread: &str, sent: Option<&str>) -> Result<()> {
+    let known: Option<String> = tx
+        .query_row(
+            "SELECT text FROM drafts WHERE thread_id = ?1",
+            [thread],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if known.is_some_and(|text| sent.is_none_or(|sent| text.trim() == sent.trim())) {
+        tx.execute("DELETE FROM drafts WHERE thread_id = ?1", [thread])?;
+        tx.execute("DELETE FROM attachments WHERE message_id = ?1", [thread])?;
+    }
+    Ok(())
+}
+
+fn store_draft(tx: &Transaction, draft: Draft) -> Result<()> {
+    let thread = id_text(draft.thread.0);
+    if draft.empty() {
+        return forget_draft(tx, &thread, None);
+    }
+    tx.execute(
+        "INSERT INTO drafts (thread_id, profile, project, text, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (thread_id) DO UPDATE SET
+             profile = ?2, project = ?3, text = ?4, updated_at = ?5",
+        params![
+            thread,
+            draft.profile,
+            draft.project.map(|p| p.to_string_lossy().into_owned()),
+            draft.text,
+            draft.updated_at
+        ],
+    )?;
+    attach(tx, &thread, draft.attachments)
+}
+
+fn line_break_name(line_break: LineBreak) -> &'static str {
+    match line_break {
+        LineBreak::Lf => "lf",
+        LineBreak::CrLf => "crlf",
+        LineBreak::Cr => "cr",
+    }
+}
+
+fn store_unsaved(tx: &Transaction, file: UnsavedFile) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO unsaved_files
+             (root, path, text, bom, line_break, revision, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            file.root.to_string_lossy(),
+            file.path,
+            file.text,
+            file.format.bom,
+            line_break_name(file.format.line_break),
+            file.revision.map(|revision| revision.0),
+            file.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Replaces the attachments of a queued message, a run or a draft.
 fn attach(tx: &Transaction, message: &str, attachments: Vec<Attachment>) -> Result<()> {
     tx.execute("DELETE FROM attachments WHERE message_id = ?1", [message])?;
     let mut insert = tx.prepare_cached(
@@ -871,6 +967,7 @@ fn change_queue(tx: &Transaction, thread: &str, change: QueueChange) -> Result<b
             )?;
             if added == 1 {
                 attach(tx, &id, message.attachments)?;
+                forget_draft(tx, thread, Some(&message.text))?;
             }
             added
         }
@@ -1302,6 +1399,61 @@ impl StateStore for SqliteStore {
                 }
             }
             Ok(catalogs)
+        })
+    }
+
+    fn drafts(&self) -> BoxFuture<'static, Result<Vec<Draft>>> {
+        self.call(|connection| {
+            let mut drafts = connection
+                .prepare(
+                    "SELECT thread_id, profile, project, text, updated_at FROM drafts
+                     WHERE NOT EXISTS (SELECT 1 FROM threads
+                         WHERE id = thread_id AND archived_at IS NOT NULL)
+                     ORDER BY updated_at",
+                )?
+                .query_map([], |row| {
+                    Ok(Draft {
+                        thread: ThreadId(parse_id(&row.get::<_, String>(0)?)?),
+                        profile: row.get(1)?,
+                        project: row.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                        text: row.get(3)?,
+                        attachments: Vec::new(),
+                        updated_at: row.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for draft in &mut drafts {
+                draft.attachments = attached(connection, &id_text(draft.thread.0))?;
+            }
+            Ok(drafts)
+        })
+    }
+
+    fn unsaved_files(&self) -> BoxFuture<'static, Result<Vec<UnsavedFile>>> {
+        self.call(|connection| {
+            Ok(connection
+                .prepare(
+                    "SELECT root, path, text, bom, line_break, revision, updated_at
+                     FROM unsaved_files ORDER BY updated_at",
+                )?
+                .query_map([], |row| {
+                    Ok(UnsavedFile {
+                        root: row.get::<_, String>(0)?.into(),
+                        path: row.get(1)?,
+                        text: row.get(2)?,
+                        format: FileFormat {
+                            bom: row.get(3)?,
+                            line_break: match row.get::<_, String>(4)?.as_str() {
+                                "crlf" => LineBreak::CrLf,
+                                "cr" => LineBreak::Cr,
+                                _ => LineBreak::Lf,
+                            },
+                        },
+                        revision: row.get::<_, Option<[u8; 32]>>(5)?.map(FileRevision),
+                        updated_at: row.get(6)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
         })
     }
 

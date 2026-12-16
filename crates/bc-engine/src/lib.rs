@@ -58,8 +58,8 @@ pub use repository::{
     Repository,
 };
 pub use store::{
-    Change, ChoiceName, ColorMode, MemoryStore, Millis, ModelCatalog, ModelPreference, StateStore,
-    StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo,
+    Change, ChoiceName, ColorMode, Draft, MemoryStore, Millis, ModelCatalog, ModelPreference,
+    StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, UnsavedFile,
 };
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 pub use updates::{
@@ -629,6 +629,26 @@ impl EngineHandle {
 
     pub fn remember_files_width(&self, width: u32) -> BoxFuture<'static, Result<()>> {
         self.on_runtime(self.store.commit(vec![Change::FilesWidth(width)]))
+    }
+
+    /// Keeps messages that are not sent yet; an empty one is forgotten. The
+    /// write is accepted before this returns, also when nobody waits for it.
+    pub fn keep_drafts(&self, drafts: Vec<Draft>) -> BoxFuture<'static, Result<()>> {
+        let changes = drafts.into_iter().map(Change::Draft).collect();
+        self.on_runtime(self.store.commit(changes))
+    }
+
+    /// Keeps the text of an open file until it is saved. Like
+    /// [`keep_drafts`](Self::keep_drafts) it needs no one to wait.
+    pub fn keep_unsaved(&self, file: UnsavedFile) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(self.store.commit(vec![Change::UnsavedFile(file)]))
+    }
+
+    pub fn forget_unsaved(&self, root: PathBuf, path: String) -> BoxFuture<'static, Result<()>> {
+        self.on_runtime(
+            self.store
+                .commit(vec![Change::ForgetUnsaved { root, path }]),
+        )
     }
 
     pub fn remember_choice_names(&self, names: Vec<ChoiceName>) -> BoxFuture<'static, Result<()>> {

@@ -1,6 +1,7 @@
 //! Texts of `bc-ui`.
 
 messages! {
+    draft => { en: "Unsent message", pl: "Niewysłana wiadomość" }
     code => { en: "Code", pl: "Kod" }
     code_intro => {
         en: "Types, errors and definitions in the file editor come from language servers: separate programs that read your project on this computer. They send nothing out.",

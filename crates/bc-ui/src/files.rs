@@ -103,6 +103,7 @@ pub(crate) struct FilePanel {
     pub(crate) focus: bool,
     scroll: UniformListScrollHandle,
     watch: Option<Task<()>>,
+    pub(crate) kept: crate::drafts::KeptText,
     pub(crate) server: crate::hints::Server,
     _tasks: Vec<Task<()>>,
 }
@@ -261,12 +262,14 @@ impl FilePanel {
             focus: false,
             scroll: UniformListScrollHandle::new(),
             watch: None,
+            kept: Default::default(),
             server: Default::default(),
             _tasks: Vec::new(),
         };
         cx.observe_global::<crate::hints::Languages>(Self::sync_hints)
             .detach();
         cx.observe_global::<Palette>(Self::mark_problems).detach();
+        cx.on_release(|this, cx| this.keep_text(cx)).detach();
         panel.refresh(cx);
         panel
     }
@@ -431,6 +434,7 @@ impl FilePanel {
         self.reads += 1;
         self.reading = false;
         self.document = None;
+        self.keep_text(cx);
         self.drop_step();
         cx.notify();
     }
@@ -456,6 +460,7 @@ impl FilePanel {
                         return;
                     }
                     this.reading = false;
+                    let recoverable = this.recoverable(cx);
                     let Some(document) = this.document.as_mut().filter(|d| d.path == path) else {
                         return;
                     };
@@ -468,6 +473,10 @@ impl FilePanel {
                         }
                         // The text in the editor is worth more than the news.
                         Err(_) if document.open().is_some() => {}
+                        // Nor is the text of an earlier run lost with the folder.
+                        Err(_) if recoverable => {
+                            this.arrived(bc_engine::FileView::Missing, window, cx);
+                        }
                         Err(error) => {
                             document.preview = None;
                             document.shown = Shown::Failed(format!("{error:#}"));

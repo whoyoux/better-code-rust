@@ -1397,3 +1397,106 @@ fn version_16_keeps_its_turns_and_takes_checkpoints() {
     block(store.commit(vec![Change::WithdrawRun(RunId(11))])).unwrap();
     assert_eq!(block(store.history(ThreadId(1))).unwrap().len(), 1);
 }
+
+fn draft(id: u128, text: &str, attachments: Vec<Attachment>) -> Draft {
+    Draft {
+        thread: ThreadId(id),
+        profile: "Claude Code".into(),
+        project: Some("/project ą".into()),
+        text: text.into(),
+        attachments,
+        updated_at: id as i64,
+    }
+}
+
+#[test]
+fn version_17_keeps_its_turns_and_takes_drafts_and_unsaved_files() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut old = Connection::open(dir.path().join("state.db")).unwrap();
+        let tx = old.transaction().unwrap();
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(17) {
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index as i32 + 1)
+                .unwrap();
+        }
+        tx.execute_batch(
+            "INSERT INTO threads (id, profile, title, created_at, updated_at)
+             VALUES ('00000000000000000000000000000001', 'Claude Code', 'Old', 1, 1);
+             INSERT INTO runs (id, thread_id, seq, prompt, answer, status, started_at)
+             VALUES ('0000000000000000000000000000000a',
+                     '00000000000000000000000000000001', 1, 'Old', 'Kept', 'completed', 1);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.history(ThreadId(1))).unwrap()[0].answer, "Kept");
+    assert!(block(store.drafts()).unwrap().is_empty());
+    let drafts = vec![
+        draft(1, " Zażółć\ngęślą 🦀 ", attachments()),
+        draft(2, "never sent", Vec::new()),
+    ];
+    let file = UnsavedFile {
+        root: "/project ą".into(),
+        path: "src/ż.rs".into(),
+        text: "fn main() {}\n".into(),
+        format: FileFormat {
+            bom: true,
+            line_break: LineBreak::CrLf,
+        },
+        revision: Some(FileRevision([7; 32])),
+        updated_at: 3,
+    };
+    let gone = UnsavedFile {
+        path: "gone.txt".into(),
+        revision: None,
+        updated_at: 4,
+        ..file.clone()
+    };
+    let mut changes: Vec<_> = drafts.iter().cloned().map(Change::Draft).collect();
+    changes.extend([file.clone(), gone.clone()].map(Change::UnsavedFile));
+    block(store.commit(changes)).unwrap();
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(block(store.drafts()).unwrap(), drafts);
+    assert_eq!(store.images_in_use().unwrap().len(), 1);
+    assert_eq!(
+        block(store.unsaved_files()).unwrap(),
+        [file.clone(), gone.clone()]
+    );
+    block(store.commit(vec![Change::ForgetUnsaved {
+        root: file.root,
+        path: file.path,
+    }]))
+    .unwrap();
+    assert_eq!(block(store.unsaved_files()).unwrap(), [gone]);
+}
+
+#[test]
+fn sending_forgets_the_draft_it_was_but_not_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let keep = |draft| block(store.commit(vec![Change::Draft(draft)])).unwrap();
+    let drafts = || block(store.drafts()).unwrap();
+
+    keep(draft(1, "Hello\n", attachments()));
+    block(store.commit(vec![start(1, 10, "Hello", 5)])).unwrap();
+    assert!(drafts().is_empty());
+    // Its attachments went with it.
+    assert!(store.images_in_use().unwrap().is_empty());
+
+    keep(draft(1, "Next", Vec::new()));
+    block(store.commit(vec![start(1, 11, "Sent before", 6)])).unwrap();
+    assert_eq!(drafts().len(), 1);
+    add(&store, 12, "Next");
+    assert!(drafts().is_empty());
+
+    keep(draft(1, "Mine", Vec::new()));
+    keep(draft(1, "  ", Vec::new()));
+    assert!(drafts().is_empty());
+
+    keep(draft(1, "Archived", Vec::new()));
+    block(store.commit(vec![Change::ArchiveThread(ThreadId(1))])).unwrap();
+    assert!(drafts().is_empty());
+}

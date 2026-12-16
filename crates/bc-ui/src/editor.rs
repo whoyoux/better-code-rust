@@ -9,7 +9,7 @@ use crate::{
     hints::{FindUsages, GoBack, Rename, ShowSignature},
     theme::{Palette, palette},
 };
-use bc_engine::{FileFormat, FileRevision, FileText, FileView, FileWrite};
+use bc_engine::{FileFormat, FileRevision, FileText, FileView, FileWrite, UnsavedFile};
 use bc_i18n::ui as t;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -235,6 +235,9 @@ impl FilePanel {
 
     /// Shows what was read from disk.
     pub(crate) fn arrived(&mut self, view: FileView, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.restore(view, window, cx) else {
+            return;
+        };
         let Some(document) = &mut self.document else {
             return;
         };
@@ -273,6 +276,7 @@ impl FilePanel {
                 Change::Conflict(disk) => open.conflict = Some(Conflict::new(disk)),
                 Change::Lost => document.shown = Shown::without_text(&view),
             }
+            self.text_changed(cx);
             cx.notify();
             return;
         }
@@ -280,7 +284,12 @@ impl FilePanel {
             FileView::Text(text) => Shown::Open(Box::new(open(&document.path, text, window, cx))),
             view => Shown::without_text(&view),
         };
-        if let Shown::Open(open) = &document.shown {
+        self.opened(window, cx);
+    }
+
+    /// The keyboard and the way to a definition go to a file just opened.
+    pub(crate) fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.document.as_ref().and_then(Document::open) {
             if std::mem::take(&mut self.focus) {
                 open.editor.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -386,6 +395,8 @@ impl FilePanel {
                 cx.emit(Attention);
             }
         }
+        // Before what waits for the save can end the program.
+        self.keep_text(cx);
         // Also reads the version that won.
         self.refresh(cx);
         cx.notify();
@@ -508,6 +519,7 @@ impl FilePanel {
             }
             None => {}
         }
+        self.keep_text(cx);
         cx.notify();
     }
 
@@ -779,8 +791,10 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
         {
             open.compare_text(cx);
             open.hints.changed(editor.read(cx).text());
+            let settled = !open.dirty && open.conflict.is_some();
+            this.text_changed(cx);
             // Back at the old text there is nothing to choose between.
-            if !open.dirty && open.conflict.is_some() {
+            if settled {
                 this.read(cx);
             }
             cx.notify();
@@ -810,6 +824,41 @@ fn open(path: &str, text: FileText, window: &mut Window, cx: &mut Context<FilePa
         hints: Default::default(),
         _events: [changes, edits, cursor],
     }
+}
+
+/// The editor with the text an earlier run kept, over what `view` says of the
+/// file now. Undo goes back to the version on disk.
+pub(crate) fn reopen(
+    kept: UnsavedFile,
+    view: &FileView,
+    window: &mut Window,
+    cx: &mut Context<FilePanel>,
+) -> Open {
+    let disk = match view {
+        FileView::Text(disk) => disk.clone(),
+        _ => FileText {
+            text: String::new(),
+            format: kept.format,
+            revision: kept.revision.unwrap_or(FileRevision([0; 32])),
+        },
+    };
+    let mut open = open(&kept.path, disk, window, cx);
+    open.editor.update(cx, |s, cx| {
+        let (range, with) = {
+            let text = s.text().to_string();
+            let (range, with) = changed(&text, &kept.text);
+            (range, with.to_owned())
+        };
+        s.set_selected_range(range, cx);
+        s.replace(with, window, cx);
+    });
+    open.format = kept.format;
+    open.revision = kept.revision;
+    open.dirty = true;
+    if let Change::Conflict(disk) = open.compare(view, cx) {
+        open.conflict = Some(Conflict::new(disk));
+    }
+    open
 }
 
 impl Shown {
@@ -843,6 +892,17 @@ impl Open {
     /// The editor still has this text, and the disk has no news about it.
     pub(crate) fn holds(&self, text: &str, cx: &App) -> bool {
         !self.saving && self.conflict.is_none() && *self.editor.read(cx).text() == text
+    }
+
+    /// What would be lost with the editor.
+    pub(crate) fn unsaved_text(
+        &self,
+        cx: &App,
+    ) -> Option<(String, FileFormat, Option<FileRevision>)> {
+        self.dirty.then(|| {
+            let text = self.editor.read(cx).text().to_string();
+            (text, self.format, self.revision)
+        })
     }
 
     fn compare_text(&mut self, cx: &App) {

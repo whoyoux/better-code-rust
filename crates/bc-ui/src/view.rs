@@ -13,6 +13,7 @@ use gpui_kit::component::{
     input::{Input, Textarea},
     message_scroller::MessageScroller,
     popover::Popover,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
@@ -266,6 +267,19 @@ impl Workspace {
                     .child(model_mark(chat.profile.name, chat.model(), 14., p)),
             )
             .child(div().flex_1().min_w_0().truncate().child(chat.title()))
+            .when(!selected && chat.has_draft(), |s| {
+                s.child(
+                    div()
+                        .id(("draft", chat.key))
+                        .flex_shrink_0()
+                        .child(
+                            Icon::new(Glyph::Pencil)
+                                .xsmall()
+                                .text_color(p.secondary_label),
+                        )
+                        .tooltip(|window, cx| Tooltip::new(t::draft()).build(window, cx)),
+                )
+            })
             .when_some(chat.held(), |s, (count, reason)| {
                 let hint = t::queue_paused_reason(reason);
                 s.child(held_mark(("held", chat.key), count, hint, p))

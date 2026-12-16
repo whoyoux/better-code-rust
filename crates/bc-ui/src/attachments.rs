@@ -167,6 +167,7 @@ impl Workspace {
                         errors.push(error);
                         tray.note = summary(errors.clone());
                     }
+                    this.draft_changed(cx);
                     cx.notify();
                     Some(())
                 });
@@ -237,6 +238,7 @@ impl Workspace {
             return;
         };
         self.chats[index].tray.put_back(attachments);
+        self.draft_changed(cx);
         let join = |draft: &str| match (text.trim().is_empty(), draft.trim().is_empty()) {
             (true, _) => draft.to_owned(),
             (false, true) => text.clone(),
@@ -287,6 +289,7 @@ impl Workspace {
                                             if i < tray.list.len() {
                                                 tray.list.remove(i);
                                                 tray.note = None;
+                                                this.draft_changed(cx);
                                             }
                                             cx.notify();
                                         })),

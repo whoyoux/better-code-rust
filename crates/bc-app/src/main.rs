@@ -127,6 +127,18 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
         &mut warning,
         t::read_last_model(),
     )?;
+    let drafts = startup_read(
+        runtime.block_on(store.drafts()),
+        trial,
+        &mut warning,
+        t::read_drafts(),
+    )?;
+    let unsaved = startup_read(
+        runtime.block_on(store.unsaved_files()),
+        trial,
+        &mut warning,
+        t::read_drafts(),
+    )?;
     let disabled_providers = startup_read(
         runtime.block_on(store.disabled_providers()),
         trial,
@@ -250,6 +262,8 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             log_dir,
             desktop,
             threads,
+            drafts,
+            unsaved,
             warning,
             default_model,
             disabled_providers,

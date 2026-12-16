@@ -6,6 +6,7 @@ mod changes;
 mod code;
 mod desktop;
 mod diff;
+mod drafts;
 mod editor;
 mod failure;
 pub use failure::{StartupFailure, show_failure};
@@ -92,6 +93,9 @@ pub struct Startup {
     pub desktop: Option<DesktopOffer>,
     pub default_model: Option<ModelPreference>,
     pub threads: Vec<ThreadInfo>,
+    /// Messages not sent and files not saved in earlier runs.
+    pub drafts: Vec<bc_engine::Draft>,
+    pub unsaved: Vec<bc_engine::UnsavedFile>,
     /// Shown above the conversation, e.g. when history cannot be saved.
     pub warning: Option<String>,
     /// Profile names switched off in Settings → Providers.
@@ -595,8 +599,12 @@ impl Chat {
         if let Some(title) = &self.saved_title {
             return title.clone();
         }
+        let draft = self.draft.trim().lines().next();
         self.turns.get(0).map_or_else(
-            || t::new_chat().into(),
+            || match draft {
+                Some(line) => line.chars().take(80).collect(),
+                None => t::new_chat().into(),
+            },
             |turn| {
                 let line = turn.question.lines().next();
                 let name = || turn.attachments.first().map(|a| a.name.as_str());
@@ -956,14 +964,15 @@ struct Workspace {
     files_edge: files::EdgeDrag,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
-    _subscriptions: [Subscription; 5],
+    drafts: drafts::Drafts,
+    _subscriptions: [Subscription; 7],
 }
 
 impl Workspace {
     fn new(
         engine: EngineHandle,
         profiles: &'static [Profile],
-        startup: Startup,
+        mut startup: Startup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -976,8 +985,10 @@ impl Workspace {
         input.update(cx, |s, cx| s.focus(window, cx));
         let subscription =
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.send(window, cx),
+                    InputEvent::Change => this.draft_changed(cx),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -1051,7 +1062,15 @@ impl Workspace {
                 Chat::saved(key, info, profile, cx)
             })
             .collect();
-        let key = chats.len();
+        let drafts = drafts::Drafts::new(&startup.drafts);
+        let mut begun = Vec::new();
+        for draft in std::mem::take(&mut startup.drafts) {
+            match chats.iter_mut().find(|chat| chat.thread == draft.thread) {
+                Some(chat) => chat.take_draft(draft),
+                None => begun.push(draft),
+            }
+        }
+        let unsaved = std::mem::take(&mut startup.unsaved);
         let disabled: HashSet<String> = startup.disabled_providers.into_iter().collect();
         let enabled = |p: &Profile| !disabled.contains(p.name);
         let default_model = startup
@@ -1065,16 +1084,37 @@ impl Workspace {
             .or_else(|| chats.last().map(|c| c.profile).filter(enabled))
             .or_else(|| profiles.iter().copied().find(enabled))
             .unwrap_or(profiles[0]);
-        let mut fresh = Chat::new(key, profile, cx);
-        fresh.picks = initial_picks(preferred.get(profile.name), default_model.as_ref());
-        chats.push(fresh);
-        Self {
+        let picks = |profile: Profile| {
+            let model = default_model
+                .as_ref()
+                .filter(|model| model.profile == profile.name);
+            initial_picks(preferred.get(profile.name), model)
+        };
+        // Messages begun in new chats come back; the last one is open.
+        for draft in begun {
+            let own = profiles.iter().find(|p| p.name == draft.profile).copied();
+            let own = own.filter(enabled).unwrap_or(profile);
+            let mut chat = Chat::begun(chats.len(), draft, own, cx);
+            chat.picks = picks(own);
+            chats.push(chat);
+        }
+        if chats.last().is_none_or(Chat::started) {
+            let mut fresh = Chat::new(chats.len(), profile, cx);
+            fresh.picks = picks(profile);
+            chats.push(fresh);
+        }
+        let active = chats.len() - 1;
+        let draft = std::mem::take(&mut chats[active].draft);
+        if !draft.is_empty() {
+            input.update(cx, |s, cx| s.set_value(draft, window, cx));
+        }
+        let mut this = Self {
             engine,
             profiles,
             quotas: Default::default(),
             warning: startup.warning,
-            active: chats.len() - 1,
-            next_key: key + 1,
+            active,
+            next_key: chats.len(),
             chats,
             options_seen: HashMap::new(),
             images_accepted: HashMap::new(),
@@ -1112,6 +1152,7 @@ impl Workspace {
                 .map_or(files::WIDTH, |width| width as f32),
             files_edge: files::EdgeDrag::default(),
             color_mode: startup.color_mode,
+            drafts,
             _subscriptions: [
                 subscription,
                 search_subscription,
@@ -1140,8 +1181,19 @@ impl Workspace {
                         panel.update(cx, |panel, cx| panel.refresh(cx));
                     }
                 }),
+                // Without a question: Quit in the Dock, the end of the session.
+                cx.on_app_quit(|this, cx| {
+                    this.keep_drafts(cx);
+                    if let Some(panel) = &this.files {
+                        panel.update(cx, |panel, cx| panel.keep_text(cx));
+                    }
+                    std::future::ready(())
+                }),
+                cx.on_release(|this, cx| this.keep_drafts(cx)),
             ],
-        }
+        };
+        this.recover(unsaved, window, cx);
+        this
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1155,11 +1207,12 @@ impl Workspace {
         // The open chat is always visible in the sidebar.
         self.collapsed.remove(&self.chats[index].project);
         self.load(index, cx);
-        let draft = self.chats[index].draft.clone();
+        let draft = std::mem::take(&mut self.chats[index].draft);
         self.input.update(cx, |s, cx| {
             s.set_value(draft, window, cx);
             s.focus(window, cx);
         });
+        self.draft_changed(cx);
         cx.notify();
     }
 
@@ -1394,6 +1447,7 @@ impl Workspace {
                 }
             }
         }
+        self.draft_changed(cx);
         let chat = &mut self.chats[self.active];
         let waits = setting == Setting::Model && chat.connecting();
         if !waits && !chat.settings_editable() {
@@ -1504,6 +1558,7 @@ impl Workspace {
             chat.agent_session = None;
             chat.project = Some(project);
         }
+        self.draft_changed(cx);
         self.open_menu = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
@@ -1514,6 +1569,7 @@ impl Workspace {
             return;
         }
         if self.chats[index].started() {
+            self.leave_draft(self.chats[index].thread, cx);
             // Hidden from the list; the turns stay in the database.
             let archive = self.engine.archive(self.chats[index].thread);
             cx.background_spawn(async move {
@@ -1532,6 +1588,7 @@ impl Workspace {
         if index < self.active {
             self.active -= 1;
         }
+        self.draft_changed(cx);
         cx.notify();
     }
 
@@ -1889,6 +1946,7 @@ impl Workspace {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_owned();
+        self.draft_changed(cx);
         let chat = &self.chats[self.active];
         if self.preview.is_some()
             || !self.provider_enabled(chat.profile.name)

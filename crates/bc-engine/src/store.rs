@@ -9,6 +9,7 @@ use bc_i18n::engine as t;
 use futures::future::BoxFuture;
 use std::{
     collections::BTreeSet,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -136,6 +137,37 @@ pub struct StoredRun {
     pub checkpoint: Option<crate::Checkpoint>,
 }
 
+/// A message the user has not sent yet (CMP-08). Empty ones are not stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    /// The chat may have no turn, and so no [`ThreadInfo`], yet.
+    pub thread: ThreadId,
+    pub profile: String,
+    pub project: Option<PathBuf>,
+    pub text: String,
+    pub attachments: Vec<crate::Attachment>,
+    pub updated_at: Millis,
+}
+
+impl Draft {
+    pub fn empty(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty()
+    }
+}
+
+/// The text of an open file that differs from the one on disk (GIT-11b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsavedFile {
+    pub root: PathBuf,
+    /// Relative to `root`, separated by `/`.
+    pub path: String,
+    pub text: String,
+    pub format: crate::FileFormat,
+    /// The file the text comes from, `None` when there was none.
+    pub revision: Option<crate::FileRevision>,
+    pub updated_at: Millis,
+}
+
 /// Which runs of a thread to read. Runs are numbered from 0, oldest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
@@ -171,7 +203,7 @@ pub struct HistoryPage {
 pub enum Change {
     /// Creates the thread on its first run. Repeating a run id is a no-op,
     /// so a retried command can never queue the prompt twice. The user sent
-    /// it, so an empty queue is no longer paused.
+    /// it, so an empty queue is no longer paused, and the draft it was is gone.
     StartRun {
         thread: ThreadInfo,
         run: RunId,
@@ -237,6 +269,15 @@ pub enum Change {
     ArchiveThread(ThreadId),
     /// Commits a pause together with the end of a turn. See [`QueueChange::Pause`].
     PauseQueue(ThreadId, PauseReason),
+    /// Replaces the draft of a chat; an empty one forgets it.
+    Draft(Draft),
+    /// Replaces the kept text of one file.
+    UnsavedFile(UnsavedFile),
+    /// The text of this file was saved or dropped.
+    ForgetUnsaved {
+        root: PathBuf,
+        path: String,
+    },
     DefaultModel(ModelPreference),
     ColorMode(ColorMode),
     /// Width of the file panel chosen by the user, in logical pixels.
@@ -310,6 +351,10 @@ pub trait StateStore: Send + Sync {
     fn disabled_languages(&self) -> BoxFuture<'static, Result<BTreeSet<String>>>;
     /// The saved catalogs, sorted by profile name.
     fn model_catalogs(&self) -> BoxFuture<'static, Result<Vec<ModelCatalog>>>;
+    /// Drafts of chats that are not archived, the oldest first.
+    fn drafts(&self) -> BoxFuture<'static, Result<Vec<Draft>>>;
+    /// Texts that were never saved to their files, the oldest first.
+    fn unsaved_files(&self) -> BoxFuture<'static, Result<Vec<UnsavedFile>>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -332,6 +377,8 @@ struct Memory {
     costs: std::collections::HashMap<ThreadId, Cost>,
     disabled: Vec<String>,
     queues: std::collections::HashMap<ThreadId, Queue>,
+    drafts: Vec<Draft>,
+    unsaved: Vec<UnsavedFile>,
     fail: bool,
 }
 
@@ -411,6 +458,9 @@ impl StateStore for MemoryStore {
                             None => memory.threads.push((thread.clone(), false)),
                         }
                         let id = thread.id;
+                        memory.drafts.retain(|draft| {
+                            draft.thread != id || draft.text.trim() != prompt.trim()
+                        });
                         memory
                             .runs
                             .push((id, Self::started(run, prompt, attachments)));
@@ -529,6 +579,23 @@ impl StateStore for MemoryStore {
                         {
                             known.picks.set(setting, Some(value));
                         }
+                    }
+                    Change::Draft(draft) => {
+                        memory.drafts.retain(|known| known.thread != draft.thread);
+                        if !draft.empty() {
+                            memory.drafts.push(draft);
+                        }
+                    }
+                    Change::UnsavedFile(file) => {
+                        memory
+                            .unsaved
+                            .retain(|f| (&f.root, &f.path) != (&file.root, &file.path));
+                        memory.unsaved.push(file);
+                    }
+                    Change::ForgetUnsaved { root, path } => {
+                        memory
+                            .unsaved
+                            .retain(|f| (&f.root, &f.path) != (&root, &path));
                     }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
                     Change::ColorMode(mode) => memory.color_mode = mode,
@@ -753,6 +820,16 @@ impl StateStore for MemoryStore {
                 })
                 .collect())
         })
+    }
+
+    fn drafts(&self) -> BoxFuture<'static, Result<Vec<Draft>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().drafts.clone()) })
+    }
+
+    fn unsaved_files(&self) -> BoxFuture<'static, Result<Vec<UnsavedFile>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().unsaved.clone()) })
     }
 
     fn choice_names(&self) -> BoxFuture<'static, Result<Vec<ChoiceName>>> {

@@ -48,6 +48,8 @@
 //!
 //! `BC_UI_EDIT` edits files, see `visual/edit.rs`.
 //!
+//! `BC_UI_DRAFTS` kills the program over unsaved text, see `visual/drafts.rs`.
+//!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
 //!
 //! `BC_UI_CHANGES` goes through changes in Git, see `visual/changes.rs`.
@@ -74,6 +76,7 @@ use std::time::Duration;
 mod changes;
 mod code;
 mod desktop;
+mod drafts;
 mod edge;
 mod edit;
 mod hints;
@@ -422,6 +425,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_THOUGHTS") {
             drive_thoughts(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_DRAFTS") {
+            drafts::drive(view, step, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_EDGE").is_some() {
