@@ -1,6 +1,19 @@
 //! Texts of `bc-ui`.
 
 messages! {
+    tree_open => { en: "Open", pl: "Otwórz" }
+    tree_external => { en: "Open in Default App", pl: "Otwórz w domyślnym programie" }
+    tree_finder => { en: "Show in Finder", pl: "Pokaż w Finderze" }
+    tree_explorer => { en: "Show in File Explorer", pl: "Pokaż w Eksploratorze plików" }
+    tree_project => { en: "Show Project Folder", pl: "Pokaż folder projektu" }
+    tree_path => { en: "Copy Path", pl: "Kopiuj ścieżkę" }
+    tree_relative => { en: "Copy Relative Path", pl: "Kopiuj ścieżkę względną" }
+    tree_rename => { en: "Rename", pl: "Zmień nazwę" }
+    tree_file => { en: "New File", pl: "Nowy plik" }
+    tree_folder => { en: "New Folder", pl: "Nowy folder" }
+    tree_trash(name) => { en: "Move “{name}” to the Trash?", pl: "Przenieść „{name}” do Kosza?" }
+    tree_busy => { en: "Wait for the file to finish saving.", pl: "Poczekaj na zakończenie zapisu." }
+
     general => { en: "General", pl: "Ogólne" }
     general_intro => {
         en: "Settings of the whole application.",

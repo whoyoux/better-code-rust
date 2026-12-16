@@ -42,6 +42,9 @@ pub(crate) const CHAT_MIN: f32 = 300.;
 const GRAB: f32 = 14.;
 const ROW: f32 = 26.;
 
+mod menu;
+use gpui_kit::component::{input::Input, menu::ContextMenuExt as _};
+use menu::{Command, Edit};
 enum Folder {
     Loading,
     Ready(Vec<FileEntry>),
@@ -71,6 +74,13 @@ pub(crate) struct FilePanel {
     pub(crate) width: f32,
     /// A chat's own folder rather than a project.
     scratch: bool,
+    selected: String,
+    keyboard_menu: bool,
+    tree_focus: FocusHandle,
+    edit: Option<Edit>,
+    pub(crate) changing: bool,
+    problem: Option<String>,
+    generation: usize,
     folders: HashMap<String, Folder>,
     open: HashSet<String>,
     rows: Vec<Row>,
@@ -219,6 +229,13 @@ impl FilePanel {
             root,
             width: WIDTH,
             scratch,
+            selected: String::new(),
+            keyboard_menu: false,
+            tree_focus: cx.focus_handle(),
+            edit: None,
+            changing: false,
+            problem: None,
+            generation: 0,
             folders: HashMap::new(),
             open: HashSet::new(),
             rows: Vec::new(),
@@ -238,6 +255,8 @@ impl FilePanel {
 
     /// Reads again every folder shown, the open file and the Git status.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
         let mut shown: Vec<String> = vec![String::new()];
         shown.extend(self.open.iter().cloned());
         for dir in shown {
@@ -252,6 +271,9 @@ impl FilePanel {
                 .flatten()
                 .unwrap_or_else(GitView::default);
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 this.changed = spread(&view.changes);
                 this.marks = view.changes.into_iter().collect();
                 this.branch = view.branch;
@@ -272,10 +294,14 @@ impl FilePanel {
     fn load(&mut self, dir: String, cx: &mut Context<Self>) {
         // A folder read again keeps its rows until the new list arrives.
         self.folders.entry(dir.clone()).or_insert(Folder::Loading);
+        let generation = self.generation;
         let request = self.engine.list_files(self.root.clone(), relative(&dir));
         self.spawn(cx, async move |this, cx| {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 let folder = match result {
                     Ok(entries) => Folder::Ready(entries),
                     Err(error) => Folder::Failed(format!("{error:#}")),
@@ -290,6 +316,17 @@ impl FilePanel {
 
     fn rebuild(&mut self) {
         fn add(panel: &FilePanel, dir: &str, depth: usize, rows: &mut Vec<Row>) {
+            if let Some(e) = &panel.edit
+                && e.command != Command::Rename
+                && e.path == dir
+            {
+                rows.push(Row {
+                    path: join(dir, ""),
+                    name: "".into(),
+                    depth,
+                    directory: e.command == Command::Folder,
+                });
+            }
             let Some(Folder::Ready(entries)) = panel.folders.get(dir) else {
                 return;
             };
@@ -309,6 +346,19 @@ impl FilePanel {
         }
         let mut rows = Vec::new();
         add(self, "", 0, &mut rows);
+        if let (Some(edit), Some(message)) = (&self.edit, &self.problem)
+            && let Some(i) = rows.iter().position(|r| r.path == edit.row())
+        {
+            rows.insert(
+                i + 1,
+                Row {
+                    path: "/".into(),
+                    depth: rows[i].depth,
+                    directory: false,
+                    name: message.clone().into(),
+                },
+            );
+        }
         self.rows = rows;
     }
 
@@ -383,7 +433,8 @@ impl FilePanel {
     /// Nothing is being read (visual test).
     #[cfg(feature = "visual-test")]
     pub(crate) fn settled(&self) -> bool {
-        self.folders.contains_key("")
+        !self.changing
+            && self.folders.contains_key("")
             && !self.folders.values().any(|f| matches!(f, Folder::Loading))
             && !self.reading
             && !self.document.as_ref().is_some_and(|document| {
@@ -414,7 +465,7 @@ impl FilePanel {
             Some(Folder::Failed(error)) => {
                 return note(error.clone(), p).into_any_element();
             }
-            Some(Folder::Ready(entries)) if entries.is_empty() => {
+            Some(Folder::Ready(entries)) if entries.is_empty() && self.edit.is_none() => {
                 let text = if self.scratch {
                     t::no_agent_files()
                 } else {
@@ -443,6 +494,17 @@ impl FilePanel {
     }
 
     fn row(&self, ix: usize, row: Row, view: WeakEntity<Self>, p: &Palette) -> AnyElement {
+        if row.path == "/" {
+            return div()
+                .w_full()
+                .h(px(ROW))
+                .px_2()
+                .text_xs()
+                .text_color(p.error)
+                .truncate()
+                .child(row.name)
+                .into_any_element();
+        }
         let mark = if row.directory {
             self.changed.get(&row.path)
         } else {
@@ -450,8 +512,26 @@ impl FilePanel {
         }
         .copied();
         let open = self.open.contains(&row.path);
-        let selected = self.document.as_ref().is_some_and(|d| d.path == row.path);
-        let unsaved = selected && self.unsaved();
+        let current = self.document.as_ref().is_some_and(|d| d.path == row.path);
+        let selected = self.selected == row.path || (self.selected.is_empty() && current);
+        let unsaved = current && self.unsaved();
+        if let Some(edit) = &self.edit
+            && edit.row() == row.path
+        {
+            return h_flex()
+                .w_full()
+                .h(px(ROW))
+                .pl(px(8. + row.depth as f32 * 14.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&edit.input).xsmall()),
+                )
+                .into_any_element();
+        }
+        let menu_view = view.clone();
+        let target = row.clone();
         let loading = matches!(self.folders.get(&row.path), Some(Folder::Loading));
         let icon = match (row.directory, open) {
             (true, true) => Glyph::FolderOpen,
@@ -476,6 +556,11 @@ impl FilePanel {
             .on_click(move |_, window, cx| {
                 let path = path.clone();
                 let _ = view.update(cx, |this, cx| {
+                    if this.changing {
+                        return;
+                    }
+                    this.cancel_edit(window, cx);
+                    this.selected = path.clone();
                     if directory {
                         this.toggle(path, cx);
                     } else {
@@ -509,6 +594,9 @@ impl FilePanel {
                         .font_weight(FontWeight::MEDIUM)
                         .child(if directory { "•" } else { letter(mark) }),
                 )
+            })
+            .context_menu(move |menu, _, cx| {
+                menu::build(menu, menu_view.clone(), Some(target.clone()), cx)
             })
             .into_any_element()
     }
@@ -608,7 +696,43 @@ impl Render for FilePanel {
                                         s.flex_1()
                                     }
                                 })
-                                .child(self.tree(cx)),
+                                .id("tree-focus")
+                                .track_focus(&self.tree_focus)
+                                .tab_stop(true)
+                                .capture_action(cx.listener(
+                                    |this,
+                                     _: &gpui_kit::component::menu::ShowContextMenu,
+                                     _,
+                                     cx| {
+                                        this.keyboard_menu = true;
+                                        cx.propagate();
+                                    },
+                                ))
+                                .capture_key_down(cx.listener(Self::tree_key))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, w, cx| {
+                                        if this.edit.is_none() {
+                                            this.tree_focus.focus(w, cx);
+                                        }
+                                    }),
+                                )
+                                .child(self.tree(cx))
+                                .when_some(
+                                    self.problem.clone().filter(|_| self.edit.is_none()),
+                                    |s, error| {
+                                        s.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.error_foreground)
+                                                .child(error),
+                                        )
+                                    },
+                                )
+                                .context_menu({
+                                    let view = cx.weak_entity();
+                                    move |menu, _, cx| menu::build(menu, view.clone(), None, cx)
+                                }),
                         )
                     })
                     .when(self.split() || self.document.is_some(), |s| {
@@ -623,6 +747,77 @@ impl Render for FilePanel {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(feature = "visual-test")]
+impl FilePanel {
+    pub(crate) fn tree_probe(panel: &Entity<Self>, mode: &str, w: &mut Window, cx: &mut App) {
+        let key = |s: &'static str, w: &mut Window, cx: &mut App| {
+            w.dispatch_keystroke(Keystroke::parse(s).unwrap(), cx);
+            w.refresh();
+            w.draw(cx).clear(cx);
+        };
+        w.refresh();
+        w.draw(cx).clear(cx);
+        let width = panel.read(cx).width;
+        let position = point(
+            w.viewport_size().width - px(width - 64.),
+            gpui_kit::component::TITLE_BAR_HEIGHT + px(67.),
+        );
+        if mode == "menu" {
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.refresh();
+            w.draw(cx).clear(cx);
+        } else {
+            if mode == "commit" {
+                let editor = panel
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .open()
+                    .unwrap()
+                    .editor
+                    .clone();
+                editor.update(cx, |s, cx| {
+                    s.set_selected_range(0..s.text().len(), cx);
+                    s.replace("unsaved".to_owned(), w, cx);
+                });
+            }
+            panel.read(cx).tree_focus.clone().focus(w, cx);
+            key("down", w, cx);
+            key("f2", w, cx);
+            let input = panel.read(cx).edit.as_ref().unwrap().input.clone();
+            assert_eq!(input.read(cx).selected_value().as_ref(), "example");
+            if mode == "commit" {
+                input.update(cx, |s, cx| s.set_value("changed.rs", w, cx));
+                key("enter", w, cx);
+            }
+            if mode == "keyboard" {
+                key("escape", w, cx);
+                assert!(panel.read(cx).edit.is_none());
+                key("shift-f10", w, cx);
+            }
+        }
     }
 }
 

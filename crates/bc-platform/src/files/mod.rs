@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Maximum size of a document, including its UTF-8 BOM if present.
 pub const MAX_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
 
+mod changes;
 mod project;
 pub use project::LocalFiles;
 

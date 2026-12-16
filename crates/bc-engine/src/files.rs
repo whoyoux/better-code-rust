@@ -75,10 +75,25 @@ pub struct GitView {
     pub changes: Vec<(String, GitMark)>,
 }
 
+#[derive(Clone, Debug)]
+pub enum FileAction {
+    CreateFile(String),
+    CreateFolder(String),
+    Rename(String),
+    Trash,
+    Inspect,
+}
+
 pub trait ProjectFiles: Send + Sync {
     /// One level of `dir` (relative, empty for the folder itself): folders
     /// first, then files, each by name. Git's own `.git` is left out.
     fn list(&self, root: PathBuf, dir: PathBuf) -> BoxFuture<'static, Result<Vec<FileEntry>>>;
+    fn change(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        action: FileAction,
+    ) -> BoxFuture<'static, Result<()>>;
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>>;
     /// Replaces the file at once and as a whole, if it still is `expected`.
     /// `None` expects no file and creates one.

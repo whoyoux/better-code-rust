@@ -59,6 +59,7 @@ jobs:
         run: |
           cargo build --locked -p bc-app --features bc-ui/visual-test --bin better-code
           node scripts/tests/first-start.cjs target/debug/better-code.exe
+          node scripts/tests/file-panel.cjs target/debug/better-code.exe
       - name: Prepare offline Linux desktop tests
         if: runner.os == 'Linux'
         run: |

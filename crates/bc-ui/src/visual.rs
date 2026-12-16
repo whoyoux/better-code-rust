@@ -906,7 +906,7 @@ fn save_when_loaded(
                 return;
             }
         }
-        if let (Some(panel), Ok(file)) = (files, std::env::var("BC_UI_FILE")) {
+        if let (Some(panel), Ok(file)) = (&files, std::env::var("BC_UI_FILE")) {
             // Once: the next round waits for the preview and saves.
             static REVEALED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
@@ -914,6 +914,25 @@ fn save_when_loaded(
                 panel.update(cx, |panel, cx| panel.reveal(&file, cx));
                 save_when_loaded(view, output, window, cx);
                 return;
+            }
+        }
+        if let (Some(panel), Ok(mode)) = (&files, std::env::var("BC_UI_TREE")) {
+            static OPENED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                files::FilePanel::tree_probe(panel, &mode, window, cx);
+                save_when_loaded(view, output, window, cx);
+                return;
+            }
+
+            if mode == "commit" {
+                let doc = panel.read(cx).document.as_ref().unwrap();
+                assert_eq!(doc.path, "changed.rs");
+                assert!(doc.unsaved());
+                assert_eq!(
+                    doc.open().unwrap().editor.read(cx).value().as_ref(),
+                    "unsaved"
+                );
             }
         }
         if let Some(providers) = cached {

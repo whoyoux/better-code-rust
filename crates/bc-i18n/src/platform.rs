@@ -1,6 +1,9 @@
 //! Texts of `bc-platform`.
 
 messages! {
+    invalid_entry => { en: "Choose a valid file or folder name.", pl: "Wpisz poprawną nazwę pliku lub folderu." }
+    unsafe_entry => { en: "Cannot use a link or special file here.", pl: "Nie można tu użyć dowiązania ani pliku specjalnego." }
+
 
     // files/project.rs
     files_interrupted => {

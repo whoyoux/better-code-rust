@@ -105,7 +105,10 @@ Definicje składni: MIT, Apache 2.0 i BSD, teksty w LICENSE-Syntaxes.txt.
 Kolory wbudowanych motywów: MIT, teksty w LICENSE-Themes.txt.
 "
     );
-    fs::write(folder.join("README.txt"), readme)?;
+    fs::write(
+        folder.join("README.txt"),
+        readme + "\n" + include_str!("file-licenses.txt"),
+    )?;
     // The UI embeds Inter. The OFL requires its text in every distributed copy.
     fs::copy(
         root.join("crates/bc-ui/fonts/OFL.txt"),

@@ -36,8 +36,8 @@ use tracing::{info, warn};
 
 pub use attachments::{Attachment, Attachments, Content, ImageKind, Source};
 pub use files::{
-    FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark, GitView,
-    LineBreak, ProjectFiles,
+    FileAction, FileEntry, FileFormat, FileRevision, FileText, FileView, FileWrite, GitMark,
+    GitView, LineBreak, ProjectFiles,
 };
 pub use providers::{
     AuthKind, AuthMethod, CommandLine, InstallEvent, InstallFile, InstallPlan, InstallStage,
@@ -479,6 +479,18 @@ impl EngineHandle {
     ) -> BoxFuture<'static, Result<Vec<FileEntry>>> {
         let files = self.file_ops();
         self.on_runtime(Box::pin(async move { files?.list(root, dir).await }))
+    }
+
+    pub fn change_file(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        action: FileAction,
+    ) -> BoxFuture<'static, Result<()>> {
+        let files = self.file_ops();
+        self.on_runtime(Box::pin(
+            async move { files?.change(root, path, action).await },
+        ))
     }
 
     pub fn read_file(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {

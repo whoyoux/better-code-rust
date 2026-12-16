@@ -54,7 +54,7 @@ pub(crate) struct Open {
     format: FileFormat,
     /// The file on disk the text comes from, `None` when there is none.
     revision: Option<FileRevision>,
-    saving: bool,
+    pub(crate) saving: bool,
     /// Asked to save again while saving.
     again: bool,
     waiting: Vec<Then>,
@@ -218,6 +218,9 @@ impl FilePanel {
 
     /// Writes the text to disk, then does `then` if nothing is left to save.
     pub(crate) fn save(&mut self, then: Option<Then>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changing {
+            return;
+        }
         let (engine, root) = (self.engine.clone(), self.root.clone());
         let Some(document) = &mut self.document else {
             return;

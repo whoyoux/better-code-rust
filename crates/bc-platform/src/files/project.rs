@@ -39,7 +39,7 @@ pub(crate) fn list(root: &Path, dir: &Path) -> Result<Vec<FileEntry>> {
                 EntryKind::Other => return None,
             };
             Some(FileEntry {
-                name: child.name.to_string_lossy().into_owned(),
+                name: child.name.into_string().ok()?,
                 directory,
             })
         })
@@ -125,6 +125,17 @@ fn mark(entry: &crate::git::Entry) -> GitMark {
 impl ProjectFiles for LocalFiles {
     fn list(&self, root: PathBuf, dir: PathBuf) -> BoxFuture<'static, Result<Vec<FileEntry>>> {
         Box::pin(blocking(move || list(&root, &dir)))
+    }
+
+    fn change(
+        &self,
+        root: PathBuf,
+        path: PathBuf,
+        action: bc_engine::FileAction,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(blocking(move || {
+            DocumentService::open(&root)?.change(&root, &path, action)
+        }))
     }
 
     fn read(&self, root: PathBuf, path: PathBuf) -> BoxFuture<'static, Result<FileView>> {
