@@ -2367,6 +2367,29 @@ async fn client_files_see_edits_and_refuse_stale_or_outside_writes() {
 }
 
 #[tokio::test]
+async fn an_attached_file_outside_the_project_can_be_read_but_not_written() {
+    let mut chat = TestChat::project_peer();
+    chat.initialize().await;
+    let other = tempfile::tempdir().unwrap();
+    let path = std::path::absolute(other.path().join("notes.txt")).unwrap();
+    std::fs::write(&path, "one\ntwo").unwrap();
+    std::fs::write(other.path().join("next.txt"), "secret").unwrap();
+    let file = chat.engine.attach_file(path.clone()).await.unwrap();
+    chat.session.send_with("look".into(), vec![file]).unwrap();
+    assert_eq!(chat.read().await["method"], "session/prompt");
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    let read = chat
+        .request("fs/read_text_file", json!({"path":path}))
+        .await;
+    assert_eq!(read["result"]["content"], "one\ntwo", "{read}");
+    let next = json!({"path":other.path().join("next.txt")});
+    assert!(chat.request("fs/read_text_file", next).await["error"].is_object());
+    let write = json!({"path":path,"content":"x"});
+    assert!(chat.request("fs/write_text_file", write).await["error"].is_object());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo");
+}
+
+#[tokio::test]
 async fn client_terminals_drain_and_stop_with_the_session() {
     let mut chat = TestChat::project_peer();
     start_turn(&mut chat).await;

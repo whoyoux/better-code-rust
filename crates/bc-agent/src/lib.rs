@@ -249,9 +249,11 @@ impl AgentDriver for AcpDriver {
             let turns = Turns::new(std::sync::Mutex::new(Transcript::new(&cwd)));
             let heard = turns.clone();
             let asked = turns.clone();
+            let attached = services::Attached::default();
             let services = Arc::new(services::Services::new(
                 active.clone(),
                 cwd.clone(),
+                attached.clone(),
                 buffers,
             ));
             let read_service = services.clone();
@@ -496,6 +498,7 @@ impl AgentDriver for AcpDriver {
                             opened,
                             turns,
                             quota,
+                            attached,
                         },
                         commands,
                         events,
@@ -706,6 +709,7 @@ struct Links {
     opened: Shared,
     turns: Turns,
     quota: usage::Quota,
+    attached: services::Attached,
 }
 
 /// Loads the saved agent session if the agent supports it. Any failure falls
@@ -770,6 +774,7 @@ async fn conversation(
         opened,
         turns,
         quota,
+        attached,
     } = links;
     let init = timeout(
         Duration::from_secs(30),
@@ -827,6 +832,11 @@ async fn conversation(
         };
         let id = prompt.id;
         turns.lock().unwrap().next_turn();
+        let files = prompt.content.iter().filter_map(|item| match item {
+            Content::File { path, .. } => Some(path.clone()),
+            Content::Image { .. } => None,
+        });
+        attached.lock().unwrap().extend(files);
         active.send_replace(Some(Turn {
             session: session.clone(),
             run: id,

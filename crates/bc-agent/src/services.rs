@@ -7,10 +7,10 @@ use bc_platform::{
     terminal::command::Command,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::ExitStatus,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 pub(super) fn capabilities() -> ClientCapabilities {
@@ -21,9 +21,14 @@ pub(super) fn capabilities() -> ClientCapabilities {
         .terminal(true)
 }
 
+/// Files the user attached to a message of this session. The agent may read
+/// them anywhere, and only them.
+pub(super) type Attached = Arc<Mutex<HashSet<PathBuf>>>;
+
 pub(super) struct Services {
     active: Active,
     root: PathBuf,
+    attached: Attached,
     buffers: bc_engine::EditorBuffers,
     revisions: Mutex<HashMap<PathBuf, (ContentHash, bool)>>,
     terminals: Mutex<HashMap<TerminalId, Command>>,
@@ -39,10 +44,16 @@ fn status(s: ExitStatus) -> TerminalExitStatus {
 }
 
 impl Services {
-    pub fn new(active: Active, root: PathBuf, buffers: bc_engine::EditorBuffers) -> Self {
+    pub fn new(
+        active: Active,
+        root: PathBuf,
+        attached: Attached,
+        buffers: bc_engine::EditorBuffers,
+    ) -> Self {
         Self {
             active,
             root,
+            attached,
             buffers,
             revisions: Mutex::default(),
             terminals: Mutex::default(),
@@ -76,12 +87,22 @@ impl Services {
 
     pub fn read(&self, r: ReadTextFileRequest) -> Result<ReadTextFileResponse> {
         self.check(&r.session_id)?;
-        let path = self.relative(&r.path)?;
         let mut revisions = self.revisions.lock().unwrap();
-        let text = if let Some(text) = self.buffers.get(&r.path) {
-            revisions.remove(path);
+        let text = if self.relative(&r.path).is_err()
+            && self.attached.lock().unwrap().contains(&r.path)
+            && let (Some(folder), Some(name)) = (r.path.parent(), r.path.file_name())
+        {
+            let DocumentRead::Text(doc) =
+                DocumentService::open(folder)?.read_document(Path::new(name))?
+            else {
+                bail!(t::request_denied())
+            };
+            doc.text
+        } else if let Some(text) = self.buffers.get(&r.path) {
+            revisions.remove(self.relative(&r.path)?);
             text.to_string()
         } else {
+            let path = self.relative(&r.path)?;
             let DocumentRead::Text(doc) = DocumentService::open(&self.root)?.read_document(path)?
             else {
                 bail!(t::request_denied())
