@@ -2,6 +2,7 @@
 //! yet, saving in the background, and a file that changed on disk meanwhile.
 //! Nothing here writes over a change it has not shown.
 use crate::{
+    FindInChat,
     code::Language,
     diff::{Mark, diff, row},
     files::{Attention, FilePanel, color, note, pdf::PdfPreview, preview::FilePreview, relative},
@@ -19,7 +20,7 @@ use gpui_kit::component::{
     input::{
         AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, Enter, Escape,
         GoToDefinition, GutterStyle, IndentInline, InputEditsEvent, InputEvent, Paste, Rope,
-        SelectAll, ShowHover, TabSize, ToggleCodeActions, language_config::LanguageConfig,
+        Search, SelectAll, ShowHover, TabSize, ToggleCodeActions, language_config::LanguageConfig,
         set_language_config,
     },
     v_flex,
@@ -746,6 +747,13 @@ impl FilePanel {
             .on_action(cx.listener(|this, _: &FindUsages, _, cx| this.find_usages(cx)))
             .on_action(cx.listener(|this, _: &ShowSignature, _, cx| this.ask_arguments(cx)))
             .on_action(cx.listener(|this, _: &Rename, window, cx| this.start_rename(window, cx)))
+            // The key of the window wins over the same one of the editor.
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                match this.document.as_ref().and_then(|d| d.open()) {
+                    Some(_) => window.dispatch_action(Box::new(Search), cx),
+                    None => cx.propagate(),
+                }
+            }))
             // Before the editor indents the line or drops its selection.
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.choose(window, cx) {
