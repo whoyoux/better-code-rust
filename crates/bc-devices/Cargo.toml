@@ -1,0 +1,25 @@
+[package]
+name = "bc-devices"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The same as in GPUI, whose windows draw these pictures.
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+# Only `examples/simulator.rs`, which looks into a picture.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVReturn"] }
+
+# Not the workspace's lints: `native/` is called through `unsafe`. Only this
+# crate does it, and only in `src/macos.rs`.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -134,9 +134,9 @@ pub(crate) struct EdgeDrag {
     pub(crate) dragged: bool,
 }
 
-/// The panel with the edge that changes its width.
+/// The panel on the right with the edge that changes its width.
 pub(crate) fn resizable(
-    panel: Entity<FilePanel>,
+    panel: AnyElement,
     width: f32,
     cx: &Context<Workspace>,
 ) -> AnyElement {

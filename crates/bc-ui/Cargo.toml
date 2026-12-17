@@ -12,6 +12,7 @@ image = { version = "0.25", default-features = false }
 bc-i18n.workspace = true
 bc-engine.workspace = true
 bc-core.workspace = true
+bc-devices.workspace = true
 bc-theme.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
