@@ -1178,9 +1178,9 @@ messages! {
     device_stopping => { en: "Shutting down…", pl: "Wyłączanie…" }
     device_connecting => { en: "Connecting…", pl: "Łączenie…" }
     device_dark => { en: "Waiting for the picture…", pl: "Oczekiwanie na obraz…" }
-    device_foreign(name) => {
-        en: "{name} was not started in Better Code. Something else may be using it. Shut it down?",
-        pl: "{name} nie został uruchomiony w Better Code i może być używany gdzie indziej. Wyłączyć go?",
+    device_shut_down_question(name) => {
+        en: "Shut down {name}? Everything running on it ends, also what Xcode or another program started.",
+        pl: "Wyłączyć {name}? Wszystko, co na nim działa, zakończy się, także to, co uruchomił Xcode lub inny program.",
     }
     device_copied => {
         en: "Screenshot copied. You can paste it into a message.",
@@ -1204,8 +1204,8 @@ messages! {
         pl: "Ten Mac nie obsługuje Metal, a bez tego nie można pokazać symulatora.",
     }
     device_no_touch => {
-        en: "Clicks do not work with this version of Xcode.",
-        pl: "Klikanie nie działa z tą wersją Xcode.",
+        en: "Clicks do not reach the simulator. Go back to the list and show it again.",
+        pl: "Kliknięcia nie docierają do symulatora. Wróć do listy i pokaż go ponownie.",
     }
     device_no_keyboard => {
         en: "The keyboard does not work in this connection. Use the one on the device screen.",

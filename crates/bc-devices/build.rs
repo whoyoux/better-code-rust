@@ -6,6 +6,8 @@ fn main() {
             "protocol.h",
             "coredevice.h",
             "host.m",
+            "input.h",
+            "input.m",
             "helper.m",
             "coredevice.m",
         ] {
@@ -20,7 +22,12 @@ fn main() {
         let system = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or("11.0".into());
         println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
         cc::Build::new()
-            .files(["native/host.m", "native/helper.m", "native/coredevice.m"])
+            .files([
+                "native/host.m",
+                "native/helper.m",
+                "native/input.m",
+                "native/coredevice.m",
+            ])
             .no_default_flags(true)
             .flag(format!("--target={arch}-apple-macosx{system}"))
             .flag("-fobjc-arc")

@@ -28,6 +28,7 @@ enum {
     BC_GONE,      // the device was shut down
     BC_FAILED,    // a: one of BcFailure
     BC_SETTLED,   // the way for the input is chosen
+    BC_INPUT_BACK, // a: as in BC_NO_INPUT, what works again
 };
 enum BcFailure {
     BC_NO_FRAMEWORKS = 1, // Xcode without SimulatorKit, or a newer one
@@ -50,4 +51,6 @@ typedef struct {
     uint64_t taken; // mach_absolute_time when the picture was read
 } BcFrame;
 
+// The most that a texture of Metal holds, in either direction.
+#define BC_MOST 16384
 #define BC_FORMAT kCVPixelFormatType_420YpCbCr8BiPlanarFullRange

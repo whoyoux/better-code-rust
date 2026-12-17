@@ -30,8 +30,20 @@ use std::{
 
 /// Commands that wait for the helper. A drag makes at most 120 in a second.
 const WAITING: usize = 256;
-/// What the helper gets to let go of the keys and end.
-const FAREWELL: Duration = Duration::from_millis(1500);
+
+/// How long the helper may take.
+#[derive(Clone, Copy)]
+struct Patience {
+    /// To load Apple's libraries and find the device. The first time after a
+    /// start of the Mac takes a few seconds.
+    opening: Duration,
+    /// To let go of the keys and end.
+    farewell: Duration,
+}
+const PATIENCE: Patience = Patience {
+    opening: Duration::from_secs(40),
+    farewell: Duration::from_millis(1500),
+};
 
 #[repr(C)]
 struct Child {
@@ -58,7 +70,7 @@ unsafe extern "C" {
         environment: *const *const c_char,
         child: *mut Child,
     ) -> c_int;
-    fn bc_receive(port: u32, picture: *mut Picture) -> bool;
+    fn bc_receive(port: u32, picture: *mut Picture) -> c_int;
     fn bc_close_port(port: u32);
     fn bc_simulator_helper(
         developer: *const c_char,
@@ -73,6 +85,11 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut c_int, options: c_int) -> i32;
 }
 const SIGKILL: c_int = 9;
+const WNOHANG: c_int = 1;
+
+/// The answers of `bc_receive`.
+const PICTURE: c_int = 0;
+const NO_SENDER: c_int = 1;
 
 /// Third argument: leave CoreDevice alone. Touches still work without it.
 const OLD_INPUT: &str = "--old-input";
@@ -141,6 +158,9 @@ fn decode(bytes: [u8; 16]) -> Option<Event> {
         (2, 1) => Event::Missing(Missing::Touch),
         (2, 2) => Event::Missing(Missing::Keyboard),
         (2, 3) => Event::Missing(Missing::Rotation),
+        (7, 1) => Event::Back(Missing::Touch),
+        (7, 2) => Event::Back(Missing::Keyboard),
+        (7, 3) => Event::Back(Missing::Rotation),
         (3, _) => Event::Dark,
         (4, _) => Event::Ended(End::Off),
         (5, 1) => Event::Ended(End::NoFrameworks),
@@ -200,54 +220,105 @@ impl Shared {
 
 /// The helper until it is reaped, so that its number never means another one.
 struct Process {
-    pid: Mutex<Option<i32>>,
-    ended: Condvar,
+    state: Mutex<Running>,
+    changed: Condvar,
+}
+
+struct Running {
+    pid: Option<i32>,
+    ready: bool,
+    /// Nobody needs it any more.
+    left: bool,
+    /// It sent a picture that is none, which is no fault of CoreDevice.
+    invalid: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+impl Running {
+    fn kill(&self) {
+        if let Some(pid) = self.pid {
+            // SAFETY: a plain system call; `pid` is a child not yet reaped and
+            // the leader of its own group, so it means nobody else. Its
+            // children hold the same pipes.
+            unsafe { kill(-pid, SIGKILL) };
+        }
+    }
+}
+
 impl Process {
     fn kill(&self) {
-        if let Some(pid) = *lock(&self.pid) {
-            // SAFETY: a plain system call; `pid` is a child not yet reaped.
-            unsafe { kill(pid, SIGKILL) };
-        }
+        lock(&self.state).kill();
+    }
+
+    fn tell(&self, change: impl FnOnce(&mut Running)) {
+        change(&mut lock(&self.state));
+        self.changed.notify_all();
     }
 
     /// Its standard output is closed: it ended, or it will never say more.
     fn reap(&self) {
         self.kill();
-        let mut pid = lock(&self.pid);
-        if let Some(pid) = pid.take() {
-            // SAFETY: `waitpid` accepts a null status.
-            while unsafe { waitpid(pid, null_mut(), 0) } < 0
-                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-            {}
+        loop {
+            let mut state = lock(&self.state);
+            let Some(pid) = state.pid else { break };
+            // SAFETY: `waitpid` accepts a null status. It does not wait here:
+            // the window may want the same lock.
+            let done = unsafe { waitpid(pid, null_mut(), WNOHANG) };
+            let interrupted = || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            if done > 0 || done < 0 && !interrupted() {
+                state.pid = None;
+                break;
+            }
+            drop(state);
+            thread::sleep(Duration::from_millis(2));
         }
-        self.ended.notify_all();
+        self.changed.notify_all();
     }
 
-    fn kill_after(&self, patience: Duration) {
-        let pid = lock(&self.pid);
-        let (pid, late) = self
-            .ended
-            .wait_timeout_while(pid, patience, |pid| pid.is_some())
-            .unwrap_or_else(|poison| poison.into_inner());
-        drop(pid);
+    /// Ends a helper that does not get ready or does not end. It has a thread
+    /// of its own: the one that writes may be stuck in a full pipe.
+    fn supervise(&self, patience: Patience) {
+        let wait = |state, time, busy: fn(&Running) -> bool| {
+            let wait = self
+                .changed
+                .wait_timeout_while(state, time, |state: &mut Running| {
+                    state.pid.is_some() && busy(state)
+                });
+            wait.unwrap_or_else(|poison| poison.into_inner())
+        };
+        let (state, late) = wait(lock(&self.state), patience.opening, |one| {
+            !one.ready && !one.left
+        });
         if late.timed_out() {
-            self.kill();
+            state.kill();
+        }
+        let state = self
+            .changed
+            .wait_while(state, |state| state.pid.is_some() && !state.left)
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (state, late) = wait(state, patience.farewell, |_| true);
+        if late.timed_out() {
+            state.kill();
         }
     }
 }
 
 struct Connection(Arc<Shared>);
 
+impl Drop for Connection {
+    /// The end of the commands tells the helper to end, if it listens at all.
+    fn drop(&mut self) {
+        self.0.process.tell(|state| state.left = true);
+    }
+}
+
 impl Link for Connection {
     #[cfg(feature = "visual-test")]
     fn helper_pid(&self) -> Option<i32> {
-        *lock(&self.0.process.pid)
+        lock(&self.0.process.state).pid
     }
 
     #[cfg(feature = "visual-test")]
@@ -270,6 +341,26 @@ const ENVIRONMENT: [&str; 5] = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR"];
 
 /// Starts `program` as the helper for one running device.
 pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Session> {
+    let (events, news, link) = launch(program, developer, udid, PATIENCE)?;
+    Ok(Session {
+        events,
+        news,
+        link: Box::new(link),
+    })
+}
+
+type Launched = (
+    mpsc::UnboundedReceiver<Event>,
+    mpsc::Receiver<()>,
+    Connection,
+);
+
+fn launch(
+    program: &Path,
+    developer: &Path,
+    udid: &str,
+    patience: Patience,
+) -> io::Result<Launched> {
     let text = |value: OsString| CString::new(value.into_vec()).map_err(io::Error::other);
     let mut arguments = vec![
         text(program.into())?,
@@ -319,9 +410,16 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
         )
     };
     let process = Arc::new(Process {
-        pid: Mutex::new(Some(child.pid)),
-        ended: Condvar::new(),
+        state: Mutex::new(Running {
+            pid: Some(child.pid),
+            ready: false,
+            left: false,
+            invalid: false,
+        }),
+        changed: Condvar::new(),
     });
+    let watched = process.clone();
+    thread::spawn(move || watched.supervise(patience));
     let (commands, waiting) = queue::sync_channel::<[u8; 32]>(WAITING);
     let shared = Arc::new(Shared {
         commands,
@@ -329,15 +427,12 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
         process: process.clone(),
     });
 
-    let writer = process.clone();
     thread::spawn(move || {
         for command in waiting {
             if input.write_all(&command).is_err() {
                 break;
             }
         }
-        drop(input);
-        writer.kill_after(FAREWELL);
     });
 
     let (say, events) = mpsc::unbounded();
@@ -351,14 +446,18 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
                 continue;
             }
             let Some(event) = decode(bytes) else { break };
-            opening |= modern && matches!(event, Event::Ready);
+            if matches!(event, Event::Ready) {
+                opening = modern;
+                process.tell(|state| state.ready = true);
+            }
             ended = matches!(event, Event::Ended(_));
             let _ = say.unbounded_send(event);
         }
         process.reap();
         if !ended {
             // Without an owner it was told to end.
-            if opening && watched.strong_count() > 0 {
+            let invalid = lock(&process.state).invalid;
+            if opening && !invalid && watched.strong_count() > 0 {
                 AVOID_CORE_DEVICE.store(true, Relaxed);
             }
             let _ = say.unbounded_send(Event::Ended(End::Crashed));
@@ -376,15 +475,18 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
             turn: 0,
             age: 0.,
         };
-        // SAFETY: the port belongs to this thread and `picture` is written
-        // whole before `true` comes back.
-        while unsafe { bc_receive(child.pictures, &mut picture) } {
-            let Some(buffer) = NonNull::new(picture.buffer) else {
-                break;
+        let answer = loop {
+            // SAFETY: the port belongs to this thread and `picture` is written
+            // whole before `PICTURE` comes back.
+            let answer = unsafe { bc_receive(child.pictures, &mut picture) };
+            let Some(buffer) = NonNull::new(picture.buffer).filter(|_| answer == PICTURE) else {
+                break answer;
             };
             // SAFETY: the call passed one reference to us.
             let buffer = unsafe { CFRetained::from_raw(buffer) };
-            let Some(shared) = owner.upgrade() else { break };
+            let Some(shared) = owner.upgrade() else {
+                break answer;
+            };
             let frame = Frame {
                 buffer,
                 width: picture.width,
@@ -405,21 +507,26 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
             drop(passed);
             // Full means that the window has not looked yet.
             let _ = tell.try_send(());
+        };
+        // The last picture would stay in the window as if it were live. What
+        // the helper has said before is still read, also its own reason.
+        if let Some(shared) = owner.upgrade() {
+            shared
+                .process
+                .tell(|state| state.invalid = answer != NO_SENDER);
+            shared.process.kill();
         }
         // SAFETY: the port is not used any more.
         unsafe { bc_close_port(child.pictures) };
     });
-    Ok(Session {
-        events,
-        news,
-        link: Box::new(Connection(shared)),
-    })
+    Ok((events, news, Connection(shared)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use futures::{StreamExt as _, executor::block_on};
+    use std::{path::PathBuf, process::Command, sync::OnceLock};
 
     #[test]
     fn commands_and_events_keep_their_layout() {
@@ -446,40 +553,168 @@ mod tests {
             event(2, 2),
             Some(Event::Missing(Missing::Keyboard))
         ));
+        assert!(matches!(event(7, 1), Some(Event::Back(Missing::Touch))));
         assert!(matches!(event(5, 5), Some(Event::Ended(End::Changed))));
         assert!(event(9, 0).is_none());
     }
 
+    /// Builds one program of `tests/native`, next to what build.rs built.
+    fn built(name: &str, more: &[&str]) -> PathBuf {
+        let program = Path::new(env!("OUT_DIR")).join(name);
+        // Another run of the tests may be using the last one.
+        let fresh = program.with_extension(std::process::id().to_string());
+        let native = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut compiler = Command::new("/usr/bin/cc");
+        compiler
+            .args(["-fobjc-arc", "-Wall", "-Werror", "-o"])
+            .arg(&fresh)
+            .arg(native.join(format!("tests/native/{name}.m")))
+            .args(more.iter().map(|one| native.join(one)));
+        for framework in ["CoreVideo", "Foundation", "IOSurface"] {
+            compiler.args(["-framework", framework]);
+        }
+        assert!(compiler.status().unwrap().success());
+        std::fs::rename(fresh, &program).unwrap();
+        program
+    }
+
+    fn passes(program: &Path, argument: &str) {
+        let done = Command::new(program).arg(argument).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{argument}: {} {said}", done.status);
+    }
+
+    const SOON: Patience = Patience {
+        opening: Duration::from_secs(30),
+        farewell: Duration::from_millis(200),
+    };
+
+    /// `tests/native/fake.m` as the helper.
+    fn fake(how: &str, patience: Patience) -> Launched {
+        static FAKE: OnceLock<PathBuf> = OnceLock::new();
+        let program = FAKE.get_or_init(|| built("fake", &[]));
+        launch(program, Path::new(how), "none", patience).unwrap()
+    }
+
+    /// All events until the end, which must come.
+    fn rest(events: mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+        let (tell, all) = queue::channel();
+        thread::spawn(move || tell.send(block_on(events.collect::<Vec<_>>())));
+        all.recv_timeout(Duration::from_secs(10))
+            .expect("the session goes on")
+    }
+
+    fn crashed(events: &[Event]) -> bool {
+        matches!(events.last(), Some(Event::Ended(End::Crashed)))
+    }
+
     /// Any program stands in for a helper that breaks.
-    fn end_of(program: &str) -> End {
+    fn end_of(program: &str) {
         let session = connect(Path::new(program), Path::new("/"), "none").unwrap();
-        let last = block_on(session.events.collect::<Vec<_>>()).pop();
-        let Some(Event::Ended(end)) = last else {
-            panic!("no end: {last:?}");
-        };
+        assert!(crashed(&rest(session.events)));
         // Nothing happens to the caller.
         session.link.send(Input::Hide);
         assert!(session.link.frame().is_none());
-        end
     }
 
     #[test]
     fn a_broken_helper_is_an_event() {
-        assert_eq!(end_of("/usr/bin/true"), End::Crashed);
+        end_of("/usr/bin/true");
         // It answers, but with something that is no event.
-        assert_eq!(end_of("/bin/echo"), End::Crashed);
+        end_of("/bin/echo");
         assert!(connect(Path::new("/no/such/program"), Path::new("/"), "none").is_err());
+        // A reason that it gave itself is not replaced.
+        let (events, _news, _link) = fake("gone", SOON);
+        let events = rest(events);
+        assert!(matches!(events.last(), Some(Event::Ended(End::Off))));
     }
 
     #[test]
-    fn a_session_that_is_dropped_ends_its_process() {
-        let session = connect(Path::new("/bin/cat"), Path::new("/dev/zero"), "none");
-        // `cat` fails on the first argument and reads nothing.
-        let Session { events, link, .. } = session.unwrap();
+    fn a_session_that_is_dropped_ends_a_helper_that_does_not_read() {
+        let (mut events, _news, link) = fake("deaf", SOON);
+        assert!(matches!(block_on(events.next()), Some(Event::Ready)));
+        // Fills the pipe. The queue stays full only when the writer is stuck.
+        let mut full = 0;
+        while full < 10 {
+            match link.0.commands.try_send(encode(Input::Hide)) {
+                Ok(()) => full = 0,
+                Err(_) => {
+                    full += 1;
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        let process = link.0.process.clone();
+        let pid = lock(&process.state).pid.expect("it lives");
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert_eq!(unsafe { kill(pid, 0) }, 0);
         drop(link);
-        assert!(matches!(
-            block_on(events.collect::<Vec<_>>()).pop(),
-            Some(Event::Ended(End::Crashed))
-        ));
+        assert!(crashed(&rest(events)));
+        assert_eq!(lock(&process.state).pid, None);
+    }
+
+    #[test]
+    fn a_helper_that_is_never_ready_is_ended() {
+        let patience = Patience {
+            opening: Duration::from_millis(300),
+            ..SOON
+        };
+        let (events, _news, link) = fake("silent", patience);
+        let events = rest(events);
+        assert!(events.len() == 1 && crashed(&events));
+        drop(link);
+        // One that is ready has all the time it wants.
+        let (mut events, _news, link) = fake("deaf", patience);
+        assert!(matches!(block_on(events.next()), Some(Event::Ready)));
+        thread::sleep(patience.opening * 2);
+        assert!(events.try_recv().is_err() && lock(&link.0.process.state).pid.is_some());
+        drop(link);
+        rest(events);
+    }
+
+    #[test]
+    fn a_lost_channel_or_a_wrong_picture_ends_the_session() {
+        let (events, mut news, link) = fake("good", SOON);
+        assert_eq!(block_on(news.next()), Some(()));
+        let frame = link.frame().unwrap();
+        assert_eq!((frame.width, frame.height), (64, 64));
+        assert!(lock(&link.0.process.state).pid.is_some());
+        drop((news, link));
+        rest(events);
+        // The first one closes the port and lives on. The others send surfaces
+        // that the renderer must never get.
+        for how in [
+            "no-port",
+            "size",
+            "odd",
+            "luma",
+            "chroma-height",
+            "chroma-width",
+            "chroma-bytes",
+        ] {
+            let (events, _news, link) = fake(how, SOON);
+            assert!(crashed(&rest(events)), "{how}");
+            assert!(link.frame().is_none());
+            assert_eq!(lock(&link.0.process.state).invalid, how != "no-port");
+        }
+    }
+
+    #[test]
+    fn a_failed_start_leaves_nothing_open() {
+        passes(&built("spawn", &[]), "");
+    }
+
+    #[test]
+    fn touches_stay_with_the_channel_that_works() {
+        let program = built("input", &["native/input.m"]);
+        for how in [
+            "keyboard-fails",
+            "keyboard-slow",
+            "touch-slow",
+            "nothing",
+            "send-fails",
+        ] {
+            passes(&program, how);
+        }
     }
 }

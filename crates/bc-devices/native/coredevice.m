@@ -161,14 +161,24 @@ static ASYNC void look_up(__unused void *result, CONTEXT Context *own, __unused 
                           lookup.callee);
 }
 
-static bool open_capability(const char *metadata, const char *witness, Existential *result) {
+static void *lookup_task;
+
+// After `finished`: whether there is something to send to.
+static bool answered(void) {
+    free(lookup.callee);
+    release(lookup_task);
+    if (lookup.error) return false;
+    return lookup.result->metadata && lookup.result->witness;
+}
+
+static BcOpened open_capability(const char *metadata, const char *witness, Existential *result) {
     void *(*create_task)(size_t, void *, void *, void *, void *);
     void **nothing;
     FIND(create_task, "swift_task_create");
     FIND(nothing, "$sytN");
     FIND(lookup.metadata, metadata);
     FIND(lookup.witness, witness);
-    if (!complete) return false;
+    if (!complete) return BC_CLOSED;
     // Where the function is, relative to these words, and its frame.
     static int32_t about[2];
     about[0] = (int32_t)((intptr_t)ptrauth_strip(look_up, ptrauth_key_function_pointer) -
@@ -179,19 +189,25 @@ static bool open_capability(const char *metadata, const char *witness, Existenti
         lookup.result = result;
         lookup.error = NULL;
         lookup.callee = calloc(1, (size_t)implementation_about[1] + 64);
-        if (!lookup.callee) return false;
+        if (!lookup.callee) return BC_CLOSED;
         lookup.done = dispatch_semaphore_create(0);
         // 0x1000: run it now. One word is before the type's own address.
-        void *task = create_task(0x1000, NULL, nothing + 1, about, NULL);
-        // It belongs to a call that can still be running: no other is made.
+        lookup_task = create_task(0x1000, NULL, nothing + 1, about, NULL);
+        // `lookup` belongs to a call that is still running: no other is made.
         if (dispatch_semaphore_wait(lookup.done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
-            return false;
-        free(lookup.callee);
-        release(task);
-        if (!lookup.error) return result->metadata && result->witness;
+            return BC_SLOW;
+        if (answered()) return BC_OPEN;
+        if (!lookup.error) return BC_CLOSED;
         release_error(lookup.error);
     }
-    return false;
+    return BC_CLOSED;
+}
+
+BcOpened bc_core_device_finish(void) {
+    dispatch_semaphore_wait(lookup.done, DISPATCH_TIME_FOREVER);
+    if (answered()) return BC_OPEN;
+    if (lookup.error) release_error(lookup.error);
+    return BC_CLOSED;
 }
 
 // MARK: - Touch
@@ -311,7 +327,7 @@ bool bc_core_device_key(uint32_t usage, bool down) {
     return !error;
 }
 
-bool bc_core_device_open(const char *udid) {
+bool bc_core_device_find(const char *udid) {
     framework = dlopen("/Library/Developer/PrivateFrameworks/CoreDevice.framework/CoreDevice",
                        RTLD_NOW | RTLD_GLOBAL);
     if (!framework) return false;
@@ -322,16 +338,21 @@ bool bc_core_device_open(const char *udid) {
     FIND(release_error, "swift_errorRelease");
     FIND(witness_table, "swift_getWitnessTable");
     FIND(conforms, "swift_conformsToProtocol");
-    // All of it before the first capability: opening one already takes the
+    // All of it before the first capability: opening one may already take the
     // input away from the old channel.
     if (!complete || !find_digitizer() || !find_keyboard() || !create_manager()) return false;
     for (int i = 0; !(is_initialized(manager) && find_remote(udid)); i++) {
         if (i == 300) return false; // it also waits for one that has just started
         usleep(100000);
     }
+    return true;
+}
+
+BcOpened bc_core_device_open(BcInput input) {
+    if (input == BC_KEYS)
+        return open_capability("$s10CoreDevice21KeyboardHIDCapabilityVN",
+                               "$s10CoreDevice21KeyboardHIDCapabilityVAA0B10CapabilityAAWP",
+                               &keyboard);
     return open_capability("$s10CoreDevice29UniversalHIDServiceCapabilityVN",
-                           "$s10CoreDevice29UniversalHIDServiceCapabilityVAA0bE0AAWP",
-                           &digitizer) &&
-           open_capability("$s10CoreDevice21KeyboardHIDCapabilityVN",
-                           "$s10CoreDevice21KeyboardHIDCapabilityVAA0B10CapabilityAAWP", &keyboard);
+                           "$s10CoreDevice29UniversalHIDServiceCapabilityVAA0bE0AAWP", &digitizer);
 }

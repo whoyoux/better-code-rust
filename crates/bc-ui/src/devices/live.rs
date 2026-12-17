@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
-/// Pictures that nobody draws for so long mean a window that cannot be seen.
+/// Pictures that nobody draws for so long are not needed.
 const UNSEEN: Duration = Duration::from_secs(1);
 /// The finger of the wheel goes up after this pause.
 const WHEEL: Duration = Duration::from_millis(120);
@@ -34,7 +34,7 @@ pub(super) struct Live {
     link: Option<Box<dyn Link>>,
     frame: Option<Frame>,
     /// What does not work in this connection.
-    missing: Vec<Missing>,
+    pub(super) missing: Vec<Missing>,
     orientation: Orientation,
     /// The most pixels last asked for; `None` while the helper rests.
     asked: Option<(u32, u32)>,
@@ -104,8 +104,11 @@ impl Live {
     }
 
     /// The panel in this frame: asks for pictures of its size and takes the
-    /// newest one.
-    fn fit(&mut self, bounds: Bounds<Pixels>, scale: f32) {
+    /// newest one. A window may be drawn once more while nobody sees it.
+    fn fit(&mut self, bounds: Bounds<Pixels>, scale: f32, visible: bool) {
+        if !visible {
+            return;
+        }
         let pixels = |length: Pixels| (f32::from(length) * scale).round().max(2.) as u32;
         let most = (pixels(bounds.size.width), pixels(bounds.size.height));
         if self.asked != Some(most) && self.link.is_some() {
@@ -220,8 +223,8 @@ impl DevicePanel {
         cx.notify();
     }
 
-    /// A new picture waits. A window that is covered or minimized does not
-    /// draw, and then the device need not be read either.
+    /// A new picture waits. The system says when the window cannot be seen, see
+    /// `sighted`. This is for a window that does not draw for another reason.
     fn picture(&mut self, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live else { return };
         // An in-flight notification may arrive just after Hide.
@@ -250,6 +253,7 @@ impl DevicePanel {
                     live.missing.push(one);
                 }
             }
+            Event::Back(one) => live.missing.retain(|other| *other != one),
             Event::Dark => live.frame = None,
             Event::Ended(End::Off) => return self.leave(cx),
             Event::Ended(end) => {
@@ -393,8 +397,9 @@ impl DevicePanel {
                         canvas(
                             move |bounds, window, cx| {
                                 panel.update(cx, |this, _| {
+                                    let visible = this.visible && window.is_visible();
                                     if let Some(live) = &mut this.live {
-                                        live.fit(bounds, window.scale_factor());
+                                        live.fit(bounds, window.scale_factor(), visible);
                                     }
                                 });
                             },
@@ -494,6 +499,11 @@ impl DevicePanel {
 
     pub(crate) fn place(&self) -> Bounds<Pixels> {
         self.live.as_ref().map(|one| one.place).unwrap_or_default()
+    }
+
+    /// The helper reads the screen.
+    pub(crate) fn reads(&self) -> bool {
+        self.live.as_ref().is_some_and(|one| one.asked.is_some())
     }
 
     pub(crate) fn drawn(&self) -> (usize, Duration) {

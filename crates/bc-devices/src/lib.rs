@@ -131,6 +131,8 @@ pub enum End {
 pub enum Event {
     Ready,
     Missing(Missing),
+    /// It works again.
+    Back(Missing),
     /// The device is on and has no picture yet.
     Dark,
     /// Nothing comes after it.

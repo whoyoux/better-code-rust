@@ -23,6 +23,10 @@ two-face.workspace = true
 # Makes `syntaxes/PowerShell.packdump`.
 syntect = { workspace = true, features = ["yaml-load", "dump-create"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The windows of `src/devices/tests.rs`.
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
 

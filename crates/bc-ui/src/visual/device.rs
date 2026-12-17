@@ -1,7 +1,7 @@
 //! `BC_UI_DEVICE` shows the card “Device” (PNL-12b). With pretended devices:
-//! `list`, `question` before shutting down a device of somebody else, `crashed`
-//! after the helper ended, `no-xcode`, `empty` and `failed`. `real` shows what
-//! this Mac has and touches nothing.
+//! `list`, `question` before shutting one down, `crashed` after the helper
+//! ended, `limits` of the input, `no-xcode`, `empty` and `failed`. `real` shows
+//! what this Mac has and touches nothing.
 //!
 //! `BC_UI_DEVICE=live` shows the running simulator `BC_UI_DEVICE_ID` of this
 //! Mac, never another one, and follows `BC_UI_DEVICE_STEPS`, separated by
@@ -9,14 +9,16 @@
 //! `type:<text>`, `key:<name>`, `home`, `rotate`, `screenshot:<file>` (the PNG before
 //! copying it to the clipboard), `toggle` (the card), `settings` (and
 //! back), `minimize`, `activate`, `kill` (the helper), `again`, `chat` (the
-//! first saved one), `stop`,
-//! `start`, `measure:<s>` (pictures, their age when they were drawn, the cost of
+//! first saved one), `question` (the button that shuts down), `stop` (its
+//! answer), `start`, `measure:<s>` (pictures, their age when they were drawn, the cost of
 //! drawing the window and the processor time of both processes) and
 //! `save:<file>`. `BC_UI_CAPTURE` is the last picture.
 use super::edit::{key, write};
 use super::*;
 use crate::devices::DevicePanel;
-use bc_devices::{Device, Devices, End, Event, Frame, Input, Link, Power, Problem, Session};
+use bc_devices::{
+    Device, Devices, End, Event, Frame, Input, Link, Missing, Power, Problem, Session,
+};
 use gpui_kit::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta};
 use std::sync::Arc;
 
@@ -73,7 +75,13 @@ impl Devices for Pretended {
     fn connect(&self, _: &str) -> Result<Session, String> {
         let (say, events) = futures::channel::mpsc::unbounded();
         let _ = say.unbounded_send(Event::Ready);
-        let _ = say.unbounded_send(Event::Ended(End::Crashed));
+        let last = if self.0 == "limits" {
+            let _ = say.unbounded_send(Event::Missing(Missing::Touch));
+            Event::Missing(Missing::Keyboard)
+        } else {
+            Event::Ended(End::Crashed)
+        };
+        let _ = say.unbounded_send(last);
         let (_, news) = futures::channel::mpsc::channel(0);
         Ok(Session {
             events,
@@ -187,7 +195,7 @@ pub(super) fn drive(
                 let first = panel.read_with(cx, |panel, _| panel.device("iPhone 18 Pro"));
                 act!(|_, cx| panel.update(cx, |panel, cx| match mode.as_str() {
                     "question" => panel.stop(first.unwrap(), cx),
-                    "crashed" => panel.open(first.unwrap(), cx),
+                    "crashed" | "limits" => panel.open(first.unwrap(), cx),
                     _ => {}
                 }));
                 pause(300, cx).await;
@@ -288,6 +296,9 @@ pub(super) fn drive(
                         act!(|_, cx| panel.update(cx, |panel, cx| panel.open(device.clone(), cx)));
                         shown(cx).await;
                     }
+                    "question" => act!(|_, cx| panel.update(cx, |panel, cx| {
+                        panel.stop(device.clone(), cx);
+                    })),
                     // Only the device of the try, which belongs to it.
                     "stop" => act!(|_, cx| panel.update(cx, |panel, cx| {
                         panel.shut_down(device.id.clone(), cx);
@@ -304,6 +315,7 @@ pub(super) fn drive(
                         pause((numbers[0] * 1000.) as u64, cx).await;
                         let seconds = begun.elapsed().as_secs_f64();
                         let after = (processor(helper), act!(|_, cx| panel.read(cx).drawn()));
+                        let reading = panel.read_with(cx, |panel, _| panel.reads());
                         // What one frame takes of the thread of the window.
                         let mut drawn: Vec<f64> = vec![];
                         for _ in 0..60 {
@@ -313,8 +325,9 @@ pub(super) fn drive(
                         drawn.sort_by(f64::total_cmp);
                         let share = |i: usize| (after.0[i] - before.0[i]) / seconds * 100.;
                         eprintln!(
-                            "visual-test: {:.1} pictures/s, {:.1} ms old, window {:.1}% and helper {:.1}% of a core, \
+                            "visual-test: {}, {:.1} pictures/s, {:.1} ms old, window {:.1}% and helper {:.1}% of a core, \
                              a frame {:.2} ms, at most {:.2} ms",
+                            if reading { "reads the screen" } else { "rests" },
                             (after.1.0 - before.1.0) as f64 / seconds,
                             after.1.1.as_secs_f64() * 1000.,
                             share(0),

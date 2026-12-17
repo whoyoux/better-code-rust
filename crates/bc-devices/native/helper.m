@@ -8,8 +8,7 @@
 //
 // Nothing here is linked against Apple's private libraries. They come from the
 // user's Xcode, and every function is looked up before its first use.
-#import "coredevice.h"
-#import "protocol.h"
+#import "input.h"
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
@@ -39,6 +38,8 @@
            freeWhenDone:(BOOL)release
         completionQueue:(dispatch_queue_t)queue
              completion:(id)block;
+- (uint64_t)registerNotificationHandlerOnQueue:(dispatch_queue_t)queue
+                                       handler:(void (^)(NSDictionary *))handler;
 - (mach_port_t)lookup:(NSString *)name error:(NSError **)error;
 @end
 
@@ -46,8 +47,6 @@
 #define SLOTS 3
 // The digitizer of the screen, also the target of the buttons.
 #define DIGITIZER 0x32
-// The part of the picture from which a swipe belongs to the system.
-#define EDGE 0.025
 
 typedef struct {
     IOSurfaceRef surface;
@@ -69,35 +68,19 @@ static bool visible, pending, reported;
 static uint32_t counter, last_seed, last_surface, last_turn, most_width, most_height;
 static size_t last_width, last_height;
 static dispatch_source_t retry;
-// What the user holds, let go when the panel hides or the application ends.
-static bool touching;
-static CGPoint finger;
-static uint32_t touched;
-static BcEdge edge;
-static NSMutableIndexSet *held;
-
-// The screen in the picture, and whether CoreDevice took over the input.
+// The screen in the picture.
 static uint32_t screen_number = 1;
-static bool modern;
-// Keys pressed before that is known. The old channel would lose them.
-#define EARLY 256
-static bool settled;
-static struct {
-    uint32_t usage;
-    bool down;
-} early[EARLY];
-static size_t early_count;
 
 static void *(*mouse)(CGPoint *, CGPoint *, uint32_t, int32_t, CGSize, uint32_t);
 static void *(*keyboard)(uint32_t, uint32_t);
 
-static void say(uint32_t kind, uint32_t a) {
+void bc_say(uint32_t kind, uint32_t a) {
     BcEvent event = {kind, a, 0, 0};
     if (write(STDOUT_FILENO, &event, sizeof event) != sizeof event) _exit(0);
 }
 
 static void fail(uint32_t reason) {
-    say(BC_FAILED, reason);
+    bc_say(BC_FAILED, reason);
     exit(1);
 }
 
@@ -236,7 +219,7 @@ static void capture(void) {
     uint32_t orientation = 0;
     IOSurfaceRef surface = biggest(&orientation);
     if (!surface) {
-        if (!reported) say(BC_NO_SCREEN, 0);
+        if (!reported) bc_say(BC_NO_SCREEN, 0);
         reported = true;
         return;
     }
@@ -315,6 +298,23 @@ static bool booted(void) {
     return [[device valueForKey:@"stateString"] isEqual:@"Booted"];
 }
 
+static void gone(void) {
+    bc_say(BC_GONE, 0);
+    exit(0);
+}
+
+// Also while the panel is hidden and nothing else runs here: a device that was
+// shut down and started again looks the same, but all input goes to the old one.
+static void watch_power(void) {
+    if (![device respondsToSelector:@selector(registerNotificationHandlerOnQueue:handler:)]) return;
+    [device registerNotificationHandlerOnQueue:queue
+                                       handler:^(NSDictionary *about) {
+                                           // 3: booted. It may have changed again by now.
+                                           id state = about[@"new_state"];
+                                           if (!booted() || (state && [state intValue] != 3)) gone();
+                                       }];
+}
+
 static void disconnect_screens(void) {
     for (NSDictionary *screen in screens)
         [screen[@"port"] unregisterScreenCallbacksWithUUID:screen[@"uuid"]];
@@ -380,10 +380,7 @@ static void connect_screens(void) {
 // While the panel is visible: a device that was shut down, a screen that came
 // late, or a picture that no callback announced.
 static void check(void) {
-    if (!booted()) {
-        say(BC_GONE, 0);
-        exit(0);
-    }
+    if (!booted()) gone();
     if (!surfaces.count) connect_screens();
     capture();
 }
@@ -407,10 +404,8 @@ static void show(uint32_t width, uint32_t height) {
     capture();
 }
 
-static void let_go(void);
-
 static void hide(void) {
-    let_go();
+    bc_input_let_go();
     if (!visible) return;
     visible = pending = false;
     dispatch_source_cancel(retry);
@@ -418,67 +413,27 @@ static void hide(void) {
     disconnect_screens();
 }
 
-static void send_input(void *message) {
-    if (message) [hid sendWithMessage:message freeWhenDone:YES completionQueue:nil completion:nil];
+bool bc_old_can_touch(void) {
+    return hid && mouse;
 }
 
-static void press(CGPoint at, uint32_t phase) {
-    finger = at;
-    touching = phase != 2;
-    if (modern)
-        bc_core_device_touch(touched, at.x, at.y, touching, edge);
-    else if (hid && mouse)
-        send_input(mouse(&at, NULL, DIGITIZER, touching ? 1 : 2, CGSizeMake(1, 1), edge));
+bool bc_old_touch(CGPoint at, bool down, BcEdge edge) {
+    void *message =
+        bc_old_can_touch() ? mouse(&at, NULL, DIGITIZER, down ? 1 : 2, CGSizeMake(1, 1), edge) : NULL;
+    if (!message) return false;
+    [hid sendWithMessage:message
+            freeWhenDone:YES
+         completionQueue:queue
+              completion:^(NSError *error) {
+                  bc_input_old_touch(!error);
+              }];
+    return true;
 }
 
-static void touch(uint32_t phase, double x, double y) {
-    if (!isfinite(x) || !isfinite(y) || (phase && !touching)) return;
-    x = fmin(1, fmax(0, x));
-    y = fmin(1, fmax(0, y));
-    // Back from the upright picture to the screen of the device.
-    uint32_t turn = last_turn;
-    if (!phase) {
-        touched = screen_number;
-        // The system takes a swipe for its own (home, switching applications,
-        // notifications) only with the side that it came from.
-        static const BcEdge bottom[] = {BC_BOTTOM, BC_RIGHT, BC_TOP, BC_LEFT};
-        static const BcEdge top[] = {BC_TOP, BC_LEFT, BC_BOTTOM, BC_RIGHT};
-        edge = y > 1 - EDGE ? bottom[turn] : y < EDGE ? top[turn] : BC_INSIDE;
-    }
-    switch (turn) {
-    case 1: press(CGPointMake(y, 1 - x), phase); break;
-    case 2: press(CGPointMake(1 - x, 1 - y), phase); break;
-    case 3: press(CGPointMake(1 - y, x), phase); break;
-    default: press(CGPointMake(x, y), phase);
-    }
-}
-
-static void key(uint32_t usage, bool down) {
-    if (usage > 0xFFFF) return;
-    if (!settled) {
-        // Too many at once: later ones are lost, never only the release.
-        if (early_count < (down ? EARLY / 2 : EARLY)) {
-            early[early_count].usage = usage;
-            early[early_count++].down = down;
-        }
-        return;
-    }
-    if (down)
-        [held addIndex:usage];
-    else
-        [held removeIndex:usage];
-    if (modern)
-        bc_core_device_key(usage, down);
-    else if (hid && keyboard)
-        send_input(keyboard(usage, down ? 1 : 2));
-}
-
-static void let_go(void) {
-    early_count = 0;
-    if (touching) press(finger, 2);
-    [held.copy enumerateIndexesUsingBlock:^(NSUInteger usage, __unused BOOL *stop) {
-        key((uint32_t)usage, false);
-    }];
+void bc_old_key(uint32_t usage, bool down) {
+    void *message = hid && keyboard ? keyboard(usage, down ? 1 : 2) : NULL;
+    if (message)
+        [hid sendWithMessage:message freeWhenDone:YES completionQueue:nil completion:nil];
 }
 
 // A GSEvent to the simulated system, as Simulator.app turns the device. The
@@ -488,7 +443,7 @@ static void rotate(uint32_t orientation) {
     if ([device respondsToSelector:@selector(lookup:error:)])
         port = [device lookup:@"PurpleWorkspacePort" error:NULL];
     if (!port) {
-        say(BC_NO_INPUT, 3);
+        bc_input_report(3, false);
         return;
     }
     union {
@@ -502,15 +457,14 @@ static void rotate(uint32_t orientation) {
     message.words[0x18 / 4] = 50 | 0x20000; // the orientation, from the host
     message.words[0x48 / 4] = 4;            // bytes of what follows
     message.words[0x4C / 4] = orientation;
-    if (mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, 108, 0, MACH_PORT_NULL, 1000,
-                 MACH_PORT_NULL))
-        say(BC_NO_INPUT, 3);
+    bc_input_report(3, !mach_msg(&message.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, 108, 0,
+                                 MACH_PORT_NULL, 1000, MACH_PORT_NULL));
 }
 
 static void obey(BcCommand c) {
     switch (c.kind) {
-    case BC_TOUCH: touch(c.a, c.x, c.y); break;
-    case BC_KEY: key(c.a, c.b); break;
+    case BC_TOUCH: bc_input_touch(c.a, c.x, c.y, last_turn, screen_number); break;
+    case BC_KEY: bc_input_key(c.a, c.b); break;
     case BC_ROTATE:
         if (c.a >= 1 && c.a <= 4) rotate(c.a);
         break;
@@ -552,29 +506,14 @@ static void connect_input(bool try_modern, NSString *udid) {
         [client instancesRespondToSelector:@selector(sendWithMessage:
                                                         freeWhenDone:completionQueue:completion:)])
         hid = [[client alloc] initWithDevice:device error:NULL];
-    void (^report)(void) = ^{
-        settled = true;
-        for (size_t i = 0; i < early_count; i++) key(early[i].usage, early[i].down);
-        early_count = 0;
-        if (!modern && (!hid || !mouse)) say(BC_NO_INPUT, 1);
-        // The old channel accepts keys and loses them since Xcode 27.
-        if (!modern) say(BC_NO_INPUT, 2);
-        say(BC_SETTLED, 0);
-    };
-    if (!try_modern) {
-        report();
-        return;
+    if (try_modern) {
+        // Touches go the old way until this is ready.
+        bc_input_open(udid.UTF8String, queue);
+    } else {
+        bc_input_settle(BC_FINGER, false);
+        bc_input_settle(BC_KEYS, false);
+        bc_say(BC_SETTLED, 0);
     }
-    // Touches go the old way until this is ready.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool open = bc_core_device_open(udid.UTF8String);
-        dispatch_async(queue, ^{
-            // The finger went down in the old channel and goes up there.
-            if (touching) press(finger, 2);
-            modern = open;
-            report();
-        });
-    });
 }
 
 static void find_device(NSString *developer, NSString *udid) {
@@ -604,6 +543,9 @@ static bool next(BcCommand *command) {
 }
 
 int bc_simulator_helper(const char *developer, const char *udid, bool modern_input) {
+    // A library that hangs before the first command also hides the end of the
+    // application. The application itself waits less.
+    alarm(60);
     mach_port_array_t ports = NULL;
     mach_msg_type_number_t count = 0;
     if (mach_ports_lookup(mach_task_self(), &ports, &count) || !count || !ports[0]) return 2;
@@ -613,15 +555,16 @@ int bc_simulator_helper(const char *developer, const char *udid, bool modern_inp
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL,
                                                 QOS_CLASS_USER_INTERACTIVE, 0));
     dispatch_sync(queue, ^{
-        held = [NSMutableIndexSet new];
         attempt(^{
             if (!load(@(developer))) fail(BC_NO_FRAMEWORKS);
             find_device(@(developer), @(udid));
+            watch_power();
             if (!start_metal()) fail(BC_NO_METAL);
             connect_input(modern_input, @(udid));
         });
-        say(BC_READY, 0);
+        bc_say(BC_READY, 0);
     });
+    alarm(0);
     // Work that piles up means that a private function hangs.
     dispatch_semaphore_t room = dispatch_semaphore_create(256);
     dispatch_time_t (^soon)(void) = ^{
@@ -641,7 +584,7 @@ int bc_simulator_helper(const char *developer, const char *udid, bool modern_inp
     // The end of the input is the end of the application, however it ended.
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(queue, ^{
-        let_go();
+        bc_input_let_go();
         dispatch_semaphore_signal(done);
     });
     dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));

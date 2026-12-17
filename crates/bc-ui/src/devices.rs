@@ -15,11 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 mod keys;
 mod live;
@@ -57,8 +53,6 @@ pub(crate) struct DevicePanel {
     list: List,
     /// The number of the last read of the list. Earlier ones are late.
     reads: usize,
-    /// Devices started here. Others are shut down only after a question.
-    own: HashSet<String>,
     /// What was asked of Xcode and has not happened yet.
     busy: HashMap<String, Power>,
     /// The device in the question before shutting it down.
@@ -69,6 +63,7 @@ pub(crate) struct DevicePanel {
     focus: FocusHandle,
     again: Option<Task<()>>,
     _hush: Option<Task<()>>,
+    sight: Option<Subscription>,
 }
 
 impl DevicePanel {
@@ -77,7 +72,6 @@ impl DevicePanel {
             devices,
             list: List::Loading,
             reads: 0,
-            own: HashSet::new(),
             busy: HashMap::new(),
             asking: None,
             live: None,
@@ -86,6 +80,7 @@ impl DevicePanel {
             focus: cx.focus_handle(),
             again: None,
             _hush: None,
+            sight: None,
         }
     }
 
@@ -112,6 +107,17 @@ impl DevicePanel {
         cx.notify();
     }
 
+    /// The system shows the window or stopped showing it: covered, minimized,
+    /// on another desktop. Nothing is drawn then, also when pictures come, and
+    /// a still screen sends none that would tell.
+    fn sighted(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible && let Some(live) = &mut self.live {
+            live.hide();
+        }
+        // The next drawing asks for pictures again.
+        cx.notify();
+    }
+
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.reads += 1;
         let read = self.reads;
@@ -133,13 +139,13 @@ impl DevicePanel {
             Ok(devices) => List::Ready(devices),
             Err(problem) => List::Missing(problem),
         };
-        // Whoever starts it again, it is not this window's any more.
-        if let List::Ready(all) = &self.list {
-            let off = |id: &str| {
-                all.iter()
-                    .any(|one| one.id == id && one.power == Power::Off)
-            };
-            self.own.retain(|id| self.busy.contains_key(id) || !off(id));
+        // The question was about a device that has ended in the meantime.
+        if let Some(asking) = &self.asking
+            && !matches!(&self.list, List::Ready(all) if all
+                .iter()
+                .any(|one| one.id == asking.id && one.power == Power::On))
+        {
+            self.asking = None;
         }
         let changing = matches!(&self.list, List::Ready(all) if all
             .iter()
@@ -200,11 +206,8 @@ impl DevicePanel {
             move |devices| devices.start(&id),
             move |this, done, cx| {
                 this.busy.remove(&device.id);
-                if done.is_some() {
-                    this.own.insert(device.id.clone());
-                    if this.live.is_none() && this.visible {
-                        this.open(device, cx);
-                    }
+                if done.is_some() && this.live.is_none() && this.visible {
+                    this.open(device, cx);
                 }
                 this.refresh(cx);
             },
@@ -213,13 +216,11 @@ impl DevicePanel {
         cx.notify();
     }
 
-    /// Shuts the device down, or first asks when something else started it.
+    /// Asks before shutting the device down. Always: it may have been started
+    /// here, then restarted by Xcode or a test while nobody looked at the list.
     pub(crate) fn stop(&mut self, device: Device, cx: &mut Context<Self>) {
-        if !self.own.contains(&device.id) {
-            self.asking = Some(device);
-            return cx.notify();
-        }
-        self.shut_down(device.id, cx);
+        self.asking = Some(device);
+        cx.notify();
     }
 
     pub(crate) fn shut_down(&mut self, id: String, cx: &mut Context<Self>) {
@@ -231,11 +232,8 @@ impl DevicePanel {
             move |devices| devices.shut_down(&device),
             move |this, done, cx| {
                 this.busy.remove(&id);
-                if done.is_some() {
-                    this.own.remove(&id);
-                    if this.live.as_ref().is_some_and(|live| live.device.id == id) {
-                        this.live = None;
-                    }
+                if done.is_some() && this.live.as_ref().is_some_and(|live| live.device.id == id) {
+                    this.live = None;
                 }
                 this.refresh(cx);
             },
@@ -341,14 +339,14 @@ impl DevicePanel {
         })
     }
 
-    /// The question before shutting down a device of somebody else.
+    /// The question before shutting down a device.
     fn question(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let device = self.asking.as_ref()?;
         let p = palette(cx);
         let id = device.id.clone();
         Some(
             strip(p)
-                .child(t::device_foreign(&device.name))
+                .child(t::device_shut_down_question(&device.name))
                 .child(
                     h_flex()
                         .gap_2()
@@ -554,7 +552,14 @@ fn reason(end: End) -> &'static str {
 }
 
 impl Render for DevicePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sight.is_none() {
+            self.sight = Some(
+                cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                    this.sighted(visibility.is_visible(), cx);
+                }),
+            );
+        }
         let p = palette(cx).clone();
         v_flex()
             .size_full()
@@ -663,3 +668,6 @@ impl Workspace {
         shown.then_some(panel)
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

@@ -4,13 +4,17 @@
 use bc_devices::{Device, Devices, Power, Problem, Session};
 use bc_i18n::platform as t;
 use std::{
-    io::Read as _,
+    fs::File,
+    io::{self, Read as _, Seek as _, SeekFrom},
+    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+/// The end of a complaint is enough.
+const COMPLAINT: u64 = 64 * 1024;
 /// Anything but starting a device takes about a second.
 const SOON: Duration = Duration::from_secs(30);
 /// The first start after an update of Xcode prepares the device for minutes.
@@ -37,6 +41,15 @@ impl Simulators {
     }
 }
 
+/// `simctl` takes more than a UDID: a name, “booted”, and “all” for every
+/// device of the user. Only one known device may be meant here.
+fn one(id: &str) -> Result<&str, String> {
+    let exact = id.len() == 36 && uuid::Uuid::try_parse(id).is_ok();
+    exact
+        .then_some(id)
+        .ok_or_else(|| t::device_unknown().into())
+}
+
 impl Devices for Simulators {
     fn list(&self) -> Result<Vec<Device>, Problem> {
         if developer().is_none() {
@@ -53,23 +66,26 @@ impl Devices for Simulators {
     }
 
     fn start(&self, id: &str) -> Result<(), String> {
-        self.simctl(&["boot", id], STARTING).map(drop)
+        self.simctl(&["boot", one(id)?], STARTING).map(drop)
     }
 
     fn shut_down(&self, id: &str) -> Result<(), String> {
-        self.simctl(&["shutdown", id], SOON * 2).map(drop)
+        self.simctl(&["shutdown", one(id)?], SOON * 2).map(drop)
     }
 
     fn connect(&self, id: &str) -> Result<Session, String> {
+        let id = one(id)?;
         let developer = developer().ok_or_else(|| t::xcode_missing().to_owned())?;
         bc_devices::connect(&self.program, &developer, id).map_err(|error| error.to_string())
     }
 
     fn home(&self, id: &str) -> Result<(), String> {
-        self.simctl(&["launch", id, HOME_SCREEN], SOON).map(drop)
+        self.simctl(&["launch", one(id)?, HOME_SCREEN], SOON)
+            .map(drop)
     }
 
     fn screenshot(&self, id: &str) -> Result<Vec<u8>, String> {
+        let id = one(id)?;
         // Its help offers the standard output, and then it writes a file "-".
         let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
         let file = folder.path().join("screen.png");
@@ -106,12 +122,20 @@ fn pick(selected: Option<PathBuf>, usual: &Path) -> Option<PathBuf> {
 
 /// What a program wrote, or the last line of its complaint. It gets only the
 /// variables it needs: the rest may hold the user's keys.
+///
+/// It writes to files, not to pipes. Something that it started can hold a pipe
+/// open after its end, and whoever reads would wait without a limit.
 fn output(mut command: Command, patience: Duration) -> Result<Vec<u8>, String> {
     let kept: Vec<_> = command
         .get_envs()
         .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
         .collect();
     let needed = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR"];
+    let text = |error: io::Error| error.to_string();
+    let (out, err) = (
+        tempfile::NamedTempFile::new().map_err(text)?,
+        tempfile::NamedTempFile::new().map_err(text)?,
+    );
     let mut child = command
         .env_clear()
         .envs(
@@ -120,49 +144,54 @@ fn output(mut command: Command, patience: Duration) -> Result<Vec<u8>, String> {
                 .filter_map(|name| Some((name, std::env::var_os(name)?))),
         )
         .envs(kept)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        // Not the handles below: those would share the position in the file.
+        .stdout(out.reopen().map_err(text)?)
+        .stderr(err.reopen().map_err(text)?)
+        .process_group(0)
         .spawn()
-        .map_err(|error| error.to_string())?;
-    // Read while it runs: a screenshot does not fit in a pipe.
-    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
-    let written = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(out) = &mut out {
-            let _ = out.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let complaint = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(err) = &mut err {
-            let _ = err.take(64 * 1024).read_to_end(&mut bytes);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
+        .map_err(text)?;
     let end = Instant::now() + patience;
     let mut pause = Duration::from_millis(5);
     let status = loop {
-        match child.try_wait() {
+        let problem = match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < end => {
                 thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(100));
+                continue;
             }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(t::simctl_timeout().into());
-            }
-            Err(error) => return Err(error.to_string()),
+            Ok(None) => t::simctl_timeout().into(),
+            Err(error) => error.to_string(),
+        };
+        // With everything it started. It is not reaped yet, so the number of
+        // the group is still its own.
+        if let Some(group) = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(problem);
     };
     if status.success() {
-        return Ok(written.join().unwrap_or_default());
+        return written(out.as_file(), u64::MAX).map_err(text);
     }
-    let complaint = complaint.join().unwrap_or_default();
+    let complaint = written(err.as_file(), COMPLAINT).unwrap_or_default();
+    let complaint = String::from_utf8_lossy(&complaint);
     let last = complaint.lines().rev().find(|line| !line.trim().is_empty());
     Err(last.map_or_else(|| status.to_string(), |line| line.trim().to_owned()))
+}
+
+/// The last `most` bytes of what is in the file now. Whoever still writes to
+/// it is not waited for.
+fn written(mut file: &File, most: u64) -> io::Result<Vec<u8>> {
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(most)))?;
+    let mut bytes = Vec::new();
+    file.take(length.min(most)).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// iPhones and iPads: running ones first, then the newest system, then as
@@ -258,5 +287,73 @@ mod tests {
         assert_eq!(error.unwrap_err(), "last");
         let error = sh("exec sleep 30", Duration::from_millis(50));
         assert_eq!(error.unwrap_err(), t::simctl_timeout());
+        // Long complaints keep their end.
+        let error = sh(
+            "yes again | head -c 300000 >&2; echo last >&2; exit 3",
+            SOON,
+        );
+        assert_eq!(error.unwrap_err(), "last");
+    }
+
+    #[test]
+    fn what_a_program_leaves_behind_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("pid");
+        let run = |script: &str, patience| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]).env("NOTE", &note);
+            let begun = Instant::now();
+            let result = output(command, patience);
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            let pid = std::fs::read_to_string(&note).unwrap();
+            let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+            (result, pid)
+        };
+        let alive = |pid| rustix::process::test_kill_process(pid).is_ok();
+        // The program ends well or badly, and its child keeps both outputs.
+        let keep = "sleep 60 & echo $! > \"$NOTE\"; echo done; echo bad >&2;";
+        let (result, pid) = run(keep, SOON);
+        assert_eq!(result.unwrap(), b"done\n");
+        assert!(alive(pid));
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+        let (result, pid) = run(&format!("{keep} exit 3"), SOON);
+        assert_eq!(result.unwrap_err(), "bad");
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+        // One that is late takes its children along.
+        let (result, pid) = run(&format!("{keep} wait"), Duration::from_millis(300));
+        assert_eq!(result.unwrap_err(), t::simctl_timeout());
+        let end = Instant::now() + SOON;
+        while alive(pid) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!alive(pid));
+    }
+
+    #[test]
+    fn only_one_exact_device_is_meant() {
+        // No program is started for any of them.
+        let simulators = Simulators {
+            program: "/no/such/program".into(),
+        };
+        let id = "FB654FCE-E07D-4578-84AE-AB4946AFDA8A";
+        assert_eq!(one(id), Ok(id));
+        for wrong in [
+            "all",
+            "booted",
+            "iPhone 18 Pro",
+            "--help",
+            "",
+            "FB654FCEE07D457884AEAB4946AFDA8A",
+            "{FB654FCE-E07D-4578-84AE-AB4946AFDA8A}",
+            "FB654FCE-E07D-4578-84AE-AB4946AFDA8A ",
+            "FB654FCE-E07D-4578-84AE-AB4946AFDA8G",
+        ] {
+            let unknown = Err(t::device_unknown().to_owned());
+            assert_eq!(simulators.start(wrong), unknown, "{wrong}");
+            assert_eq!(simulators.shut_down(wrong), unknown);
+            assert_eq!(simulators.home(wrong), unknown);
+            assert_eq!(simulators.screenshot(wrong).map(drop), unknown);
+            assert_eq!(simulators.connect(wrong).map(drop), unknown);
+        }
     }
 }
