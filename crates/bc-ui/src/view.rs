@@ -1082,7 +1082,8 @@ impl Workspace {
             let last = ix + 1 == chat.turns.len();
             let running = chat.busy() && last;
             let finished = !running;
-            let pieces = turn.pieces();
+            let mut subagents = chat.subagents.group(turn, ix);
+            let pieces = subagents.pieces(turn);
             // Nothing else on screen shows that the agent is still at work.
             let pending = running
                 && !matches!(pieces.last(), Some(Piece::Text(_) | Piece::Thought(_)))
@@ -1095,6 +1096,7 @@ impl Workspace {
                     Piece::Text(i) => crate::code::markdown(&turn.parts[i].text)
                         .stream_fade(true)
                         .into_any_element(),
+                    Piece::Subagents(i) => subagents.render(i, chat, ix, view.downgrade(), cx),
                     Piece::Tool(i) => {
                         let id = (key * 1_000 + ix) * 1_000 + i;
                         let all = turn.shown_whole.contains(&id);
@@ -1110,7 +1112,15 @@ impl Workspace {
                         let id = (key * 1_000 + ix) * 1_000 + 500 + i;
                         let all = turn.shown_whole.contains(&id);
                         let spot = (key, ix, i);
-                        permission_card(&turn.permissions[i], spot, all, view.downgrade(), cx)
+                        let asked = &turn.permissions[i];
+                        permission_card(
+                            chat.subagents.requester(asked),
+                            asked,
+                            spot,
+                            all,
+                            view.downgrade(),
+                            cx,
+                        )
                     }
                 })
                 .collect();
@@ -1351,6 +1361,7 @@ impl Render for Workspace {
         }
         self.follow_defaults(cx);
         self.ready_forms(window, cx);
+        self.tick_subagents(cx);
         self.find_step(cx);
         self.read_around(cx);
         self.keep_place(cx);

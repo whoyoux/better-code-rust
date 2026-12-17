@@ -29,6 +29,7 @@ mod project;
 mod questions;
 mod queue;
 mod settings;
+mod subagents;
 mod suggest;
 mod terminal;
 mod theme;
@@ -322,6 +323,8 @@ enum Piece {
     Tool(usize),
     Thought(usize),
     Asked(usize),
+    /// A group of subagents, see [`subagents::Groups`].
+    Subagents(usize),
 }
 
 /// Interleaves the text parts, given by their start offsets, with the items.
@@ -344,6 +347,7 @@ fn sequence(starts: &[usize], end: usize, mut items: Vec<(Place, Piece)>) -> Vec
 /// A permission card. Buttons stay active until the user picks an option or the
 /// agent's request ends (answered, cancelled by Stop, or the turn finished).
 struct Asked {
+    subagent: Option<bc_engine::SubagentId>,
     id: u64,
     title: String,
     place: Place,
@@ -370,8 +374,7 @@ impl Asked {
 
     /// A subagent's request can outlast the turn.
     fn by_subagent(&self) -> bool {
-        let live = self.live.as_ref().and_then(|live| live.subagent.as_ref());
-        live.is_some() || self.form.as_ref().is_some_and(|f| f.by_subagent())
+        self.subagent.is_some()
     }
 
     /// The agent has its answer; the tool's arguments go with the request.
@@ -438,6 +441,7 @@ impl Turn {
             .permissions
             .into_iter()
             .map(|p| Asked {
+                subagent: None,
                 id: p.id,
                 title: p.title,
                 place: within(p.place),
@@ -527,6 +531,7 @@ impl Turn {
 
     fn ask(&mut self, request: PermissionRequest) {
         self.permissions.push(Asked {
+            subagent: request.subagent.clone(),
             id: request.id,
             title: request.title.clone(),
             place: self.here(),
@@ -607,6 +612,7 @@ struct Chat {
     setting_error: Option<String>,
     session: Option<Session>,
     turns: Timeline,
+    subagents: subagents::Rows,
     draft: String,
     tray: attachments::Tray,
     queue: queue::ChatQueue,
@@ -643,6 +649,7 @@ impl Chat {
             setting_error: None,
             session: None,
             turns: Timeline::default(),
+            subagents: Default::default(),
             draft: String::new(),
             tray: Default::default(),
             queue: Default::default(),
@@ -885,6 +892,14 @@ impl Chat {
         }
         if matches!(event, Event::Disconnected(_)) {
             self.queue.resuming = false;
+            self.subagents.disconnect();
+        }
+        match event {
+            Event::Subagent(info) => return self.announced(info, cx),
+            Event::SubagentActivity(id, activity) => return self.subagents.activity(&id, activity),
+            Event::SubagentReplayed(id, _) => return self.subagents.replayed(&id),
+            Event::SubagentPatched(..) => return,
+            _ => {}
         }
         match &event {
             Event::Queue(queue) => {
@@ -912,11 +927,6 @@ impl Chat {
                 self.commands = commands.clone();
                 return;
             }
-            // Their rows are THR-22a.
-            Event::Subagent(_)
-            | Event::SubagentActivity(..)
-            | Event::SubagentPatched(..)
-            | Event::SubagentReplayed(..) => return,
             Event::ChangeFailed(_, reason) => {
                 self.setting_error = Some(reason.clone());
                 return;
@@ -1780,6 +1790,7 @@ impl Workspace {
             Event::Ready(info) => {
                 let known = self.chats.iter().chain(&self.preview);
                 if let Some(chat) = known.into_iter().find(|chat| chat.key == key) {
+                    chat.subagents.refresh(chat, &self.engine, cx);
                     self.images_accepted.insert(chat.profile.name, info.images);
                 }
                 Event::Ready(info)

@@ -508,6 +508,7 @@ fn show_all(
 /// One tool-permission request. Open requests are a card with the change and
 /// the agent's options; answered ones shrink to a single log line.
 pub(crate) fn permission_card(
+    requester: Option<String>,
     asked: &Asked,
     spot: Spot,
     all: bool,
@@ -518,7 +519,7 @@ pub(crate) fn permission_card(
     let mono = cx.theme().mono_font_family.clone();
     let (key, turn, card) = spot;
     if let Some(form) = asked.form.as_ref().filter(|_| asked.waiting()) {
-        return questions::card(asked, form, spot, view, cx);
+        return questions::card(requester, asked, form, spot, view, cx);
     }
     if asked.question {
         return questions::closed(asked, cx);
@@ -585,7 +586,11 @@ pub(crate) fn permission_card(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.warning_foreground)
                 .child(Icon::new(Glyph::CircleAlert).small())
-                .child(t::agent_asks()),
+                .child(
+                    requester
+                        .map(t::subagent_asks)
+                        .unwrap_or_else(|| t::agent_asks().into()),
+                ),
         )
         .child(
             div()

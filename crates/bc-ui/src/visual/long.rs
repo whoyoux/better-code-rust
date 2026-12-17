@@ -347,6 +347,7 @@ pub(super) fn drive(
                                     Piece::Tool(_) => 't',
                                     Piece::Thought(_) => 'r',
                                     Piece::Asked(_) => 'q',
+                                    Piece::Subagents(_) => 's',
                                 })
                                 .collect::<String>()
                         };
