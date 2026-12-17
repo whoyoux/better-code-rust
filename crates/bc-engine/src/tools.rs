@@ -98,6 +98,23 @@ pub enum ToolContent {
     },
 }
 
+impl ToolContent {
+    /// New content replaces the old. A result without a diff (the error of a
+    /// rejected edit, say) keeps the change that was proposed, and no content
+    /// leaves what there was.
+    pub fn replace(current: &mut Vec<Self>, new: Vec<Self>) {
+        if new.is_empty() {
+            return;
+        }
+        if !new.iter().any(|c| matches!(c, Self::Diff { .. })) {
+            current.retain(|c| matches!(c, Self::Diff { .. }));
+            current.extend(new);
+        } else {
+            *current = new;
+        }
+    }
+}
+
 /// A snapshot of one tool call; a later one with the same id replaces it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolCall {

@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
     ToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
 };
 use bc_core::RunId;
-use bc_engine::{ToolCall, ToolContent, ToolKind, ToolStatus};
+use bc_engine::{ToolCall, ToolContent, ToolKind, ToolPatch, ToolStatus};
 use serde_json::Value;
 
 use crate::patch;
@@ -29,20 +29,63 @@ const ARGUMENT_LINE: usize = 1_000;
 
 #[derive(Default)]
 struct Entry {
-    call: ToolCall,
+    /// The call as a replay told it. Nothing is patched onto that: the engine
+    /// may know more of it.
+    replayed: Option<ToolCall>,
     /// The turn it was started in.
     run: Option<RunId>,
-    /// Output streamed beside the content; only its end is kept.
-    output: String,
+    /// What the agent told since. Only the end of the output is kept.
+    told: ToolPatch,
 }
 
 impl Entry {
     fn snapshot(&self) -> ToolCall {
-        let mut call = self.call.clone();
-        if !self.output.is_empty() {
-            call.content.push(ToolContent::Text(self.output.clone()));
+        self.told.clone().apply(self.replayed.as_ref())
+    }
+
+    /// Without the output streamed beside the content.
+    fn proposal(&self) -> ToolCall {
+        let told = ToolPatch {
+            output: String::new(),
+            ..self.told.clone()
+        };
+        told.apply(self.replayed.as_ref())
+    }
+
+    fn kind(&self) -> Option<ToolKind> {
+        let replayed = self.replayed.as_ref().map(|call| call.kind);
+        self.told.kind.or(replayed)
+    }
+
+    fn finished(&self) -> bool {
+        let replayed = self.replayed.as_ref().map(|call| call.status);
+        let status = self.told.status.or(replayed);
+        status.is_some_and(ToolStatus::finished)
+    }
+
+    fn report(&self, patches: bool) -> Report {
+        match patches {
+            true => Report::Patch(self.told.clone()),
+            false => Report::Call(self.snapshot()),
         }
-        call
+    }
+}
+
+/// A tool call that started or changed.
+#[derive(PartialEq)]
+pub(crate) enum Report {
+    /// Of the main agent.
+    Call(ToolCall),
+    /// Of a subagent. It may have begun before this transcript did.
+    Patch(ToolPatch),
+}
+
+impl Report {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Call(call) => &call.id,
+            Self::Patch(patch) => &patch.id,
+        }
     }
 }
 
@@ -52,6 +95,8 @@ pub(crate) struct Transcript {
     folders: Vec<PathBuf>,
     /// The latest turn; `None` for a subagent, whose turns are not told apart.
     run: Option<RunId>,
+    /// Of a subagent: its tool calls are told as patches.
+    patches: bool,
     said: String,
     /// Something happened after the last text, so the next starts a paragraph.
     interrupted: bool,
@@ -80,13 +125,14 @@ impl Transcript {
     /// and belongs to the turn that started it.
     pub(crate) fn next_turn(&mut self, run: RunId) {
         let mut calls = std::mem::take(&mut self.calls);
-        calls.retain(|_, entry| !entry.call.status.finished());
+        calls.retain(|_, entry| !entry.finished());
         if calls.len() > CALLS {
             calls.retain(|_, entry| entry.run == self.run);
         }
         *self = Self {
             folders: std::mem::take(&mut self.folders),
             run: Some(run),
+            patches: self.patches,
             calls,
             ..Self::default()
         };
@@ -106,8 +152,31 @@ impl Transcript {
     pub(crate) fn beside(&self) -> Self {
         Self {
             folders: self.folders.clone(),
+            patches: true,
             ..Self::default()
         }
+    }
+
+    /// All so far was a replay. What comes now is new, and starts numbering
+    /// and paragraphs again: the engine knows what is stored before it.
+    pub(crate) fn replayed(&mut self) {
+        let calls = std::mem::take(&mut self.calls)
+            .into_iter()
+            .map(|(id, entry)| {
+                let entry = Entry {
+                    replayed: Some(entry.snapshot()),
+                    run: entry.run,
+                    told: patch_of(&id),
+                };
+                (id, entry)
+            });
+        *self = Self {
+            calls: calls.collect(),
+            folders: std::mem::take(&mut self.folders),
+            run: self.run,
+            patches: self.patches,
+            ..Self::default()
+        };
     }
 
     /// Also shows paths relative to this folder.
@@ -126,7 +195,7 @@ impl Transcript {
     /// Lets go of what is finished. Numbers of blocks go on, because this is
     /// still the same conversation.
     pub(crate) fn forget(&mut self) {
-        self.calls.retain(|_, entry| !entry.call.status.finished());
+        self.calls.retain(|_, entry| !entry.finished());
         // Enough to know that the next text is not the first.
         let start = self.said.ceil_char_boundary(1.min(self.said.len()));
         self.said.truncate(start);
@@ -135,7 +204,7 @@ impl Transcript {
 
     /// A tool call of this turn has started and not yet finished.
     pub(crate) fn tool_running(&self) -> bool {
-        self.current().any(|entry| !entry.call.status.finished())
+        self.current().any(|entry| !entry.finished())
     }
 
     /// The text of this turn so far.
@@ -215,7 +284,7 @@ impl Transcript {
 
     /// A tool call, or the whole of one sent again. `None` if nothing changed.
     /// An id from an earlier turn now names a new call.
-    pub(crate) fn start(&mut self, call: AcpToolCall) -> Option<ToolCall> {
+    pub(crate) fn start(&mut self, call: AcpToolCall) -> Option<Report> {
         let id = call.tool_call_id.0.to_string();
         let content = self.content(call.content);
         let kind = kind(call.kind);
@@ -223,15 +292,15 @@ impl Transcript {
         if self.calls.get(&id).is_some_and(|old| old.run != self.run) {
             self.calls.remove(&id);
         }
-        self.change(id, true, |entry| {
-            entry.call.title = title;
-            entry.call.kind = kind;
-            entry.call.status = status(call.status);
-            replace(&mut entry.call.content, content);
+        self.change(id, true, |told| {
+            told.title = Some(title);
+            told.kind = Some(kind);
+            told.status = Some(status(call.status));
+            ToolContent::replace(told.content.get_or_insert_default(), content);
         })
     }
 
-    pub(crate) fn update(&mut self, update: ToolCallUpdate) -> Option<ToolCall> {
+    pub(crate) fn update(&mut self, update: ToolCallUpdate) -> Option<Report> {
         let id = update.tool_call_id.0.to_string();
         self.apply(id, true, update)
     }
@@ -242,7 +311,7 @@ impl Transcript {
     pub(crate) fn asked(
         &mut self,
         update: ToolCallUpdate,
-    ) -> (Option<String>, Vec<ToolContent>, Option<ToolCall>) {
+    ) -> (Option<String>, Vec<ToolContent>, Option<Report>) {
         self.interrupted = true;
         self.thinking = None;
         let id = update.tool_call_id.0.to_string();
@@ -257,7 +326,10 @@ impl Transcript {
             None
         };
         let (known_title, content) = match self.calls.get(&id) {
-            Some(entry) => (Some(entry.call.title.clone()), entry.call.content.clone()),
+            Some(entry) => {
+                let call = entry.proposal();
+                (Some(call.title), call.content)
+            }
             None => (None, self.content(content.unwrap_or_default())),
         };
         let title = title
@@ -266,27 +338,23 @@ impl Transcript {
         (title, content, changed)
     }
 
-    fn apply(&mut self, id: String, create: bool, update: ToolCallUpdate) -> Option<ToolCall> {
+    fn apply(&mut self, id: String, create: bool, update: ToolCallUpdate) -> Option<Report> {
         let mut fields = update.fields;
         patch::add_diffs(&mut fields);
         let new_kind = self.kind(&id, fields.kind);
         let title = fields.title.map(|title| self.title(&title, new_kind));
         let content = fields.content.map(|content| self.content(content));
         let output = output_delta(update.meta.as_ref());
-        self.change(id, create, |entry| {
-            if let Some(title) = title {
-                entry.call.title = title;
-            }
-            entry.call.kind = new_kind;
-            if let Some(new) = fields.status {
-                entry.call.status = status(new);
-            }
+        self.change(id, create, |told| {
+            told.title = title.or(told.title.take());
+            told.kind = fields.kind.map(kind).or(told.kind);
+            told.status = fields.status.map(status).or(told.status);
             if let Some(content) = content {
-                replace(&mut entry.call.content, content);
+                ToolContent::replace(told.content.get_or_insert_default(), content);
             }
             if let Some(output) = output {
-                entry.output.push_str(&output);
-                keep_end(&mut entry.output, TEXT);
+                told.output.push_str(&output);
+                keep_end(&mut told.output, TEXT);
             }
         })
     }
@@ -295,25 +363,30 @@ impl Transcript {
         &mut self,
         id: String,
         create: bool,
-        change: impl FnOnce(&mut Entry),
-    ) -> Option<ToolCall> {
-        let before = self.calls.get(&id).map(Entry::snapshot);
+        change: impl FnOnce(&mut ToolPatch),
+    ) -> Option<Report> {
+        let patches = self.patches;
+        let before = self.calls.get(&id).map(|entry| entry.report(patches));
         if before.is_none() && (!create || self.current().count() >= CALLS) {
             return None;
         }
         let run = self.run;
-        let entry = self.calls.entry(id.clone()).or_insert_with(|| Entry {
+        let entry = self.calls.entry(id).or_insert_with_key(|id| Entry {
             run,
+            told: patch_of(id),
             ..Entry::default()
         });
-        entry.call.id = id;
-        change(entry);
-        let after = entry.snapshot();
+        change(&mut entry.told);
+        let after = entry.report(patches);
         if before.is_none() {
             self.interrupted = true;
             self.thinking = None;
         }
-        (before.as_ref() != Some(&after)).then_some(after)
+        if before.as_ref() == Some(&after) {
+            return None;
+        }
+        entry.told.first = false;
+        Some(after)
     }
 
     fn content(&self, content: Vec<ToolCallContent>) -> Vec<ToolContent> {
@@ -340,7 +413,7 @@ impl Transcript {
 
     /// The kind after an update that may name a new one.
     fn kind(&self, id: &str, new: Option<AcpToolKind>) -> ToolKind {
-        let known = self.calls.get(id).map(|entry| entry.call.kind);
+        let known = self.calls.get(id).and_then(Entry::kind);
         new.map(kind).or(known).unwrap_or_default()
     }
 
@@ -439,20 +512,6 @@ fn unseen(c: char) -> bool {
         )
 }
 
-/// New content replaces the old. A result without a diff (the error of a
-/// rejected edit, say) keeps the change that was proposed.
-fn replace(current: &mut Vec<ToolContent>, new: Vec<ToolContent>) {
-    if new.is_empty() {
-        return;
-    }
-    if new.iter().any(|c| matches!(c, ToolContent::Diff { .. })) {
-        *current = new;
-    } else {
-        current.retain(|c| matches!(c, ToolContent::Diff { .. }));
-        current.extend(new);
-    }
-}
-
 /// Codex streams command output in `_meta`, the convention of Zed.
 fn output_delta(meta: Option<&Meta>) -> Option<String> {
     let meta = meta?;
@@ -495,6 +554,15 @@ fn bounded_title(title: &str) -> String {
     }
     let start: String = title.chars().take(TITLE).collect();
     format!("{start} {}", t::cut())
+}
+
+/// Nothing told of this call yet.
+fn patch_of(id: &str) -> ToolPatch {
+    ToolPatch {
+        id: id.to_owned(),
+        first: true,
+        ..ToolPatch::default()
+    }
 }
 
 fn kind(kind: AcpToolKind) -> ToolKind {

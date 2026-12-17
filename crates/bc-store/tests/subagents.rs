@@ -27,7 +27,7 @@ fn block<T>(future: BoxFuture<'static, Result<T>>) -> T {
 }
 
 fn id(name: &str) -> SubagentId {
-    SubagentId(name.into())
+    SubagentId::new("chat", name)
 }
 
 fn subagent(name: &str, parent: Option<&str>, state: SubagentState) -> Subagent {
@@ -319,6 +319,103 @@ fn naming_a_subagent_again_keeps_its_origin_and_result() {
 }
 
 #[test]
+fn conversations_and_replays_are_kept_apart_in_both_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let memory = MemoryStore::default();
+    let commit = |change: Change| {
+        block(store.commit(vec![change.clone()]));
+        block(memory.commit(vec![change]));
+        let known = block_on(all(&store));
+        assert_eq!(known, block_on(all(&memory)));
+        known
+    };
+    let new = SubagentId::new("new", "a");
+    let running = subagent("a", None, SubagentState::Running);
+    commit(reported(running.clone(), 1));
+    commit(entries("a", vec![text("old")], 2));
+    commit(reported(
+        Subagent {
+            id: new.clone(),
+            parent: Some(SubagentId::new("new", "p")),
+            ..running
+        },
+        3,
+    ));
+    let peer = Some(Peer::Subagent(SubagentId::new("new", "p")));
+    let known = commit(Change::SubagentEntries {
+        thread: CHAT,
+        subagent: new.clone(),
+        entries: vec![text("new"), message("m", peer.clone(), "Look")],
+        at: 4,
+    });
+    assert_eq!((&*known[0].answer, &*known[1].answer), ("old", "new"));
+    assert_eq!(known[1].messages[0].message.peer, peer);
+
+    let replay = |entries| Change::SubagentReplay {
+        thread: CHAT,
+        subagent: new.clone(),
+        entries,
+        at: 5,
+    };
+    let done = call(ToolStatus::Done, vec![ToolContent::Text("ok".into())]);
+    for told in ["first", "second"] {
+        let told = vec![text(told), thought(0, "Hm"), tool(done.clone())];
+        commit(replay(told));
+    }
+    let known = commit(replay(vec![text("third"), tool(done.clone())]));
+    assert_eq!(known.len(), 2, "it is no subagent of its own");
+    assert_eq!((&known[0].apart, &*known[1].answer), (&None, "new"));
+    let apart = known[1].apart.as_ref().unwrap();
+    assert_eq!((&*apart.answer, apart.thoughts.len()), ("third", 0));
+    assert_eq!(apart.tools[0].call, done);
+    // One item, also when the other account has the same id.
+    for store in [&store as &dyn StateStore, &memory] {
+        let tool = store.subagent_tool(CHAT, new.clone(), "tool".into());
+        assert_eq!(block(tool), None);
+        let message = store.subagent_message(CHAT, new.clone(), "m".into());
+        assert_eq!(block(message).unwrap().text, "Look");
+        let other = store.subagent_message(CHAT, id("a"), "m".into());
+        assert_eq!(block(other), None);
+    }
+    assert_eq!(commit(replay(Vec::new()))[1].apart, None);
+}
+
+#[test]
+fn only_work_without_an_end_is_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let memory = MemoryStore::default();
+    let stopped = |name| subagent(name, None, SubagentState::Unconfirmed);
+    for change in [
+        reported(subagent("stopped", None, SubagentState::Running), 1),
+        reported(stopped("stopped"), 2),
+        entries("stopped", vec![text("late")], 3),
+        reported(subagent("waiting", None, SubagentState::Waiting), 4),
+        reported(stopped("named"), 5),
+        reported(subagent("idle", None, SubagentState::Idle(None)), 6),
+    ] {
+        block(store.commit(vec![change.clone()]));
+        block(memory.commit(vec![change]));
+    }
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    block(memory.commit(vec![Change::InterruptSubagents(CHAT)]));
+    let known = block(store.subagents(CHAT));
+    assert_eq!(known, block(memory.subagents(CHAT)));
+    let ends: Vec<_> = known.iter().map(|k| (k.info.state, k.ended_at)).collect();
+    assert_eq!(
+        ends,
+        [
+            (SubagentState::Interrupted, Some(2)),
+            (SubagentState::Interrupted, Some(4)),
+            (SubagentState::Unconfirmed, None),
+            (SubagentState::Idle(None), None),
+        ]
+    );
+}
+
+#[test]
 fn lists_and_searches_of_chats_leave_subagents_out() {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(dir.path()).unwrap();
@@ -427,6 +524,9 @@ async fn endless(mut commands: mpsc::Receiver<Command>, events: mpsc::Sender<Eve
     let half = SubagentActivity::Tool(call(ToolStatus::Running, half));
     for event in [
         Event::Subagent(subagent("done", None, SubagentState::Idle(None))),
+        Event::Subagent(subagent("stopped", None, SubagentState::Running)),
+        Event::Subagent(subagent("stopped", None, SubagentState::Unconfirmed)),
+        Event::Subagent(subagent("named", None, SubagentState::Unconfirmed)),
         Event::Subagent(subagent("a", None, SubagentState::Running)),
         Event::SubagentActivity(id("a"), half),
         Event::PermissionRequested(run, request.from_subagent(Some(id("a")))),
@@ -447,6 +547,12 @@ fn a_process_to_be_killed() {
     let Some(dir) = std::env::var_os(KILLED) else {
         return;
     };
+    // A regression that prevents the first flush must not leave the parent
+    // waiting on stdout forever. This watchdog runs only in the test child.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(1);
+    });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let store = Arc::new(SqliteStore::open(Path::new(&dir)).unwrap());
@@ -483,7 +589,12 @@ fn a_killed_process_leaves_its_subagents_interrupted() {
     let states: Vec<_> = known.iter().map(|known| known.info.state).collect();
     assert_eq!(
         states,
-        [SubagentState::Idle(None), SubagentState::Interrupted]
+        [
+            SubagentState::Idle(None),
+            SubagentState::Interrupted,
+            SubagentState::Unconfirmed,
+            SubagentState::Interrupted,
+        ]
     );
     let a = block(store.subagent_history(CHAT, id("a"))).unwrap();
     assert!(a.subagent.started_at <= a.subagent.ended_at);
@@ -494,10 +605,98 @@ fn a_killed_process_leaves_its_subagents_interrupted() {
     assert_eq!(block(store.history(CHAT))[0].status, RunStatus::Interrupted);
 }
 
-const PIECES: usize = 3_000;
-const STEPS: usize = 50;
+/// The window has to learn of it, and the state of the work still has to end.
+#[tokio::test]
+async fn an_agent_lost_while_the_store_refuses_text_is_still_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path()).unwrap());
+    let database = dir.path().join("state.db");
+    let reader = store.clone();
+    let script = Script(move |mut commands, events| {
+        let (database, store) = (database.clone(), reader.clone());
+        Box::pin(async move {
+            first_turn(&mut commands, &events).await;
+            let say =
+                |text: &str| Event::SubagentActivity(id("a"), SubagentActivity::Text(text.into()));
+            let new = subagent("a", None, SubagentState::Running);
+            events.send(Event::Subagent(new)).await?;
+            events.send(say("stored")).await?;
+            while all(&*store).await.iter().all(|a| a.answer.is_empty()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            rusqlite::Connection::open(database)?.execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE OF answer ON subagents
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )?;
+            events.send(say(" and lost")).await?;
+            Ok(())
+        }) as _
+    });
+    let (mut session, mut events) = open(store.clone(), script);
+    session.send("go".into()).unwrap();
+    let reason = loop {
+        if let Event::Disconnected(reason) = events.recv().await.unwrap() {
+            break reason;
+        }
+    };
+    assert!(reason.contains("disk full"), "{reason}");
+    let a = all(&*store).await.remove(0);
+    assert_eq!(a.answer, "stored");
+    assert_eq!(a.subagent.info.state, SubagentState::Interrupted);
+}
 
-/// Writes text, and now and then a big state of a tool call.
+/// What a load tells, through the engine into the database.
+#[tokio::test]
+async fn a_replay_fills_an_empty_database_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(dir.path()).unwrap());
+    let done = call(ToolStatus::Done, vec![ToolContent::Text("ok".into())]);
+    let replay = vec![
+        message("task", Some(Peer::Main), "Find"),
+        thought(0, "Hm"),
+        text("Zażółć"),
+        tool(done),
+        text("\n\ngęślą"),
+    ];
+    let mut first = None;
+    for load in 0..3 {
+        let replay = replay.clone();
+        let script = Script(move |mut commands, events: mpsc::Sender<Event>| {
+            let replay = replay.clone();
+            Box::pin(async move {
+                events.send(Event::Subagent(named("a"))).await?;
+                let told = Event::SubagentReplayed(id("a"), replay);
+                events.send(told).await?;
+                first_turn(&mut commands, &events).await;
+                Ok(())
+            }) as _
+        });
+        let (session, mut events) = open(store.clone(), script);
+        let mut news = 0;
+        loop {
+            match events.recv().await.unwrap() {
+                Event::SubagentReplayed(_, told) => {
+                    assert!(told.is_empty());
+                    news += 1;
+                }
+                Event::Ready(_) => break,
+                _ => {}
+            }
+        }
+        drop(session);
+        assert_eq!(news, usize::from(load == 0), "only the first tells news");
+        let known = all(&*store).await.remove(0);
+        assert_eq!(known.answer, "Zażółć\n\ngęślą");
+        assert_eq!(known.tools[0].place.at, "Zażółć".len());
+        assert_eq!(*first.get_or_insert(known.clone()), known);
+    }
+}
+
+const PIECES: usize = 5_000;
+const STEPS: usize = 100;
+
+/// Writes text, now and then a big state of a tool call, and rarely waits for
+/// the user, which is stored at once.
 async fn author(name: String, events: mpsc::Sender<Event>) {
     let new = Event::Subagent(subagent(&name, None, SubagentState::Running));
     events.send(new).await.unwrap();
@@ -518,6 +717,12 @@ async fn author(name: String, events: mpsc::Sender<Event>) {
             .send(Event::SubagentActivity(id(&name), what))
             .await
             .unwrap();
+        if piece % 100 == 50 {
+            for state in [SubagentState::Waiting, SubagentState::Running] {
+                let changed = Event::Subagent(subagent(&name, None, state));
+                events.send(changed).await.unwrap();
+            }
+        }
         if pause {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -536,8 +741,10 @@ async fn waits(authors: usize) -> Vec<Duration> {
             let writers: Vec<_> = (0..authors)
                 .map(|n| tokio::spawn(author(format!("a{n}"), events.clone())))
                 .collect();
+            let mut together = 0;
             for step in 0..STEPS {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                together += usize::from(writers.iter().any(|writer| !writer.is_finished()));
                 let call = ToolCall {
                     id: step.to_string(),
                     title: clock.elapsed().as_micros().to_string(),
@@ -545,6 +752,7 @@ async fn waits(authors: usize) -> Vec<Duration> {
                 };
                 events.send(Event::Tool(run, call)).await?;
             }
+            assert!(authors == 0 || together > STEPS / 2, "nothing was measured");
             for writer in writers {
                 writer.await?;
             }
@@ -596,12 +804,15 @@ async fn ten_writing_subagents_do_not_hold_up_their_parent() {
     for authors in [0, 10] {
         let started = Instant::now();
         let waits = waits(authors).await;
-        let (median, longest) = (waits[STEPS / 2], waits[STEPS - 1]);
+        let (median, high) = (waits[STEPS / 2], waits[STEPS * 95 / 100]);
         println!(
-            "{authors} subagents: the parent waits {median:?}, at most {longest:?}; all in {:?}",
+            "{authors} subagents: the parent waits {median:?}, 95% {high:?}, at most {:?}; \
+             all in {:?}",
+            waits[STEPS - 1],
             started.elapsed()
         );
         // Far from what is measured, for a busy machine.
         assert!(median < Duration::from_millis(250), "{waits:?}");
+        assert!(high < Duration::from_secs(1), "{waits:?}");
     }
 }

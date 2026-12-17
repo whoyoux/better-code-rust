@@ -529,9 +529,20 @@ impl Pump {
                     children.flush();
                 }
                 event = from_driver.recv() => {
-                    let Some(mut event) = event else {
-                        return Err(t::connection_lost().into());
-                    };
+                    // A driver that just ends, or panics, has lost the agent too.
+                    let mut event = event.unwrap_or_else(|| {
+                        warn!(
+                            event = "session.lost",
+                            provider = self.provider,
+                            thread = self.thread.0
+                        );
+                        Event::Disconnected(t::connection_lost().into())
+                    });
+                    if let Event::SubagentPatched(id, update) = event {
+                        let whole = children.whole(&id, update).await.map_err(unsaved)?;
+                        let Some(whole) = whole else { continue };
+                        event = Event::SubagentActivity(id, whole);
+                    }
                     let current = |run: &RunId| active == Some(*run);
                     // The turn that `said` and `tools` belong to.
                     let open = active.or(last);
@@ -673,6 +684,12 @@ impl Pump {
                                 continue;
                             }
                         }
+                        Event::SubagentReplayed(id, replay) => {
+                            let replay = std::mem::take(replay);
+                            if !children.replayed(id, replay).await.map_err(unsaved)? {
+                                continue;
+                            }
+                        }
                         Event::PermissionRequested(run, request) if recent(run) => {
                             let mut changes = open.map_or_else(Vec::new, |run| said.flush(run));
                             changes.push(Change::PermissionAsked {
@@ -754,7 +771,7 @@ impl Pump {
                                 last != Some(*of) || question.subagent.is_some()
                             });
                         }
-                        Event::Disconnected(_) => {
+                        Event::Disconnected(reason) => {
                             if let Some(run) = active {
                                 // Best effort: on restart an open run is marked the same way.
                                 let status = RunStatus::Interrupted;
@@ -764,7 +781,15 @@ impl Pump {
                             } else {
                                 let _ = self.settle(last, &mut said, &mut tools).await;
                             }
-                            let _ = children.close().await;
+                            if let Err(error) = children.close().await {
+                                warn!(
+                                    event = "subagents.unsaved",
+                                    kind = crate::error::class(&error),
+                                    thread = self.thread.0
+                                );
+                                *reason += "\n";
+                                *reason += &t::subagents_not_saved(&error);
+                            }
                             self.disconnect_queue().await;
                             self.after(before.take()).await;
                             let _ = self.ui.send(event).await;

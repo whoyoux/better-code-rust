@@ -5,7 +5,7 @@ use bc_core::{RunId, ThreadId};
 use bc_engine::{
     Millis, Peer, StoredMessage, StoredPermission, StoredSubagent, StoredThought, StoredTool,
     Subagent, SubagentActivity, SubagentEntry, SubagentHistory, SubagentId, SubagentMessage,
-    SubagentRequest, SubagentState, ToolCall, ToolContent, ToolKind, ToolStatus,
+    SubagentReplay, SubagentRequest, SubagentState, ToolCall, ToolContent, ToolKind, ToolStatus,
     subagent::ANSWER_END,
 };
 use bc_i18n::store as t;
@@ -21,7 +21,7 @@ const HERE: &str = "(SELECT octet_length(answer) FROM subagents WHERE id = ?1),
 /// What [`summary`] reads.
 fn columns() -> String {
     format!(
-        "session, parent, run_id, tool_id, title, description, model, effort, state, error,
+        "chat, session, parent, run_id, tool_id, title, description, model, effort, state, error,
          started_at, ended_at, id, substr(answer, -{ANSWER_END}),
          (SELECT COUNT(*) FROM subagent_thoughts WHERE subagent = subagents.id)"
     )
@@ -29,29 +29,49 @@ fn columns() -> String {
 
 /// The subagent and its row.
 fn summary(row: &Row) -> rusqlite::Result<(i64, StoredSubagent)> {
-    let id = |text: String| SubagentId(text.into());
-    let run: Option<String> = row.get(2)?;
+    let chat: std::sync::Arc<str> = row.get::<_, String>(0)?.into();
+    let id = |session: String| SubagentId::new(chat.clone(), session);
+    let run: Option<String> = row.get(3)?;
     let info = Subagent {
-        id: id(row.get(0)?),
-        parent: row.get::<_, Option<String>>(1)?.map(id),
+        id: id(row.get(1)?),
+        parent: row.get::<_, Option<String>>(2)?.map(id),
         run: run.map(|run| parse_id(&run).map(RunId)).transpose()?,
-        tool: row.get(3)?,
-        title: row.get(4)?,
-        description: row.get(5)?,
-        model: row.get(6)?,
-        effort: row.get(7)?,
-        state: SubagentState::parse(&row.get::<_, String>(8)?),
-        error: row.get(9)?,
+        tool: row.get(4)?,
+        title: row.get(5)?,
+        description: row.get(6)?,
+        model: row.get(7)?,
+        effort: row.get(8)?,
+        state: SubagentState::parse(&row.get::<_, String>(9)?),
+        error: row.get(10)?,
         can_stop: false,
     };
     let stored = StoredSubagent {
         info,
-        started_at: row.get(10)?,
-        ended_at: row.get(11)?,
-        answer_end: row.get(13)?,
-        thoughts: row.get(14)?,
+        started_at: row.get(11)?,
+        ended_at: row.get(12)?,
+        answer_end: row.get(14)?,
+        thoughts: row.get(15)?,
     };
-    Ok((row.get(12)?, stored))
+    Ok((row.get(13)?, stored))
+}
+
+/// The number of a subagent's row, or of the one kept apart.
+fn row_of(
+    connection: &Connection,
+    thread: ThreadId,
+    id: &SubagentId,
+    apart: bool,
+) -> Result<Option<i64>> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT id FROM subagents
+             WHERE thread_id = ?1 AND chat = ?2 AND session = ?3 AND apart = ?4",
+        )?
+        .query_row(
+            params![id_text(thread.0), &*id.chat, &*id.session, apart],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn one(
@@ -60,13 +80,13 @@ fn one(
     id: &SubagentId,
 ) -> Result<Option<(i64, StoredSubagent)>> {
     let sql = format!(
-        "SELECT {} FROM subagents WHERE thread_id = ?1 AND session = ?2",
+        "SELECT {} FROM subagents
+         WHERE thread_id = ?1 AND chat = ?2 AND session = ?3 AND apart = 0",
         columns()
     );
     let mut query = connection.prepare_cached(&sql)?;
-    Ok(query
-        .query_row(params![id_text(thread.0), &*id.0], summary)
-        .optional()?)
+    let key = params![id_text(thread.0), &*id.chat, &*id.session];
+    Ok(query.query_row(key, summary).optional()?)
 }
 
 pub(super) fn store(tx: &Transaction, thread: ThreadId, new: Subagent, at: Millis) -> Result<()> {
@@ -81,8 +101,8 @@ pub(super) fn store(tx: &Transaction, thread: ThreadId, new: Subagent, at: Milli
     // With a row of its own number, the one that is there.
     tx.prepare_cached(
         "INSERT INTO subagents (id, thread_id, session, parent, run_id, tool_id, title,
-             description, model, effort, state, error, started_at, ended_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             description, model, effort, state, error, started_at, ended_at, updated_at, chat)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (id) DO UPDATE SET run_id = ?5, tool_id = ?6, title = ?7,
              description = ?8, model = ?9, effort = ?10, state = ?11, error = ?12,
              started_at = ?13, ended_at = ?14, updated_at = ?15",
@@ -90,8 +110,8 @@ pub(super) fn store(tx: &Transaction, thread: ThreadId, new: Subagent, at: Milli
     .execute(params![
         row,
         id_text(thread.0),
-        &*info.id.0,
-        info.parent.as_ref().map(|parent| &*parent.0),
+        &*info.id.session,
+        info.parent.as_ref().map(|parent| &*parent.session),
         info.run.map(|run| id_text(run.0)),
         info.tool,
         info.title,
@@ -102,7 +122,8 @@ pub(super) fn store(tx: &Transaction, thread: ThreadId, new: Subagent, at: Milli
         info.error,
         stored.started_at,
         stored.ended_at,
-        at
+        at,
+        &*info.id.chat
     ])?;
     Ok(())
 }
@@ -114,14 +135,50 @@ pub(super) fn add(
     entries: Vec<SubagentEntry>,
     at: Millis,
 ) -> Result<()> {
-    let row: i64 = tx
-        .prepare_cached(
-            "UPDATE subagents SET updated_at = ?3 WHERE thread_id = ?1 AND session = ?2
-             RETURNING id",
-        )?
-        .query_row(params![id_text(thread.0), &*id.0, at], |row| row.get(0))
-        .optional()?
-        .context(t::unknown_subagent())?;
+    let row = row_of(tx, thread, id, false)?.context(t::unknown_subagent())?;
+    tx.prepare_cached("UPDATE subagents SET updated_at = ?2 WHERE id = ?1")?
+        .execute([row, at])?;
+    for entry in entries {
+        add_entry(tx, row, entry)?;
+    }
+    Ok(())
+}
+
+/// Takes the place of what the last load said.
+pub(super) fn replay(
+    tx: &Transaction,
+    thread: ThreadId,
+    id: &SubagentId,
+    entries: Vec<SubagentEntry>,
+    at: Millis,
+) -> Result<()> {
+    row_of(tx, thread, id, false)?.context(t::unknown_subagent())?;
+    if let Some(old) = row_of(tx, thread, id, true)? {
+        for table in [
+            "subagent_tool_content",
+            "subagent_tools",
+            "subagent_thoughts",
+            "subagent_messages",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE subagent = ?1"), [old])?;
+        }
+        tx.execute("DELETE FROM subagents WHERE id = ?1", [old])?;
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO subagents (thread_id, chat, session, apart, state, updated_at)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5)",
+        params![
+            id_text(thread.0),
+            &*id.chat,
+            &*id.session,
+            SubagentState::Unconfirmed.name(),
+            at
+        ],
+    )?;
+    let row = tx.last_insert_rowid();
     for entry in entries {
         add_entry(tx, row, entry)?;
     }
@@ -144,7 +201,7 @@ fn add_entry(tx: &Transaction, row: i64, entry: SubagentEntry) -> Result<()> {
         }
         SubagentEntry::Did(SubagentActivity::Message(message)) => {
             let peer = match &message.peer {
-                Some(Peer::Subagent(id)) => Some(&*id.0),
+                Some(Peer::Subagent(id)) => Some(&*id.session),
                 _ => None,
             };
             tx.prepare_cached(&format!(
@@ -234,10 +291,13 @@ pub(super) fn interrupt(tx: &Transaction, thread: Option<ThreadId>) -> Result<()
              OR subagent IN (SELECT id FROM subagents WHERE thread_id = ?1))",
         params![thread, ToolStatus::Failed.name()],
     )?;
-    // The time of the last write is the last sign of life.
+    // As `StoredSubagent::unfinished`. The time of Stop, or of the last write,
+    // is the last sign of life.
     tx.execute(
-        "UPDATE subagents SET state = ?2, ended_at = updated_at
-         WHERE state IN ('running', 'waiting') AND (?1 IS NULL OR thread_id = ?1)",
+        "UPDATE subagents SET state = ?2, ended_at = COALESCE(ended_at, updated_at)
+         WHERE (state IN ('running', 'waiting')
+                 OR state = 'unconfirmed' AND started_at IS NOT NULL)
+             AND (?1 IS NULL OR thread_id = ?1)",
         params![thread, SubagentState::Interrupted.name()],
     )?;
     Ok(())
@@ -245,7 +305,7 @@ pub(super) fn interrupt(tx: &Transaction, thread: Option<ThreadId>) -> Result<()
 
 pub(super) fn list(connection: &Connection, thread: ThreadId) -> Result<Vec<StoredSubagent>> {
     let sql = format!(
-        "SELECT {} FROM subagents WHERE thread_id = ?1 ORDER BY id",
+        "SELECT {} FROM subagents WHERE thread_id = ?1 AND apart = 0 ORDER BY id",
         columns()
     );
     let mut query = connection.prepare_cached(&sql)?;
@@ -261,42 +321,9 @@ pub(super) fn history(
     let Some((row, subagent)) = one(connection, thread, id)? else {
         return Ok(None);
     };
-    let answer = connection
-        .prepare_cached("SELECT answer FROM subagents WHERE id = ?1")?
-        .query_row([row], |row| row.get(0))?;
-    let messages = connection
-        .prepare_cached(
-            "SELECT id, sent, main, peer, text, position, ord FROM subagent_messages
-             WHERE subagent = ?1 ORDER BY ord",
-        )?
-        .query_map([row], |row| {
-            let peer = row.get::<_, Option<String>>(3)?;
-            let peer = peer.map(|id| Peer::Subagent(SubagentId(id.into())));
-            let main = row.get::<_, bool>(2)?.then_some(Peer::Main);
-            Ok(StoredMessage {
-                message: SubagentMessage {
-                    id: row.get(0)?,
-                    sent: row.get(1)?,
-                    peer: main.or(peer),
-                    text: row.get(4)?,
-                },
-                place: place(row.get(5)?, row.get(6)?, 0),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let thoughts = connection
-        .prepare_cached(
-            "SELECT id, text, position, ord FROM subagent_thoughts
-             WHERE subagent = ?1 ORDER BY id",
-        )?
-        .query_map([row], |row| {
-            Ok(StoredThought {
-                id: row.get(0)?,
-                text: row.get(1)?,
-                place: place(row.get(2)?, row.get(3)?, 0),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let apart = row_of(connection, thread, id, true)?;
+    let apart = apart.map(|row| told(connection, row, &id.chat).map(Box::new));
+    let told = told(connection, row, &id.chat)?;
     let requests = connection
         .prepare_cached(
             "SELECT run_id, id, title, question, choice, allowed, position, ord
@@ -318,21 +345,106 @@ pub(super) fn history(
         .collect::<rusqlite::Result<_>>()?;
     Ok(Some(SubagentHistory {
         subagent,
-        answer,
-        messages,
-        thoughts,
-        tools: tools(connection, row)?,
+        answer: told.answer,
+        messages: told.messages,
+        thoughts: told.thoughts,
+        tools: told.tools,
         requests,
+        apart: apart.transpose()?,
     }))
 }
 
-fn tools(connection: &Connection, subagent: i64) -> Result<Vec<StoredTool>> {
+/// What the agent told, in one row.
+fn told(connection: &Connection, row: i64, chat: &str) -> Result<SubagentReplay> {
+    let answer = connection
+        .prepare_cached("SELECT answer FROM subagents WHERE id = ?1")?
+        .query_row([row], |row| row.get(0))?;
+    let thoughts = connection
+        .prepare_cached(
+            "SELECT id, text, position, ord FROM subagent_thoughts
+             WHERE subagent = ?1 ORDER BY id",
+        )?
+        .query_map([row], |row| {
+            Ok(StoredThought {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                place: place(row.get(2)?, row.get(3)?, 0),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(SubagentReplay {
+        answer,
+        messages: messages(connection, row, chat, None)?,
+        thoughts,
+        tools: tools(connection, row, None)?,
+    })
+}
+
+pub(super) fn tool(
+    connection: &Connection,
+    thread: ThreadId,
+    subagent: &SubagentId,
+    id: &str,
+) -> Result<Option<ToolCall>> {
+    let Some(row) = row_of(connection, thread, subagent, false)? else {
+        return Ok(None);
+    };
+    Ok(tools(connection, row, Some(id))?
+        .pop()
+        .map(|tool| tool.call))
+}
+
+pub(super) fn message(
+    connection: &Connection,
+    thread: ThreadId,
+    subagent: &SubagentId,
+    id: &str,
+) -> Result<Option<SubagentMessage>> {
+    let Some(row) = row_of(connection, thread, subagent, false)? else {
+        return Ok(None);
+    };
+    let found = messages(connection, row, &subagent.chat, Some(id))?.pop();
+    Ok(found.map(|known| known.message))
+}
+
+/// All messages of a subagent, or the one with this id.
+fn messages(
+    connection: &Connection,
+    subagent: i64,
+    chat: &str,
+    only: Option<&str>,
+) -> Result<Vec<StoredMessage>> {
+    let messages = connection
+        .prepare_cached(
+            "SELECT id, sent, main, peer, text, position, ord FROM subagent_messages
+             WHERE subagent = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY ord",
+        )?
+        .query_map(params![subagent, only], |row| {
+            let peer = row.get::<_, Option<String>>(3)?;
+            let peer = peer.map(|id| Peer::Subagent(SubagentId::new(chat, id)));
+            let main = row.get::<_, bool>(2)?.then_some(Peer::Main);
+            Ok(StoredMessage {
+                message: SubagentMessage {
+                    id: row.get(0)?,
+                    sent: row.get(1)?,
+                    peer: main.or(peer),
+                    text: row.get(4)?,
+                },
+                place: place(row.get(5)?, row.get(6)?, 0),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(messages)
+}
+
+/// All tool calls of a subagent, or the one with this id.
+fn tools(connection: &Connection, subagent: i64, only: Option<&str>) -> Result<Vec<StoredTool>> {
     let mut tools = connection
         .prepare_cached(
             "SELECT id, kind, status, title, position, ord FROM subagent_tools
-             WHERE subagent = ?1 ORDER BY ord",
+             WHERE subagent = ?1 AND (?2 IS NULL OR id = ?2) ORDER BY ord",
         )?
-        .query_map([subagent], |row| {
+        .query_map(params![subagent, only], |row| {
             Ok(StoredTool {
                 call: ToolCall {
                     id: row.get(0)?,

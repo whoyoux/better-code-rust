@@ -11,6 +11,7 @@ pub mod providers;
 mod pump;
 pub mod question;
 mod queue;
+mod replay;
 pub mod repository;
 pub mod search;
 pub mod secrets;
@@ -70,8 +71,9 @@ pub use store::{
     StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, UnsavedFile,
 };
 pub use subagent::{
-    Peer, StoredMessage, StoredSubagent, Subagent, SubagentActivity, SubagentEntry,
-    SubagentHistory, SubagentId, SubagentMessage, SubagentRequest, SubagentState,
+    MessagePatch, Party, Peer, StoredMessage, StoredSubagent, Subagent, SubagentActivity,
+    SubagentEntry, SubagentHistory, SubagentId, SubagentMessage, SubagentPatch, SubagentReplay,
+    SubagentRequest, SubagentState, ToolPatch,
 };
 pub use terminal::{Terminal, Terminals};
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
@@ -425,6 +427,13 @@ pub enum Event {
     Subagent(Subagent),
     /// Part of a subagent's own conversation, also between turns.
     SubagentActivity(SubagentId, SubagentActivity),
+    /// The same from a driver that may not know the whole message or tool call.
+    /// The window gets a `SubagentActivity` instead.
+    SubagentPatched(SubagentId, SubagentPatch),
+    /// A driver sends what a loaded conversation says the subagent did before,
+    /// after naming it. The window gets this, empty, only when the stored
+    /// conversation has changed by it and has to be read again.
+    SubagentReplayed(SubagentId, Vec<SubagentEntry>),
     /// What the turn changed in the project. Follows its end.
     Checkpoint(Checkpoint),
     /// The queue was paused or resumed, or could not go on.
@@ -735,7 +744,8 @@ impl EngineHandle {
         self.on_runtime(self.store.history_page(thread, span))
     }
 
-    /// The subagents of a thread, each after the one that started it. While
+    /// The subagents of a thread, each after the one that started it, also of
+    /// earlier conversations of the agent: see [`SubagentId::chat`]. While
     /// they work, what the store has is up to half a second old.
     pub fn subagents(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredSubagent>>> {
         self.on_runtime(self.store.subagents(thread))
@@ -1339,7 +1349,9 @@ impl Session {
                     self.working_children.remove(&child.id);
                 }
             }
-            Event::SubagentActivity(..) => {}
+            Event::SubagentActivity(..)
+            | Event::SubagentPatched(..)
+            | Event::SubagentReplayed(..) => {}
             Event::Finished(id, outcome) => {
                 let Some(next) = self
                     .run

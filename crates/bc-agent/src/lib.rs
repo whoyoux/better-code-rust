@@ -32,7 +32,7 @@ use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Command, Content, Event, Launcher, PermissionKind, PermissionOption,
     PermissionRequest, Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
-    SubagentActivity, SubagentId, question::AgentQuestion,
+    SubagentId, SubagentPatch, question::AgentQuestion,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -112,6 +112,7 @@ mod transcript;
 mod usage;
 use options::{Live, Shared};
 use sessions::{Sessions, Until};
+use transcript::Report;
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
 
@@ -367,7 +368,7 @@ impl AgentDriver for AcpDriver {
                             let transcript = sessions.transcript(&req.session_id);
                             let (title, content, row) = transcript.asked(tool_call);
                             // The call can be of an earlier turn than the request.
-                            let of = row.as_ref().and_then(|row| transcript.run_of(&row.id));
+                            let of = row.as_ref().and_then(|row| transcript.run_of(row.id()));
                             (title, content, row, of)
                         };
                         let (run, until) = (asker.run, asker.until);
@@ -382,13 +383,17 @@ impl AgentDriver for AcpDriver {
                             .with_arguments(arguments)
                             .from_subagent(asker.subagent.clone());
                         if let Some(row) = row {
-                            let row = match asker.subagent {
-                                None => Event::Tool(of.unwrap_or(run), row),
-                                Some(id) => {
-                                    Event::SubagentActivity(id, SubagentActivity::Tool(row))
+                            let row = match (row, asker.subagent) {
+                                (Report::Call(call), _) => {
+                                    Some(Event::Tool(of.unwrap_or(run), call))
                                 }
+                                (Report::Patch(patch), id) => id.map(|id| {
+                                    Event::SubagentPatched(id, SubagentPatch::Tool(patch))
+                                }),
                             };
-                            let _ = permissions.events.send(row).await;
+                            if let Some(row) = row {
+                                let _ = permissions.events.send(row).await;
+                            }
                         }
                         let waiting = Waiting::enter(&permissions.waiting);
                         let _ = permissions
@@ -787,9 +792,9 @@ async fn load(
     let session = SessionId::new(session);
     let request = LoadSessionRequest::new(session.clone(), cwd.to_path_buf());
     let opened = opened.clone();
-    // Replayed history arrives as session updates while no turn is active, so
-    // the notification handler drops it: the transcript comes from our store.
-    // Only the subagents it names are kept.
+    // Replayed history arrives as session updates while no turn is active. That
+    // of the main agent is dropped: the transcript comes from our store. What
+    // its subagents did is told apart, for the engine to compare.
     sessions.lock().unwrap().loading(session.clone());
     let sessions = sessions.clone();
     in_order(

@@ -1,16 +1,31 @@
 //! Agents that another agent of the conversation started. Each has a
 //! conversation of its own, which the user can read but not write to.
 use crate::{
-    Millis, StoredPermission, StoredThought, StoredTool, ToolCall, ToolKind, ToolStatus,
-    tools::Place,
+    Millis, StoredPermission, StoredThought, StoredTool, ToolCall, ToolContent, ToolKind,
+    ToolStatus, tools::Place,
 };
 use bc_core::{AgentOutcome, RunId};
 use std::sync::Arc;
 
-/// The agent's own name for the session of a subagent. Stays the same when
-/// the agent loads a saved conversation.
+/// A subagent of one conversation of the agent. Stays the same when the agent
+/// loads that conversation. A chat whose conversation could not be loaded goes
+/// on in a new one, where the same `session` is another subagent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SubagentId(pub Arc<str>);
+pub struct SubagentId {
+    /// The agent's session of the conversation, the one of [`Ready`](crate::Ready).
+    pub chat: Arc<str>,
+    /// The agent's session of the subagent.
+    pub session: Arc<str>,
+}
+
+impl SubagentId {
+    pub fn new(chat: impl Into<Arc<str>>, session: impl Into<Arc<str>>) -> Self {
+        Self {
+            chat: chat.into(),
+            session: session.into(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubagentState {
@@ -23,7 +38,8 @@ pub enum SubagentState {
     /// Not working now, with the result of its last work if the agent gave one.
     /// Its parent can give it more.
     Idle(Option<AgentOutcome>),
-    /// It was at work when its session ended. Only the store says this.
+    /// It was at work when its session ended, or was told to stop and had not
+    /// confirmed it. Only the store says this.
     Interrupted,
 }
 
@@ -140,6 +156,94 @@ pub enum SubagentActivity {
     Tool(ToolCall),
 }
 
+/// Who sent or received a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Party {
+    /// The subagent in whose conversation the message is.
+    Itself,
+    /// `None` when the agent did not name it.
+    Other(Option<Peer>),
+}
+
+/// What the driver has heard of one message. It may not know how the message
+/// began, for example after a load, so only what it was told is here. Each one
+/// tells everything since the `first`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessagePatch {
+    pub id: String,
+    /// Begins anew: what is already stored is what it adds to.
+    pub first: bool,
+    pub sender: Option<Party>,
+    pub recipient: Option<Party>,
+    /// The text to add to, when the agent told the whole of it.
+    pub text: Option<String>,
+    pub more: String,
+}
+
+impl MessagePatch {
+    pub fn apply(self, base: Option<&SubagentMessage>) -> SubagentMessage {
+        let (mut sender, mut recipient) = (Party::Other(None), Party::Other(None));
+        if let Some(base) = base {
+            let other = Party::Other(base.peer.clone());
+            (sender, recipient) = match base.sent {
+                true => (Party::Itself, other),
+                false => (other, Party::Itself),
+            };
+        }
+        sender = self.sender.unwrap_or(sender);
+        recipient = self.recipient.unwrap_or(recipient);
+        let sent = sender == Party::Itself;
+        let peer = match if sent { recipient } else { sender } {
+            Party::Itself => None,
+            Party::Other(peer) => peer,
+        };
+        let known = || base.map(|base| base.text.clone()).unwrap_or_default();
+        SubagentMessage {
+            id: self.id,
+            sent,
+            peer,
+            text: self.text.unwrap_or_else(known) + &self.more,
+        }
+    }
+}
+
+/// The same for a tool call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolPatch {
+    pub id: String,
+    pub first: bool,
+    pub kind: Option<ToolKind>,
+    pub status: Option<ToolStatus>,
+    pub title: Option<String>,
+    pub content: Option<Vec<ToolContent>>,
+    /// Output streamed beside the content.
+    pub output: String,
+}
+
+impl ToolPatch {
+    pub fn apply(self, base: Option<&ToolCall>) -> ToolCall {
+        let mut call = base.cloned().unwrap_or_default();
+        call.id = self.id;
+        call.kind = self.kind.unwrap_or(call.kind);
+        call.status = self.status.unwrap_or(call.status);
+        call.title = self.title.unwrap_or(call.title);
+        ToolContent::replace(&mut call.content, self.content.unwrap_or_default());
+        if !self.output.is_empty() {
+            call.content.push(ToolContent::Text(self.output));
+        }
+        call
+    }
+}
+
+/// Part of a subagent's conversation that only makes sense with what is
+/// already known of it. A driver sends it; the window gets the whole, as a
+/// [`SubagentActivity`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentPatch {
+    Message(MessagePatch),
+    Tool(ToolPatch),
+}
+
 /// A subagent as the store keeps it, without its conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredSubagent {
@@ -178,6 +282,14 @@ impl StoredSubagent {
             _ => {}
         }
     }
+
+    /// It began work that nobody has seen the end of: it is still at work, or
+    /// was stopped and the agent has not confirmed that. One that was only
+    /// named has not begun any.
+    pub fn unfinished(&self) -> bool {
+        self.info.state.working()
+            || self.info.state == SubagentState::Unconfirmed && self.started_at.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,6 +319,19 @@ pub struct SubagentHistory {
     pub thoughts: Vec<StoredThought>,
     pub tools: Vec<StoredTool>,
     pub requests: Vec<SubagentRequest>,
+    /// The same work as the agent told it when it last loaded the conversation.
+    /// Only there when the two differ and nobody can tell where the missing
+    /// parts belong. To show beside the rest, never mixed with it.
+    pub apart: Option<Box<SubagentReplay>>,
+}
+
+/// See [`SubagentHistory::apart`], with the same fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentReplay {
+    pub answer: String,
+    pub messages: Vec<StoredMessage>,
+    pub thoughts: Vec<StoredThought>,
+    pub tools: Vec<StoredTool>,
 }
 
 /// Something to add to the stored conversation of a subagent.
@@ -228,9 +353,9 @@ pub enum SubagentEntry {
     },
 }
 
-/// Adds to entries not stored yet. Pieces of one text become one, and a new
+/// Adds to entries not stored or sent yet. Pieces of one text become one, and a new
 /// snapshot takes the place of the old one.
-pub(crate) fn join(entries: &mut Vec<SubagentEntry>, new: SubagentActivity) {
+pub fn join(entries: &mut Vec<SubagentEntry>, new: SubagentActivity) {
     use SubagentActivity::{Message, Text, Thought, Tool};
     use SubagentEntry::Did;
     let known = match &new {
@@ -280,6 +405,7 @@ impl SubagentHistory {
             thoughts: Vec::new(),
             tools: Vec::new(),
             requests: Vec::new(),
+            apart: None,
         }
     }
 
@@ -344,11 +470,26 @@ impl SubagentHistory {
         }
     }
 
+    /// See [`Change::SubagentReplay`](crate::Change::SubagentReplay).
+    pub(crate) fn replay(&self, entries: Vec<SubagentEntry>) -> Option<Box<SubagentReplay>> {
+        if entries.is_empty() {
+            return None;
+        }
+        let mut told = Self::new(self.subagent.info.clone(), 0);
+        entries.into_iter().for_each(|entry| told.add(entry));
+        Some(Box::new(SubagentReplay {
+            answer: told.answer,
+            messages: told.messages,
+            thoughts: told.thoughts,
+            tools: told.tools,
+        }))
+    }
+
     /// See [`Change::InterruptSubagents`](crate::Change::InterruptSubagents).
     pub(crate) fn interrupt(&mut self, last_seen: Millis) {
-        if self.subagent.info.state.working() {
+        if self.subagent.unfinished() {
             self.subagent.info.state = SubagentState::Interrupted;
-            self.subagent.ended_at = Some(last_seen);
+            self.subagent.ended_at.get_or_insert(last_seen);
         }
         for tool in &mut self.tools {
             if !tool.call.status.finished() {

@@ -1727,7 +1727,7 @@ fn version_23_keeps_its_turns_and_takes_subagents() {
     assert_eq!(run.answer, "answer");
     assert_eq!(run.permissions[0].choice, Some(("Allow".into(), true)));
     assert!(block(store.subagents(ThreadId(1))).unwrap().is_empty());
-    let child = SubagentId("child".into());
+    let child = SubagentId::new("chat", "child");
     let unknown = block(store.subagent_history(ThreadId(1), child.clone()));
     assert_eq!(unknown.unwrap(), None);
     let subagent = bc_engine::Subagent {

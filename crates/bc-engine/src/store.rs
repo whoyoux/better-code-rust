@@ -2,7 +2,9 @@
 use crate::{
     queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage},
     search::SearchHit,
-    subagent::{StoredSubagent, Subagent, SubagentEntry, SubagentHistory, SubagentId},
+    subagent::{
+        StoredSubagent, Subagent, SubagentEntry, SubagentHistory, SubagentId, SubagentMessage,
+    },
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage},
 };
 use anyhow::{Result, bail};
@@ -287,9 +289,18 @@ pub enum Change {
         entries: Vec<SubagentEntry>,
         at: Millis,
     },
-    /// The session that ran the chat's subagents is gone. Those at work are
-    /// [`Interrupted`](crate::SubagentState::Interrupted) since they were last
-    /// heard of, and unfinished tool calls will have no result.
+    /// What the agent says a stored subagent did, beside what is stored of it.
+    /// Takes the place of the one before; without entries there is none.
+    SubagentReplay {
+        thread: ThreadId,
+        subagent: SubagentId,
+        entries: Vec<SubagentEntry>,
+        at: Millis,
+    },
+    /// The session that ran the chat's subagents is gone. Those with
+    /// [unfinished](StoredSubagent::unfinished) work are
+    /// [`Interrupted`](crate::SubagentState::Interrupted) since it was stopped
+    /// or they were last heard of, and unfinished tool calls will have no result.
     InterruptSubagents(ThreadId),
     /// The user's own name of a chat; `None` shows its title again. The first
     /// turn may still be on its way to the store.
@@ -374,6 +385,34 @@ pub trait StateStore: Send + Sync {
         thread: ThreadId,
         subagent: SubagentId,
     ) -> BoxFuture<'static, Result<Option<SubagentHistory>>>;
+    /// One tool call of a subagent.
+    fn subagent_tool(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<crate::ToolCall>>> {
+        let history = self.subagent_history(thread, subagent);
+        Box::pin(async move {
+            let mut tools = history.await?.into_iter().flat_map(|known| known.tools);
+            let found = tools.find(|tool| tool.call.id == id);
+            Ok(found.map(|tool| tool.call))
+        })
+    }
+    /// One message in the conversation of a subagent.
+    fn subagent_message(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<SubagentMessage>>> {
+        let history = self.subagent_history(thread, subagent);
+        Box::pin(async move {
+            let mut messages = history.await?.into_iter().flat_map(|known| known.messages);
+            let found = messages.find(|known| known.message.id == id);
+            Ok(found.map(|known| known.message))
+        })
+    }
     /// The last [`PROMPTS`] different texts the user sent, the newest first.
     fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>>;
     /// Ended turns of chats that are not archived, with words beginning like
@@ -674,6 +713,18 @@ impl StateStore for MemoryStore {
                         };
                         entries.into_iter().for_each(|entry| known.add(entry));
                         *seen = at;
+                    }
+                    Change::SubagentReplay {
+                        thread,
+                        subagent,
+                        entries,
+                        ..
+                    } => {
+                        let Some((known, _)) = Self::subagent_mut(&mut memory, thread, &subagent)
+                        else {
+                            bail!(t::unknown_subagent());
+                        };
+                        known.apart = known.replay(entries);
                     }
                     Change::InterruptSubagents(thread) => {
                         let mine = memory.subagents.iter_mut().filter(|(t, ..)| *t == thread);

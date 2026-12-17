@@ -17,13 +17,14 @@ use agent_client_protocol::{
 };
 use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
-    Event, Peer, Subagent, SubagentActivity, SubagentId, SubagentMessage, SubagentState,
+    Event, MessagePatch, Party, Peer, Subagent, SubagentActivity, SubagentEntry, SubagentId,
+    SubagentPatch, SubagentState, subagent::join,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Active, options, readable, services,
-    transcript::{Transcript, keep_start},
+    transcript::{Report, Transcript, keep_start},
 };
 
 /// More in one conversation are not followed; their requests are refused.
@@ -38,11 +39,15 @@ const DESCRIPTION: usize = 2_000;
 
 pub(crate) type Shared = Arc<Mutex<Sessions>>;
 
+/// What the agent told of it in this connection; `None` for what it did not.
 #[derive(Default)]
 struct Message {
-    from: Option<SessionId>,
-    to: Option<SessionId>,
-    text: String,
+    from: Option<Option<SessionId>>,
+    to: Option<Option<SessionId>>,
+    text: Option<String>,
+    more: String,
+    /// Reported before.
+    known: bool,
 }
 
 struct Child {
@@ -55,12 +60,17 @@ struct Child {
     additional: Option<Vec<PathBuf>>,
     transcript: Transcript,
     messages: HashMap<MessageId, Message>,
+    /// What it did before, while the conversation is loading.
+    replay: Vec<SubagentEntry>,
     /// The current assignment can be newer than the original announcement.
     work_run: Option<RunId>,
     /// It may work, but the agent has not said that it does since the load.
     /// What it begins belongs to the turn of that time, not to this update.
     unclaimed: bool,
     work: Work,
+    /// Stop ended its work, and no new one has begun. What it starts now was
+    /// on its way before that, also when it has confirmed the stop.
+    revoked: bool,
 }
 
 enum Work {
@@ -82,13 +92,14 @@ impl Child {
     fn end_work(&mut self, terminals: &mut services::Open) {
         if let Work::Live(token) = std::mem::replace(&mut self.work, Work::Inactive) {
             token.cancel();
-            services::close(terminals, |term| term.owner.0 == self.info.id.0);
+            services::close(terminals, |term| term.owner.0 == self.info.id.session);
         }
     }
 
     fn stop(&mut self, terminals: &mut services::Open) -> Option<Event> {
         self.end_work(terminals);
         self.work = Work::Stopped;
+        self.revoked = true;
         // No result until the adapter confirms one. Do not keep the chat
         // working forever if the adapter never sends a final update.
         if self.info.state.working() {
@@ -142,15 +153,20 @@ pub(crate) struct Sessions {
     links: HashMap<SessionId, (SessionId, String)>,
 }
 
-fn subagent_id(session: &SessionId) -> SubagentId {
-    SubagentId(session.0.clone())
-}
-
 fn patch<T, U>(slot: &mut Option<U>, new: MaybeUndefined<T>, map: impl FnOnce(T) -> Option<U>) {
     match new {
         MaybeUndefined::Undefined => {}
         MaybeUndefined::Null => *slot = None,
         MaybeUndefined::Value(value) => *slot = map(value),
+    }
+}
+
+/// Keeps the difference between a field that is empty and one not named.
+fn told<T>(slot: &mut Option<Option<T>>, new: MaybeUndefined<T>) {
+    match new {
+        MaybeUndefined::Undefined => {}
+        MaybeUndefined::Null => *slot = Some(None),
+        MaybeUndefined::Value(value) => *slot = Some(Some(value)),
     }
 }
 
@@ -225,17 +241,21 @@ fn references(update: &SessionUpdate) -> Option<(String, Vec<SessionId>)> {
     (!sessions.is_empty()).then(|| (id.0.to_string(), sessions))
 }
 
+enum Done {
+    Text(String),
+    Thought(u32, String),
+    Tool(Report),
+}
+
 /// What an agent does in its own conversation, main or not.
-fn activity(transcript: &mut Transcript, update: SessionUpdate) -> Option<SubagentActivity> {
+fn activity(transcript: &mut Transcript, update: SessionUpdate) -> Option<Done> {
     match update {
-        SessionUpdate::AgentMessageChunk(chunk) => {
-            transcript.text(chunk).map(SubagentActivity::Text)
-        }
+        SessionUpdate::AgentMessageChunk(chunk) => transcript.text(chunk).map(Done::Text),
         SessionUpdate::AgentThoughtChunk(chunk) => transcript
             .thought(chunk)
-            .map(|(block, text)| SubagentActivity::Thought(block, text)),
-        SessionUpdate::ToolCall(call) => transcript.start(call).map(SubagentActivity::Tool),
-        SessionUpdate::ToolCallUpdate(call) => transcript.update(call).map(SubagentActivity::Tool),
+            .map(|(block, text)| Done::Thought(block, text)),
+        SessionUpdate::ToolCall(call) => transcript.start(call).map(Done::Tool),
+        SessionUpdate::ToolCallUpdate(call) => transcript.update(call).map(Done::Tool),
         _ => None,
     }
 }
@@ -274,25 +294,30 @@ impl Sessions {
         self.replaying = true;
     }
 
-    /// The replay is over: the subagents it named. What they were doing then
-    /// says nothing about now.
+    /// The replay is over: the subagents it named, each with what it did. What
+    /// they were doing then says nothing about now.
     pub(crate) fn loaded(&mut self) -> Vec<Event> {
         self.replaying = false;
         self.held.clear();
         self.held_bytes = 0;
-        for child in self.children.values_mut() {
+        let mut children: Vec<_> = self.children.values_mut().collect();
+        children.sort_by_key(|child| child.number);
+        let mut events = Vec::new();
+        for child in children {
+            child.transcript.replayed();
+            child.messages.clear();
+            events.push(Event::Subagent(child.info.clone()));
+            let replay = std::mem::take(&mut child.replay);
+            if !replay.is_empty() {
+                events.push(Event::SubagentReplayed(child.info.id.clone(), replay));
+            }
             // A folder named only in the replay is no permission to use it.
             // The working one stays, because inheriting could be wider.
             if let Some(additional) = &mut child.additional {
                 additional.clear();
             }
         }
-        let mut children: Vec<_> = self.children.values().collect();
-        children.sort_by_key(|child| child.number);
-        children
-            .into_iter()
-            .map(|child| Event::Subagent(child.info.clone()))
-            .collect()
+        events
     }
 
     pub(crate) fn begin(&mut self, run: RunId) {
@@ -305,6 +330,7 @@ impl Sessions {
             if !child.info.state.working() {
                 child.transcript.forget();
             }
+            child.revoked = false;
             if matches!(child.work, Work::Stopped) {
                 child.work = Work::Inactive;
             }
@@ -406,18 +432,35 @@ impl Sessions {
         Some(events)
     }
 
-    /// What a subagent did before the load is in the store already. Only its
-    /// messages are kept, because a later change of one tells the whole of it.
+    /// Puts together what a subagent did before the load. The main agent's own
+    /// part is in the store; only the subagents its tools started are noted.
     fn recall(&mut self, note: SessionNotification) {
-        match note.update {
-            SessionUpdate::SessionMessage(message) => {
-                self.message(&note.session_id, message);
+        let session = note.session_id;
+        let links = self.enabled.then(|| references(&note.update)).flatten();
+        let done = match self.child_event(&session, note.update) {
+            Some(Event::SubagentActivity(_, done)) => Some(done),
+            Some(Event::SubagentPatched(_, SubagentPatch::Message(patch))) => {
+                Some(SubagentActivity::Message(patch.apply(None)))
             }
-            SessionUpdate::SessionMessageChunk(chunk) => {
-                self.message_chunk(&note.session_id, chunk);
+            Some(Event::SubagentPatched(_, SubagentPatch::Tool(patch))) => {
+                Some(SubagentActivity::Tool(patch.apply(None)))
             }
-            _ => {}
+            _ => None,
+        };
+        if let (Some(done), Some(child)) = (done, self.children.get_mut(&session)) {
+            join(&mut child.replay, done);
         }
+        if let Some((tool, sessions)) = links {
+            for child in sessions {
+                self.link(&session, &tool, child);
+            }
+        }
+    }
+
+    /// Of a session under this conversation.
+    fn id_of(&self, session: &SessionId) -> SubagentId {
+        let main = self.main.as_ref().unwrap_or(session);
+        SubagentId::new(main.0.clone(), session.0.clone())
     }
 
     fn activity(&mut self, note: SessionNotification, events: &mut Vec<Event>) {
@@ -428,13 +471,14 @@ impl Sessions {
             let Some(run) = self.main_run() else { return };
             let done = activity(&mut self.transcript, note.update);
             events.extend(done.and_then(|done| match done {
-                SubagentActivity::Text(text) => Some(Event::Text(run, text)),
-                SubagentActivity::Thought(block, text) => Some(Event::Thought(run, block, text)),
-                SubagentActivity::Tool(call) => {
+                Done::Text(text) => Some(Event::Text(run, text)),
+                Done::Thought(block, text) => Some(Event::Thought(run, block, text)),
+                Done::Tool(Report::Call(call)) => {
                     let run = self.transcript.run_of(&call.id).unwrap_or(run);
                     Some(Event::Tool(run, call))
                 }
-                SubagentActivity::Message(_) => None,
+                // Of subagents only.
+                Done::Tool(Report::Patch(_)) => None,
             }));
         } else {
             events.extend(self.child_event(&session, note.update));
@@ -459,9 +503,22 @@ impl Sessions {
                 (child.info.model, child.info.effort) = (model, effort);
                 return Some(Event::Subagent(child.info.clone()));
             }
-            update => activity(&mut self.children.get_mut(session)?.transcript, update),
+            update => {
+                let id = self.id_of(session);
+                let child = self.children.get_mut(session)?;
+                let done = match activity(&mut child.transcript, update)? {
+                    Done::Text(text) => SubagentActivity::Text(text),
+                    Done::Thought(block, text) => SubagentActivity::Thought(block, text),
+                    Done::Tool(Report::Call(call)) => SubagentActivity::Tool(call),
+                    Done::Tool(Report::Patch(patch)) => {
+                        return Some(Event::SubagentPatched(id, SubagentPatch::Tool(patch)));
+                    }
+                };
+                return Some(Event::SubagentActivity(id, done));
+            }
         };
-        message.map(|activity| Event::SubagentActivity(subagent_id(session), activity))
+        message
+            .map(|patch| Event::SubagentPatched(self.id_of(session), SubagentPatch::Message(patch)))
     }
 
     fn hold(&mut self, note: SessionNotification) {
@@ -488,6 +545,18 @@ impl Sessions {
         pending[start..].reverse();
     }
 
+    /// Stop ended the work that this session, or one above it, gives out now.
+    fn revoked(&self, session: &SessionId) -> bool {
+        let mut session = session;
+        while let Some(child) = self.children.get(session).filter(|child| !child.live()) {
+            if child.revoked {
+                return true;
+            }
+            session = &child.parent;
+        }
+        false
+    }
+
     /// The first update about a subagent announces it, later ones change it.
     fn announce(&mut self, parent: SessionId, update: SubagentUpdate) -> Option<Event> {
         let id = update.session_id.clone();
@@ -506,7 +575,7 @@ impl Sessions {
         };
         // What Stop ended cannot give out work, also once the agent confirmed
         // it: an update sent before that can still be on its way.
-        let stopping = by.is_none() && self.background.is_cancelled();
+        let stopping = by.is_none() && (self.background.is_cancelled() || self.revoked(&parent));
         if !known {
             if self.children.len() >= SUBAGENTS {
                 return None;
@@ -514,8 +583,8 @@ impl Sessions {
             let link = self.links.remove(&id);
             let child = Child {
                 info: Subagent {
-                    id: subagent_id(&id),
-                    parent: (!of_main).then(|| subagent_id(&parent)),
+                    id: self.id_of(&id),
+                    parent: (!of_main).then(|| self.id_of(&parent)),
                     run: turn.or(self.run),
                     tool: link.filter(|(from, _)| *from == parent).map(|(_, t)| t),
                     title: None,
@@ -532,9 +601,11 @@ impl Sessions {
                 additional: None,
                 transcript: self.transcript.beside(),
                 messages: HashMap::new(),
+                replay: Vec::new(),
                 work_run: turn,
                 unclaimed: false,
                 work: Work::Replay,
+                revoked: false,
             };
             self.children.insert(id.clone(), child);
             // Starting it can be all there is between two texts of the parent.
@@ -554,10 +625,10 @@ impl Sessions {
         // Preserve narrower directories across replay and sparse updates.
         patch(&mut child.cwd, update.cwd, Some);
         patch(&mut child.additional, update.additional_directories, Some);
+        if let Some(cwd) = &child.cwd {
+            child.transcript.also_in(cwd);
+        }
         if !replaying {
-            if let Some(cwd) = &child.cwd {
-                child.transcript.also_in(cwd);
-            }
             match update.capabilities {
                 MaybeUndefined::Undefined => {}
                 MaybeUndefined::Null => child.info.can_stop = false,
@@ -590,6 +661,7 @@ impl Sessions {
                 // One first named in a turn was started by it.
                 child.unclaimed = !resumes && (known || turn.is_none());
                 child.work = Work::Live(CancellationToken::new());
+                child.revoked = false;
             }
         }
         let changed = !known || child.info != before;
@@ -613,17 +685,17 @@ impl Sessions {
         Some(Event::Subagent(child.info.clone()))
     }
 
-    fn message(&mut self, session: &SessionId, update: SessionMessage) -> Option<SubagentActivity> {
+    fn message(&mut self, session: &SessionId, update: SessionMessage) -> Option<MessagePatch> {
         self.change_message(session, update.message_id, |message| {
-            patch(&mut message.from, update.sender_session_id, Some);
-            patch(&mut message.to, update.recipient_session_id, Some);
-            match update.content {
-                MaybeUndefined::Undefined => {}
-                MaybeUndefined::Null => message.text.clear(),
-                MaybeUndefined::Value(content) => {
-                    message.text = keep_start(&text_of(content), MESSAGE);
-                }
-            }
+            told(&mut message.from, update.sender_session_id);
+            told(&mut message.to, update.recipient_session_id);
+            let text = match update.content {
+                MaybeUndefined::Undefined => return,
+                MaybeUndefined::Null => String::new(),
+                MaybeUndefined::Value(content) => keep_start(&text_of(content), MESSAGE),
+            };
+            message.text = Some(text);
+            message.more.clear();
         })
     }
 
@@ -631,11 +703,13 @@ impl Sessions {
         &mut self,
         session: &SessionId,
         chunk: SessionMessageChunk,
-    ) -> Option<SubagentActivity> {
+    ) -> Option<MessagePatch> {
         let more = text_of(vec![chunk.content]);
         self.change_message(session, chunk.message_id, |message| {
-            if message.text.len() < MESSAGE {
-                message.text = keep_start(&(std::mem::take(&mut message.text) + &more), MESSAGE);
+            let text = message.text.as_ref().map_or(0, String::len);
+            if text + message.more.len() < MESSAGE {
+                message.more += &more;
+                message.more = keep_start(&message.more, MESSAGE - text);
             }
         })
     }
@@ -645,7 +719,7 @@ impl Sessions {
         session: &SessionId,
         id: MessageId,
         change: impl FnOnce(&mut Message),
-    ) -> Option<SubagentActivity> {
+    ) -> Option<MessagePatch> {
         let child = self.children.get_mut(session)?;
         if !child.messages.contains_key(&id) {
             if child.messages.len() >= MESSAGES {
@@ -655,23 +729,25 @@ impl Sessions {
         }
         let message = child.messages.entry(id.clone()).or_default();
         change(message);
-        let sent = message.from.as_ref() == Some(session);
-        let other = if sent { &message.to } else { &message.from }.clone();
-        let text = message.text.clone();
-        let peer = other.and_then(|other| {
-            if self.main.as_ref() == Some(&other) {
-                Some(Peer::Main)
-            } else {
-                let known = self.children.contains_key(&other);
-                known.then(|| Peer::Subagent(subagent_id(&other)))
+        let first = !std::mem::replace(&mut message.known, true);
+        let (from, to) = (message.from.clone(), message.to.clone());
+        let (text, more) = (message.text.clone(), message.more.clone());
+        let party = |other: Option<SessionId>| match other {
+            Some(other) if other == *session => Party::Itself,
+            Some(other) if self.main.as_ref() == Some(&other) => Party::Other(Some(Peer::Main)),
+            Some(other) if self.children.contains_key(&other) => {
+                Party::Other(Some(Peer::Subagent(self.id_of(&other))))
             }
-        });
-        Some(SubagentActivity::Message(SubagentMessage {
+            _ => Party::Other(None),
+        };
+        Some(MessagePatch {
             id: id.0.to_string(),
-            sent,
-            peer,
+            first,
+            sender: from.map(party),
+            recipient: to.map(party),
             text,
-        }))
+            more,
+        })
     }
 
     /// Who asks in this session, if it may ask now.
@@ -754,9 +830,13 @@ impl Sessions {
     }
 
     /// The session to cancel, if the agent lets the user stop this subagent.
-    /// Its open requests end now.
+    /// Its open requests end now. One of an earlier conversation of this chat is
+    /// gone, whoever has its session id now.
     pub(crate) fn stop(&mut self, id: &SubagentId) -> Option<(SessionId, Option<Event>)> {
-        let session = SessionId::new(id.0.clone());
+        if self.main.as_ref()?.0 != id.chat {
+            return None;
+        }
+        let session = SessionId::new(id.session.clone());
         let child = self.children.get_mut(&session)?;
         if !child.info.can_stop || !child.live() {
             return None;

@@ -2,8 +2,9 @@
 //! and written in the background, one subagent at a time, so any number of
 //! them leaves the turn itself at most one small write to wait for.
 use crate::{
-    Change, StateStore, Subagent, SubagentActivity, SubagentEntry, SubagentId, SubagentState,
-    store::now, subagent::join,
+    Change, StateStore, StoredSubagent, Subagent, SubagentActivity, SubagentEntry, SubagentId,
+    SubagentMessage, SubagentPatch, SubagentState, ToolCall, replay::restore, store::now,
+    subagent::join,
 };
 use anyhow::Result;
 use bc_core::ThreadId;
@@ -18,6 +19,28 @@ struct Earlier {
     gap: &'static str,
 }
 
+impl Earlier {
+    fn new(known: &StoredSubagent) -> Self {
+        let end = &known.answer_end;
+        let breaks = match end.len() - end.trim_end_matches('\n').len() {
+            _ if end.is_empty() => 2,
+            breaks => breaks.min(2),
+        };
+        Self {
+            thoughts: known.thoughts,
+            gap: &"\n\n"[breaks..],
+        }
+    }
+}
+
+/// The messages and tool calls the driver told in parts, with what was stored
+/// of each before its first part. They are few and bounded.
+#[derive(Default)]
+struct Bases {
+    messages: HashMap<String, Option<SubagentMessage>>,
+    tools: HashMap<String, Option<ToolCall>>,
+}
+
 /// Dropping it, also with an aborted session, stores the rest.
 pub(crate) struct Children {
     store: Arc<dyn StateStore>,
@@ -25,6 +48,7 @@ pub(crate) struct Children {
     earlier: HashMap<SubagentId, Earlier>,
     /// The subagents this session has named.
     states: HashMap<SubagentId, SubagentState>,
+    bases: HashMap<SubagentId, Bases>,
     /// Not handed to the store yet.
     pending: HashMap<SubagentId, Vec<SubagentEntry>>,
     /// Whose turn it is to be written since the last tick.
@@ -39,23 +63,13 @@ impl Children {
             .commit(vec![Change::InterruptSubagents(thread)])
             .await?;
         let known = store.subagents(thread).await?.into_iter();
-        let earlier = known.map(|known| {
-            let end = &known.answer_end;
-            let breaks = match end.len() - end.trim_end_matches('\n').len() {
-                _ if end.is_empty() => 2,
-                breaks => breaks.min(2),
-            };
-            let earlier = Earlier {
-                thoughts: known.thoughts,
-                gap: &"\n\n"[breaks..],
-            };
-            (known.info.id, earlier)
-        });
+        let earlier = known.map(|known| (known.info.id.clone(), Earlier::new(&known)));
         Ok(Self {
             earlier: earlier.collect(),
             store,
             thread,
             states: HashMap::new(),
+            bases: HashMap::new(),
             pending: HashMap::new(),
             due: Vec::new(),
             writing: None,
@@ -73,6 +87,132 @@ impl Children {
             at: now(),
         });
         self.store.commit(changes).await
+    }
+
+    /// What a loaded conversation says the subagent did. Adds what the store
+    /// lacks; `false` when that is nothing.
+    pub async fn replayed(&mut self, id: &SubagentId, replay: Vec<SubagentEntry>) -> Result<bool> {
+        self.written_so_far().await?;
+        let history = self.store.subagent_history(self.thread, id.clone());
+        let Some(mut history) = history.await? else {
+            return Ok(false);
+        };
+        let restored = restore(&history, replay);
+        let (thread, at) = (self.thread, now());
+        let mut changes = Vec::new();
+        if history.replay(restored.apart.clone()) != history.apart {
+            changes.push(Change::SubagentReplay {
+                thread,
+                subagent: id.clone(),
+                entries: restored.apart,
+                at,
+            });
+        }
+        if !restored.entries.is_empty() {
+            for entry in &restored.entries {
+                history.add(entry.clone());
+            }
+            changes.push(Change::SubagentEntries {
+                thread,
+                subagent: id.clone(),
+                entries: restored.entries,
+                at,
+            });
+        }
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        self.store.commit(changes).await?;
+        let earlier = Earlier::new(&history.summary());
+        self.earlier.insert(id.clone(), earlier);
+        Ok(true)
+    }
+
+    /// The whole message or tool call the update is about. `None` for a
+    /// subagent nobody has named.
+    pub async fn whole(
+        &mut self,
+        id: &SubagentId,
+        update: SubagentPatch,
+    ) -> Result<Option<SubagentActivity>> {
+        if !self.states.contains_key(id) {
+            return Ok(None);
+        }
+        // Nothing is stored of something new in a new conversation.
+        let old = self.earlier.contains_key(id);
+        let bases = self.bases.get(id);
+        Ok(Some(match update {
+            SubagentPatch::Message(patch) => {
+                let key = &patch.id;
+                if patch.first {
+                    let seen = bases.is_some_and(|bases| bases.messages.contains_key(key));
+                    let base = match old || seen {
+                        true => self.known_message(id, key).await?,
+                        false => None,
+                    };
+                    let bases = self.bases.entry(id.clone()).or_default();
+                    bases.messages.insert(key.clone(), base);
+                }
+                let bases = self.bases.get(id);
+                let base = bases.and_then(|bases| bases.messages.get(key)?.as_ref());
+                SubagentActivity::Message(patch.apply(base))
+            }
+            SubagentPatch::Tool(patch) => {
+                let key = &patch.id;
+                if patch.first {
+                    let seen = bases.is_some_and(|bases| bases.tools.contains_key(key));
+                    let base = match old || seen {
+                        true => self.known_tool(id, key).await?,
+                        false => None,
+                    };
+                    let bases = self.bases.entry(id.clone()).or_default();
+                    bases.tools.insert(key.clone(), base);
+                }
+                let bases = self.bases.get(id);
+                let base = bases.and_then(|bases| bases.tools.get(key)?.as_ref());
+                SubagentActivity::Tool(patch.apply(base))
+            }
+        }))
+    }
+
+    async fn known_message(
+        &mut self,
+        id: &SubagentId,
+        message: &str,
+    ) -> Result<Option<SubagentMessage>> {
+        self.written_so_far().await?;
+        let mut pending = self.pending.get(id).into_iter().flatten().rev();
+        let found = pending.find_map(|entry| match entry {
+            SubagentEntry::Did(SubagentActivity::Message(known)) if known.id == message => {
+                Some(known.clone())
+            }
+            _ => None,
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+        let stored = self
+            .store
+            .subagent_message(self.thread, id.clone(), message.into());
+        stored.await
+    }
+
+    async fn known_tool(&mut self, id: &SubagentId, tool: &str) -> Result<Option<ToolCall>> {
+        self.written_so_far().await?;
+        let mut pending = self.pending.get(id).into_iter().flatten().rev();
+        let found = pending.find_map(|entry| match entry {
+            SubagentEntry::Did(SubagentActivity::Tool(known)) if known.id == tool => {
+                Some(known.clone())
+            }
+            _ => None,
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+        let stored = self
+            .store
+            .subagent_tool(self.thread, id.clone(), tool.into());
+        stored.await
     }
 
     /// Makes the activity go on from the stored conversation and keeps it for
@@ -138,15 +278,15 @@ impl Children {
         Ok(())
     }
 
-    /// The session is over.
+    /// The session is over. The end of the work is stored also when its last
+    /// part cannot be; the first error is returned.
     pub async fn close(&mut self) -> Result<()> {
-        let written = self.written_so_far().await;
-        let rest = self.rest();
-        written?;
-        if rest.is_empty() {
-            return Ok(());
+        let mut result = self.written_so_far().await;
+        for write in self.end() {
+            let written = write.await;
+            result = result.and(written);
         }
-        self.store.commit(rest).await
+        result
     }
 
     /// Later writes of a subagent must not overtake an earlier one.
@@ -178,16 +318,17 @@ impl Children {
         })
     }
 
-    /// Everything not stored, and the end of the work. Empty when there is
-    /// nothing to say, and the second time.
-    fn rest(&mut self) -> Vec<Change> {
+    /// Writes everything not stored, and the end of the work, independently of
+    /// each other. Empty when there is nothing to say, and the second time.
+    fn end(&mut self) -> Vec<BoxFuture<'static, Result<()>>> {
         if std::mem::take(&mut self.states).is_empty() {
             return Vec::new();
         }
         let ids: Vec<_> = self.pending.keys().cloned().collect();
         let mut rest: Vec<_> = ids.iter().filter_map(|id| self.take(id)).collect();
         rest.push(Change::InterruptSubagents(self.thread));
-        rest
+        let write = |change| self.store.commit(vec![change]);
+        rest.into_iter().map(write).collect()
     }
 }
 
@@ -197,9 +338,8 @@ impl Drop for Children {
         if let Some(writing) = self.writing.take() {
             let _ = writing.now_or_never();
         }
-        let rest = self.rest();
-        if !rest.is_empty() {
-            let _ = self.store.commit(rest).now_or_never();
+        for write in self.end() {
+            let _ = write.now_or_never();
         }
     }
 }
@@ -213,7 +353,7 @@ mod tests {
 
     fn subagent(state: SubagentState) -> Subagent {
         Subagent {
-            id: SubagentId("a".into()),
+            id: SubagentId::new("chat", "a"),
             parent: None,
             run: None,
             tool: None,
@@ -234,12 +374,12 @@ mod tests {
     }
 
     async fn stored(store: &MemoryStore) -> SubagentHistory {
-        let history = store.subagent_history(THREAD, SubagentId("a".into()));
+        let history = store.subagent_history(THREAD, SubagentId::new("chat", "a"));
         history.await.unwrap().unwrap()
     }
 
     async fn did(children: &mut Children, mut activity: SubagentActivity) -> SubagentActivity {
-        let id = SubagentId("a".into());
+        let id = SubagentId::new("chat", "a");
         assert!(children.did(&id, &mut activity).await.unwrap());
         activity
     }
@@ -314,7 +454,7 @@ mod tests {
         }
         did(&mut children, text("late")).await;
         assert_eq!(stored(&store).await.answer, "late");
-        let unknown = SubagentId("b".into());
+        let unknown = SubagentId::new("chat", "b");
         assert!(!children.did(&unknown, &mut text("?")).await.unwrap());
     }
 
@@ -343,6 +483,36 @@ mod tests {
             assert_eq!(history.answer, whole);
             let thoughts: Vec<_> = history.thoughts.iter().map(|t| (t.id, &*t.text)).collect();
             assert_eq!(thoughts, [(0, first), (1, second)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_work_is_stored_even_if_the_rest_cannot_be() {
+        for close in [true, false] {
+            let store = MemoryStore::default();
+            let mut children = open(&store).await;
+            children
+                .changed(&subagent(SubagentState::Running))
+                .await
+                .unwrap();
+            did(&mut children, text("kept")).await;
+            // The store does not know this one, so it refuses its text.
+            let unknown = SubagentId::new("chat", "b");
+            children
+                .states
+                .insert(unknown.clone(), SubagentState::Running);
+            assert!(children.did(&unknown, &mut text("lost")).await.unwrap());
+            let failed = async { Err(anyhow::anyhow!("disk full")) };
+            children.writing = Some(Box::pin(failed));
+            if close {
+                let error = children.close().await.unwrap_err();
+                assert_eq!(error.to_string(), "disk full", "the first error");
+                children.close().await.unwrap();
+            }
+            drop(children);
+            let history = stored(&store).await;
+            assert_eq!(history.answer, "kept");
+            assert_eq!(history.subagent.info.state, SubagentState::Interrupted);
         }
     }
 

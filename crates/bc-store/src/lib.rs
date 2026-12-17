@@ -8,8 +8,8 @@ use bc_engine::{
     Attachment, Change, Checkpoint, Choice, ChoiceName, ColorMode, Draft, FileFormat, FileRevision,
     ImageKind, LineBreak, ModelCatalog, ModelPreference, PauseReason, Picks, Place, Queue,
     QueueChange, QueueReply, QueuedMessage, Setting, Source, StateStore, StoredPermission,
-    StoredRun, StoredSubagent, StoredThought, StoredTool, SubagentHistory, SubagentId, ThreadInfo,
-    ToolCall, ToolContent, ToolKind, ToolStatus, UnsavedFile,
+    StoredRun, StoredSubagent, StoredThought, StoredTool, SubagentHistory, SubagentId,
+    SubagentMessage, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus, UnsavedFile,
     search::SearchHit,
     store::{HistoryPage, PROMPTS, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
@@ -272,15 +272,20 @@ INSERT INTO trusted_folders (path)
     // AGT-10b: a question of the agent is stored like a permission.
     "ALTER TABLE permissions ADD COLUMN question INTEGER NOT NULL DEFAULT 0;",
     // AGT-17b. Apart from `threads` and `runs`, so that no list or search of
-    // chats sees them. `session` is the agent's id. One can be named before
-    // the first turn stores its chat. `position` and `ord` are as in
+    // chats sees them. `chat` is the agent's session of the conversation and
+    // `session` the one of the subagent in it; `parent` and `peer` are of the
+    // same `chat`. With `apart`, the row is what a load said of the other one:
+    // see `SubagentHistory::apart`. One can be named before the first turn
+    // stores its chat. `position` and `ord` are as in
     // `tool_calls`, in the subagent's own answer, which is last because a row
     // is read up to the columns asked for.
     r#"
 CREATE TABLE subagents (
     id INTEGER PRIMARY KEY,
     thread_id TEXT NOT NULL,
+    chat TEXT NOT NULL,
     session TEXT NOT NULL,
+    apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1)),
     parent TEXT,
     run_id TEXT,
     tool_id TEXT,
@@ -295,7 +300,7 @@ CREATE TABLE subagents (
     ended_at INTEGER,
     updated_at INTEGER NOT NULL,
     answer TEXT NOT NULL DEFAULT '',
-    UNIQUE (thread_id, session)
+    UNIQUE (thread_id, chat, session, apart)
 ) STRICT;
 
 -- `peer` is a subagent; without one, `main` says if it is the main agent.
@@ -880,6 +885,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             entries,
             at,
         } => subagents::add(tx, thread, &subagent, entries, at)?,
+        Change::SubagentReplay {
+            thread,
+            subagent,
+            entries,
+            at,
+        } => subagents::replay(tx, thread, &subagent, entries, at)?,
         Change::InterruptSubagents(thread) => subagents::interrupt(tx, Some(thread))?,
         Change::BindSession { thread, session } => {
             tx.execute(
@@ -1469,6 +1480,24 @@ impl StateStore for SqliteStore {
         subagent: SubagentId,
     ) -> BoxFuture<'static, Result<Option<SubagentHistory>>> {
         self.call(move |connection| subagents::history(connection, thread, &subagent))
+    }
+
+    fn subagent_tool(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<ToolCall>>> {
+        self.call(move |connection| subagents::tool(connection, thread, &subagent, &id))
+    }
+
+    fn subagent_message(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<SubagentMessage>>> {
+        self.call(move |connection| subagents::message(connection, thread, &subagent, &id))
     }
 
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>> {
