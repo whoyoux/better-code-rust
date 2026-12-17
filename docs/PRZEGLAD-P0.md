@@ -10,7 +10,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | AGT-03, AGT-04, AGT-29 · Claude, Codex, Kilo Code | Gotowe | [profile](../crates/bc-agent/src/lib.rs), [instalacja](../crates/bc-platform/src/providers.rs) | |
 | AGT-05 · wspólny adapter ACP | Gotowe | [bc-agent](../crates/bc-agent/src/lib.rs) | Własna komenda agenta to AGT-06 (P1). |
 | AGT-07, AGT-08, AGT-09 · model, rozumowanie, tryb | Gotowe | [options.rs](../crates/bc-agent/src/options.rs) | |
-| AGT-10 · prośby agenta | Gotowe dla zgód | [tools.rs](../crates/bc-engine/src/tools.rs) | Pytania agenta: AGT-10b. |
+| AGT-10 · prośby agenta | Gotowe | [tools.rs](../crates/bc-engine/src/tools.rs), [question.rs](../crates/bc-engine/src/question.rs) | Próba pytań z prawdziwymi agentami. |
 | AGT-11 · fazy startu | Gotowe | [bc-ui](../crates/bc-ui/src/lib.rs) | |
 | AGT-12 · kontynuacja po restarcie | Gotowe | [bc-agent](../crates/bc-agent/src/lib.rs), [pump.rs](../crates/bc-engine/src/pump.rs) | |
 | AGT-14 · przerwanie tury | Gotowe | [bc-agent](../crates/bc-agent/src/lib.rs) | Po 10 s bez potwierdzenia sesja i jej procesy są zamykane. |
