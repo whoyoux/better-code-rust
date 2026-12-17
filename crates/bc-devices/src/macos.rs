@@ -17,9 +17,13 @@ use std::{
     os::fd::FromRawFd as _,
     os::unix::ffi::OsStringExt as _,
     path::Path,
-    process::ExitCode,
+    process::exit,
     ptr::{NonNull, null, null_mut},
-    sync::{Arc, Condvar, Mutex, MutexGuard, Weak, mpsc as queue},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc as queue,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -70,16 +74,22 @@ unsafe extern "C" {
 }
 const SIGKILL: c_int = 9;
 
+/// Third argument: leave CoreDevice alone. Touches still work without it.
+const OLD_INPUT: &str = "--old-input";
+/// A helper broke while it was opening CoreDevice, the part that depends most
+/// on the version of Xcode. The next ones do not try.
+static AVOID_CORE_DEVICE: AtomicBool = AtomicBool::new(false);
+
 /// The whole life of the helper process. `arguments` are those after `HELPER`.
-pub fn run_helper(arguments: impl Iterator<Item = OsString>) -> ExitCode {
+pub fn run_helper(arguments: impl Iterator<Item = OsString>) -> ! {
     let mut arguments = arguments.filter_map(|one| CString::new(one.into_vec()).ok());
     let (Some(developer), Some(udid)) = (arguments.next(), arguments.next()) else {
-        return ExitCode::FAILURE;
+        exit(1);
     };
+    let modern = arguments.next().is_none();
     // SAFETY: both are valid C strings for the whole call. The function runs
     // once, in a process that does nothing else.
-    let code = unsafe { bc_simulator_helper(developer.as_ptr(), udid.as_ptr(), true) };
-    ExitCode::from(code as u8)
+    exit(unsafe { bc_simulator_helper(developer.as_ptr(), udid.as_ptr(), modern) })
 }
 
 /// One command as `BcCommand` in `native/protocol.h`.
@@ -119,6 +129,9 @@ fn encode(input: Input) -> [u8; 32] {
         Input::Hide => command(5, 0, 0, 0., 0.),
     }
 }
+
+/// Not an event for the window.
+const SETTLED: u32 = 6;
 
 /// An event as `BcEvent` in `native/protocol.h`.
 fn decode(bytes: [u8; 16]) -> Option<Event> {
@@ -248,12 +261,16 @@ const ENVIRONMENT: [&str; 5] = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR"];
 /// Starts `program` as the helper for one running device.
 pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Session> {
     let text = |value: OsString| CString::new(value.into_vec()).map_err(io::Error::other);
-    let arguments = [
+    let mut arguments = vec![
         text(program.into())?,
         text(crate::HELPER.into())?,
         text(developer.into())?,
         text(udid.into())?,
     ];
+    let modern = !AVOID_CORE_DEVICE.load(Relaxed);
+    if !modern {
+        arguments.push(text(OLD_INPUT.into())?);
+    }
     let mut environment = vec![];
     for name in ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
@@ -310,16 +327,26 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
     });
 
     let (say, events) = mpsc::unbounded();
+    let watched = Arc::downgrade(&shared);
     thread::spawn(move || {
         let mut bytes = [0; 16];
-        let mut ended = false;
+        let (mut ended, mut opening) = (false, false);
         while !ended && output.read_exact(&mut bytes).is_ok() {
+            if bytes[..4] == SETTLED.to_ne_bytes() {
+                opening = false;
+                continue;
+            }
             let Some(event) = decode(bytes) else { break };
+            opening |= modern && matches!(event, Event::Ready);
             ended = matches!(event, Event::Ended(_));
             let _ = say.unbounded_send(event);
         }
         process.reap();
         if !ended {
+            // Without an owner it was told to end.
+            if opening && watched.strong_count() > 0 {
+                AVOID_CORE_DEVICE.store(true, Relaxed);
+            }
             let _ = say.unbounded_send(Event::Ended(End::Crashed));
         }
     });

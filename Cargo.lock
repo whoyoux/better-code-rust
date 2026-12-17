@@ -822,6 +822,7 @@ dependencies = [
  "anyhow",
  "bc-agent",
  "bc-core",
+ "bc-devices",
  "bc-engine",
  "bc-i18n",
  "bc-platform",
@@ -880,6 +881,7 @@ dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "bc-core",
+ "bc-devices",
  "bc-engine",
  "bc-i18n",
  "bc-update",
@@ -952,6 +954,7 @@ name = "bc-ui"
 version = "0.7.0"
 dependencies = [
  "bc-core",
+ "bc-devices",
  "bc-engine",
  "bc-i18n",
  "bc-theme",

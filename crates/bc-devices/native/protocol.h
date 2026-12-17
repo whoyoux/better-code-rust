@@ -1,5 +1,5 @@
 // What the application and the helper process say to each other. The same
-// layout is in src/macos/wire.rs. Both ends are the same program file.
+// layout is in src/macos.rs. Both ends are the same program file.
 #pragma once
 #import <CoreVideo/CoreVideo.h>
 #import <mach/mach.h>
@@ -27,6 +27,7 @@ enum {
     BC_NO_SCREEN, // the device has no screen to show now
     BC_GONE,      // the device was shut down
     BC_FAILED,    // a: one of BcFailure
+    BC_SETTLED,   // the way for the input is chosen
 };
 enum BcFailure {
     BC_NO_FRAMEWORKS = 1, // Xcode without SimulatorKit, or a newer one

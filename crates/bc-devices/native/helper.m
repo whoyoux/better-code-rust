@@ -39,7 +39,6 @@
            freeWhenDone:(BOOL)release
         completionQueue:(dispatch_queue_t)queue
              completion:(id)block;
-- (BOOL)setHardwareKeyboardEnabled:(BOOL)enabled keyboardType:(NSInteger)type error:(NSError **)error;
 - (mach_port_t)lookup:(NSString *)name error:(NSError **)error;
 @end
 
@@ -47,6 +46,8 @@
 #define SLOTS 3
 // The digitizer of the screen, also the target of the buttons.
 #define DIGITIZER 0x32
+// The part of the picture from which a swipe belongs to the system.
+#define EDGE 0.025
 
 typedef struct {
     IOSurfaceRef surface;
@@ -72,6 +73,7 @@ static dispatch_source_t retry;
 static bool touching;
 static CGPoint finger;
 static uint32_t touched;
+static BcEdge edge;
 static NSMutableIndexSet *held;
 
 // The screen in the picture, and whether CoreDevice took over the input.
@@ -416,18 +418,26 @@ static void press(CGPoint at, uint32_t phase) {
     finger = at;
     touching = phase != 2;
     if (modern)
-        bc_core_device_touch(touched, at.x, at.y, touching);
+        bc_core_device_touch(touched, at.x, at.y, touching, edge);
     else if (hid && mouse)
-        send_input(mouse(&at, NULL, DIGITIZER, touching ? 1 : 2, CGSizeMake(1, 1), 0));
+        send_input(mouse(&at, NULL, DIGITIZER, touching ? 1 : 2, CGSizeMake(1, 1), edge));
 }
 
 static void touch(uint32_t phase, double x, double y) {
     if (!isfinite(x) || !isfinite(y) || (phase && !touching)) return;
     x = fmin(1, fmax(0, x));
     y = fmin(1, fmax(0, y));
-    if (!phase) touched = screen_number;
     // Back from the upright picture to the screen of the device.
-    switch (last_turn) {
+    uint32_t turn = last_turn;
+    if (!phase) {
+        touched = screen_number;
+        // The system takes a swipe for its own (home, switching applications,
+        // notifications) only with the side that it came from.
+        static const BcEdge bottom[] = {BC_BOTTOM, BC_RIGHT, BC_TOP, BC_LEFT};
+        static const BcEdge top[] = {BC_TOP, BC_LEFT, BC_BOTTOM, BC_RIGHT};
+        edge = y > 1 - EDGE ? bottom[turn] : y < EDGE ? top[turn] : BC_INSIDE;
+    }
+    switch (turn) {
     case 1: press(CGPointMake(y, 1 - x), phase); break;
     case 2: press(CGPointMake(1 - x, 1 - y), phase); break;
     case 3: press(CGPointMake(1 - y, x), phase); break;
@@ -529,6 +539,7 @@ static void connect_input(bool try_modern, NSString *udid) {
         if (!modern && (!hid || !mouse)) say(BC_NO_INPUT, 1);
         // The old channel accepts keys and loses them since Xcode 27.
         if (!modern) say(BC_NO_INPUT, 2);
+        say(BC_SETTLED, 0);
     };
     if (!try_modern) {
         report();

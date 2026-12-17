@@ -205,6 +205,9 @@ static SWIFT void (*set_x)(double, SELF void *), (*set_y)(double, SELF void *);
 static SWIFT void (*set_touch)(bool, SELF void *), (*set_range)(bool, SELF void *);
 static SWIFT void (*set_contact)(uint64_t, uint64_t, intptr_t, SELF void *);
 static SWIFT void (*set_identity)(uint8_t, intptr_t, SELF void *);
+// By `BcEdge`, with the direction away from that side.
+static SWIFT void (*set_swipe[5])(bool, intptr_t, SELF void *);
+static SWIFT void (*set_locked)(bool, intptr_t, SELF void *);
 static SWIFT void (*set_time)(uint64_t, bool, SELF void *);
 static SWIFT void (*send_report)(uint64_t, uint64_t, void *, void *, void *, void *, SELF void *,
                                  ERROR void **);
@@ -231,6 +234,11 @@ static bool find_digitizer(void) {
     FIND(send_report, "$s10CoreDevice19UniversalHIDServiceP4send6report2toy0C3HID9HIDReportV_AA0D2ID"
                       "VtAA0aB5ErrorVYKFTj");
     FIND(failure, "$s10CoreDevice0aB5ErrorVMa");
+    FIND(set_swipe[BC_LEFT], REPORT "20setContactSwipeRight_7atIndexySb_SitF");
+    FIND(set_swipe[BC_TOP], REPORT "19setContactSwipeDown_7atIndexySb_SitF");
+    FIND(set_swipe[BC_BOTTOM], REPORT "17setContactSwipeUp_7atIndexySb_SitF");
+    FIND(set_swipe[BC_RIGHT], REPORT "19setContactSwipeLeft_7atIndexySb_SitF");
+    FIND(set_locked, REPORT "21setContactSwipeLocked_7atIndexySb_SitF");
     if (!complete) return false;
     failure_type = failure(0).metadata;
     // The calls above pass both by value, as two words.
@@ -238,7 +246,7 @@ static bool find_digitizer(void) {
            size_of(contact_type) == sizeof(Data);
 }
 
-bool bc_core_device_touch(uint32_t screen, double x, double y, bool down) {
+bool bc_core_device_touch(uint32_t screen, double x, double y, bool down, BcEdge edge) {
     Data report, contact = init_contact();
     init_report(&report, report_type, report_descriptor, report_witness);
     set_count(1, &report);
@@ -250,6 +258,10 @@ bool bc_core_device_touch(uint32_t screen, double x, double y, bool down) {
     set_contact(contact.first, contact.second, 0, &report);
     destroy(&contact, contact_type);
     set_identity(1, 0, &report);
+    if (edge != BC_INSIDE) {
+        set_locked(true, 0, &report);
+        set_swipe[edge](true, 0, &report);
+    }
     set_time(mach_absolute_time(), false, &report);
     // The services of touch screens have numbers from 0x100. Passed by address.
     uint64_t service = 0x100 + screen;

@@ -517,6 +517,17 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
             )
+            .when(self.device.offered(), |s| {
+                s.child(
+                    Button::new("toggle-device")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Glyph::Smartphone))
+                        .selected(self.device.is_open())
+                        .tooltip(t::device_tip())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_device(cx))),
+                )
+            })
     }
 
     fn composer(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1365,10 +1376,16 @@ impl Render for Workspace {
                     panel.width = width;
                     panel.branches.at_work = at_work;
                 });
-                Some(files::resizable(panel, width, cx))
+                Some(files::resizable(panel.into_any_element(), width, cx))
             }
             _ => None,
         };
+        let device = self.device_panel(cx).map(|panel| {
+            let width = files::fit(self.files_width, available);
+            narrow = available - SIDEBAR - width < NARROW;
+            files::resizable(panel.into_any_element(), width, cx)
+        });
+        let files = files.or(device);
         let terminal = self.terminal_dock(window, cx);
         let p = palette(cx).clone();
         let drop_color = p.row_hover;

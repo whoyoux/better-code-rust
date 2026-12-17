@@ -3,8 +3,8 @@
 //! `cargo run --release -p bc-devices --example simulator -- <udid> <step>…`
 //! with the steps `show`, `hide`, `wait:<ms>`, `tap:<x>,<y>`,
 //! `drag:<x>,<y>,<x>,<y>`, `key:<usage>[+<usage>…]`, `turn:<n>`,
-//! `count:<seconds>` (pictures in a second and the processor time of the
-//! helper) and `save:<file.ppm>`.
+//! `count:<seconds>` (pictures in a second and their age) and
+//! `save:<file.pgm>`.
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
@@ -27,7 +27,7 @@ mod macos {
         let mut arguments = std::env::args_os().skip(1);
         let first = arguments.next().expect("the UDID of a simulator");
         if first == HELPER {
-            return run_helper(arguments);
+            run_helper(arguments);
         }
         let udid = first.into_string().unwrap();
         let developer = Command::new("xcode-select").arg("-p").output().unwrap();

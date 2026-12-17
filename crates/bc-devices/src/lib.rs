@@ -11,6 +11,15 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{Frame, connect, run_helper};
 
+/// A picture of the device. Only macOS has any so far.
+#[cfg(not(target_os = "macos"))]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub orientation: Orientation,
+    pub taken: std::time::Instant,
+}
+
 /// The first argument of the program when it runs as the helper process.
 pub const HELPER: &str = "--ios-simulator";
 
@@ -131,7 +140,6 @@ pub trait Link: Send + Sync {
     /// Never waits.
     fn send(&self, input: Input);
     /// The newest picture, once.
-    #[cfg(target_os = "macos")]
     fn frame(&self) -> Option<Frame>;
 }
 
