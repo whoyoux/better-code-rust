@@ -24,6 +24,7 @@ mod languages;
 mod live;
 mod menus;
 mod names;
+mod notices;
 mod queue;
 mod settings;
 mod suggest;
@@ -32,6 +33,7 @@ mod theme;
 mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
 pub use language::SaveLanguage;
+pub use notices::{Notifications, SaveNotifications};
 pub use theme::{ImportedTheme, Reloaded, ThemeFiles, Watching};
 mod trust;
 mod unsaved;
@@ -109,6 +111,11 @@ pub struct Startup {
     pub settings_problem: Option<String>,
     /// Saves the language; `None` keeps the choice for this session only.
     pub save_language: Option<SaveLanguage>,
+    pub notifications: Notifications,
+    /// Saves them; `None` keeps the choice for this session only.
+    pub save_notifications: Option<SaveNotifications>,
+    /// The name Windows knows the application by, the same as its shortcut's.
+    pub app_id: String,
     /// The folder Settings → General opens.
     pub log_dir: Option<PathBuf>,
     /// The shortcut on the Windows desktop; `None` hides the option.
@@ -143,6 +150,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_app_identity(&startup.app_id, "Better Code");
             #[cfg(target_os = "macos")]
             {
                 // GPUI polls these futures after releasing all windows. Do the
@@ -1024,6 +1032,7 @@ struct Workspace {
     terminal: terminal::Dock,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
+    notices: notices::Notices,
     drafts: drafts::Drafts,
     suggest: suggest::Suggest,
     renaming: Option<names::Renaming>,
@@ -1222,6 +1231,7 @@ impl Workspace {
             files_edge: files::EdgeDrag::default(),
             terminal: Default::default(),
             color_mode: startup.color_mode,
+            notices: notices::Notices::new(startup.notifications, startup.save_notifications),
             drafts,
             suggest: Default::default(),
             renaming: None,
@@ -1245,6 +1255,7 @@ impl Workspace {
                     }
                 }),
                 cx.observe_window_activation(window, |this, window, cx| {
+                    this.follow_activity(window.is_window_active(), cx);
                     if window.is_window_active() && this.settings_open {
                         this.check_after_return(cx);
                     }
@@ -1268,6 +1279,9 @@ impl Workspace {
             ],
         };
         this.follow_settings(startup.settings_problem, window, cx);
+        notices::listen(window, cx);
+        // The window can also open behind another one and stay there.
+        this.notices.away = !window.is_window_active();
         this.recover(unsaved, window, cx);
         this.find_cuts(cx);
         this
@@ -1742,6 +1756,7 @@ impl Workspace {
         if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
             chat.pending_model = None;
         }
+        let news = notices::News::of(&event, chat.busy());
         chat.receive(event, cx);
         if refresh {
             self.options_seen
@@ -1771,6 +1786,9 @@ impl Workspace {
         }
         if let Some((profile, options)) = named {
             self.remember_offered(profile, &options, cx);
+        }
+        if let Some(news) = news {
+            self.announce(key, news, cx);
         }
     }
 

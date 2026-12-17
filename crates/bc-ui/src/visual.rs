@@ -61,6 +61,8 @@
 //! `BC_UI_TRUST` asks about a new folder, see `visual/trust.rs`. Every other
 //! try trusts the folder in `BC_UI_FILES`.
 //!
+//! `BC_UI_NOTIFY` posts system notifications, see `visual/notify.rs`.
+//!
 //! `BC_UI_LIVE` edits the settings and themes, see `visual/live.rs`.
 //!
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
@@ -103,6 +105,7 @@ mod hints;
 mod live;
 mod long;
 mod names;
+mod notify;
 mod pdf;
 mod search;
 mod suggest;
@@ -464,6 +467,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_CUT") {
             cut::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_NOTIFY") {
+            notify::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_TRUST") {

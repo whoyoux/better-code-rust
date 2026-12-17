@@ -84,6 +84,12 @@ pub fn run_installer_hooks() -> bool {
     false
 }
 
+/// The AppUserModelID of the Windows process and of the shortcut the installer
+/// makes. Another one would split the taskbar button from a pinned shortcut.
+pub fn app_user_model_id() -> String {
+    format!("velopack.{}", bc_update::VELOPACK_PACK_ID)
+}
+
 /// How this copy was installed: `velopack` from the Velopack setup, else
 /// `archive` (ZIP or tar.gz, also Cargo builds).
 pub fn installation() -> &'static str {

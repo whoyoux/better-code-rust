@@ -102,6 +102,9 @@ impl Workspace {
         if let Some(mode) = found.update_mode {
             self.follow_update_mode(mode);
         }
+        let notify = &mut self.notices.settings;
+        notify.enabled = found.notifications.unwrap_or(notify.enabled);
+        notify.chat_titles = found.notification_titles.unwrap_or(notify.chat_titles);
         if !found.problems.is_empty() {
             self.settings.theme_loaded = None;
         }

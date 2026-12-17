@@ -237,6 +237,16 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             settings::save_language(&dir, lang).map_err(|error| format!("{error:#}"))
         }) as bc_ui::SaveLanguage
     });
+    let save_notifications = config.clone().map(|dir| {
+        std::sync::Arc::new(move |wanted| {
+            settings::save_notifications(&dir, wanted).map_err(|error| format!("{error:#}"))
+        }) as bc_ui::SaveNotifications
+    });
+    let usual = bc_ui::Notifications::default();
+    let notifications = bc_ui::Notifications {
+        enabled: settings.notifications.unwrap_or(usual.enabled),
+        chat_titles: settings.notification_titles.unwrap_or(usual.chat_titles),
+    };
     let desktop = config
         .as_deref()
         .and_then(|dir| desktop::offer(dir, first_run));
@@ -279,6 +289,9 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             theme_files,
             settings_problem,
             save_language,
+            notifications,
+            save_notifications,
+            app_id: bc_platform::updates::app_user_model_id(),
             log_dir,
             desktop,
             threads,

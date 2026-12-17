@@ -1,5 +1,5 @@
-//! Settings → General: the language of the interface (SET-13) and the folder
-//! with the application logs (DIA-01).
+//! Settings → General: the language of the interface (SET-13), notifications
+//! (THR-23) and the folder with the application logs (DIA-01).
 //! Views read their texts while drawing, so most of the window changes by
 //! itself. What keeps a copy of a text is listed in [`Workspace::set_language`].
 use super::*;
@@ -121,6 +121,7 @@ impl Workspace {
 
     pub(crate) fn general_page(&self, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let ui = &self.settings.language;
+        let notify = self.notices.settings;
         let card = |title: &'static str, hint: &'static str, control: AnyElement| {
             div()
                 .flex()
@@ -176,6 +177,39 @@ impl Workspace {
                     .into_any_element(),
             ))
             .children(notice(&ui.notice))
+            .child(card(
+                t::notifications(),
+                t::notifications_hint(),
+                Switch::new("notifications")
+                    .small()
+                    .checked(notify.enabled)
+                    .on_click(cx.listener(move |this, on, _, cx| {
+                        let wanted = Notifications {
+                            enabled: *on,
+                            ..notify
+                        };
+                        this.set_notifications(wanted, cx);
+                    }))
+                    .into_any_element(),
+            ))
+            .when(notify.enabled, |s| {
+                s.child(card(
+                    t::notification_titles(),
+                    t::notification_titles_hint(),
+                    Switch::new("notification-titles")
+                        .small()
+                        .checked(notify.chat_titles)
+                        .on_click(cx.listener(move |this, on, _, cx| {
+                            let wanted = Notifications {
+                                chat_titles: *on,
+                                ..notify
+                            };
+                            this.set_notifications(wanted, cx);
+                        }))
+                        .into_any_element(),
+                ))
+            })
+            .children(notice(&self.notices.problem))
             .when_some(self.settings.desktop.shortcut.as_ref(), |s, shortcut| {
                 s.child(card(
                     t::desktop_shortcut(),

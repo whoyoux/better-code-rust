@@ -64,6 +64,8 @@ pub struct Reloaded {
     /// The other settings in the file. `None` keeps the one in effect.
     pub language: Option<bc_i18n::Lang>,
     pub update_mode: Option<bc_engine::UpdateMode>,
+    pub notifications: Option<bool>,
+    pub notification_titles: Option<bool>,
 }
 
 /// Changes of the settings and theme files, for as long as it is kept.

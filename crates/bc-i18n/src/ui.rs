@@ -120,6 +120,24 @@ messages! {
         en: "Times, operations and error types for troubleshooting. Messages, API keys and tokens are not written to the logs.",
         pl: "Czasy, operacje i rodzaje błędów do szukania przyczyn problemów. Wiadomości, klucze API i tokeny nie są zapisywane w logach.",
     }
+    notifications => { en: "Notifications", pl: "Powiadomienia" }
+    notifications_hint => {
+        en: "When the window is not active: the agent has finished or is waiting for your permission. Your system may ask you to allow them.",
+        pl: "Gdy okno jest nieaktywne: agent skończył albo czeka na Twoją zgodę. System może zapytać o pozwolenie.",
+    }
+    notification_titles => { en: "Chat title in notifications", pl: "Tytuł rozmowy w powiadomieniach" }
+    notification_titles_hint => {
+        en: "The title is often the start of your message. Other people may see it on the screen.",
+        pl: "Tytułem jest często początek Twojej wiadomości. Inne osoby mogą go zobaczyć na ekranie.",
+    }
+    notifications_not_saved(error) => {
+        en: "The notification settings were not saved: {error}",
+        pl: "Nie udało się zapisać ustawień powiadomień: {error}",
+    }
+    notice_finished(agent) => { en: "{agent} has finished", pl: "{agent}: odpowiedź gotowa" }
+    notice_failed(agent) => { en: "{agent} stopped with an error", pl: "{agent}: praca przerwana błędem" }
+    notice_waiting(agent) => { en: "{agent} is waiting for your permission", pl: "{agent} czeka na Twoją zgodę" }
+    notice_hidden => { en: "Click to open the chat.", pl: "Kliknij, aby otworzyć rozmowę." }
     desktop_shortcut => { en: "Shortcut on the desktop", pl: "Skrót na pulpicie" }
     desktop_shortcut_hint => {
         en: "Starts Better Code from the Windows desktop. It stays after updates and goes away when you uninstall the application.",

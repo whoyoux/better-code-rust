@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use bc_engine::UpdateMode;
 use bc_i18n::{Lang, app as t};
 use bc_theme::{Appearance, BUILTIN_DARK, BUILTIN_LIGHT, Json, Overrides, ThemeStore};
+use bc_ui::Notifications;
 use serde_json::json;
 use std::{
     fs,
@@ -30,6 +31,8 @@ pub struct Settings {
     pub light: Option<String>,
     pub overrides: Option<Overrides>,
     pub update_mode: Option<UpdateMode>,
+    pub notifications: Option<bool>,
+    pub notification_titles: Option<bool>,
     /// Messages naming the file and the field.
     pub problems: Vec<String>,
 }
@@ -97,6 +100,16 @@ impl Check {
         found
     }
 
+    fn flag(&mut self, object: &Json, key: &str, path: &str, default: bool) -> Option<bool> {
+        let Some(value) = Self::get(object, key) else {
+            return Some(default);
+        };
+        if !value.is_boolean() {
+            self.wrong(path, t::flag_expected());
+        }
+        value.as_bool()
+    }
+
     fn theme(&mut self, theme: Option<&Json>, slot: &str, default: &str) -> Option<String> {
         match theme.filter(|theme| Self::get(theme, slot).is_some()) {
             Some(theme) => self
@@ -142,7 +155,23 @@ impl Settings {
             None => Some(UpdateMode::default()),
             Some(updates) => check.one_of((updates, "mode", "updates.mode"), &MODES, mode_name),
         };
+        let default = Notifications::default();
+        let (notifications, notification_titles) = match check.object(root, "notifications") {
+            None if Check::get(root, "notifications").is_some() => (None, None),
+            None => (Some(default.enabled), Some(default.chat_titles)),
+            Some(notify) => (
+                check.flag(notify, "enabled", "notifications.enabled", default.enabled),
+                check.flag(
+                    notify,
+                    "chat_titles",
+                    "notifications.chat_titles",
+                    default.chat_titles,
+                ),
+            ),
+        };
         Self {
+            notifications,
+            notification_titles,
             language,
             dark,
             light,
@@ -239,6 +268,17 @@ pub fn save_update_mode(config: &Path, mode: UpdateMode) -> Result<()> {
     set(config, "updates", "mode", mode_name(mode).into())
 }
 
+/// Stores the choice of Settings → General.
+pub fn save_notifications(config: &Path, wanted: Notifications) -> Result<()> {
+    set(config, "notifications", "enabled", wanted.enabled.into())?;
+    set(
+        config,
+        "notifications",
+        "chat_titles",
+        wanted.chat_titles.into(),
+    )
+}
+
 /// Replaces `path` in one step.
 pub(crate) fn write(folder: &Path, path: &Path, text: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -281,6 +321,10 @@ fn schema(themes: &ThemeStore) -> Json {
             })),
             "theme_overrides": section(overrides),
             "updates": section(json!({ "mode": { "enum": MODES.map(mode_name) } })),
+            "notifications": section(json!({
+                "enabled": { "type": "boolean" },
+                "chat_titles": { "type": "boolean" },
+            })),
             "desktop_shortcut": { "enum": ["ask", "answered"] },
         },
         "$defs": theme["$defs"],
@@ -349,6 +393,11 @@ mod tests {
         for (text, path) in [
             (r#"{"theme":"x"}"#, "theme"),
             (r#"{"updates":["manual"]}"#, "updates"),
+            (r#"{"notifications":false}"#, "notifications"),
+            (
+                r#"{"notifications":{"enabled":"no"}}"#,
+                "notifications.enabled",
+            ),
             (r#"{"language":"de"}"#, "language"),
             (r#"{"version":2}"#, "version"),
             (r#"{"version":"1"}"#, "version"),
@@ -376,6 +425,16 @@ mod tests {
         for mode in MODES {
             save_update_mode(root, mode)?;
             assert_eq!(read(root)?.update_mode, Some(mode));
+        }
+        for enabled in [false, true] {
+            let wanted = Notifications {
+                enabled,
+                chat_titles: !enabled,
+            };
+            save_notifications(root, wanted)?;
+            let saved = read(root)?;
+            assert_eq!(saved.notifications, Some(enabled));
+            assert_eq!(saved.notification_titles, Some(!enabled));
         }
         for lang in Lang::ALL {
             save_language(root, lang)?;

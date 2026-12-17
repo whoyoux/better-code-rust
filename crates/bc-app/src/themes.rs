@@ -176,6 +176,8 @@ pub fn reload(config: &Path, current: ThemeStore) -> Reloaded {
         problems,
         language: settings.language,
         update_mode: settings.update_mode,
+        notifications: settings.notifications,
+        notification_titles: settings.notification_titles,
     }
 }
 

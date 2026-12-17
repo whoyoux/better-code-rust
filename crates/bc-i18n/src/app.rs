@@ -97,6 +97,7 @@ messages! {
     }
     object_expected => { en: "The field must contain an object.", pl: "Pole musi zawierać obiekt." }
     text_expected => { en: "The field must contain text.", pl: "Pole musi zawierać tekst." }
+    flag_expected => { en: "Expected true or false.", pl: "Oczekiwano true albo false." }
     one_of_expected(names) => { en: "Expected one of: {names}.", pl: "Oczekiwano jednej z wartości: {names}." }
     version_expected(version) => { en: "Expected {version}.", pl: "Oczekiwano {version}." }
     settings_newer(version) => {
