@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "ios-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "=0.1.22", default-features = false }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", default-features = false, features = ["runtime_shaders"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVPixelBuffer"] }
+
+[build-dependencies]
+cc = "1"
