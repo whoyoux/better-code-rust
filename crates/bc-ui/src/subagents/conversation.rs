@@ -654,7 +654,7 @@ impl Workspace {
     /// The subagent whose card is in front on the right side.
     pub(crate) fn card(&self) -> Option<&SubagentId> {
         let card = self.chats[self.active].subagents.card.as_ref();
-        card.filter(|_| !(self.files_open && self.side.behind))
+        card.filter(|_| !(self.device.is_open() || self.files_open && self.side.behind))
     }
 
     pub(crate) fn files_in_front(&mut self) {
@@ -708,6 +708,7 @@ impl Workspace {
             self.close_suggest(cx);
             self.open_menu = None;
         } else {
+            self.device.close();
             self.side.behind = false;
         }
         cx.notify();

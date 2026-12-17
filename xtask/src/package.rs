@@ -138,7 +138,14 @@ fn mac_bundle(root: &Path, folder: &Path, artifact: &Path, version: &str) -> Res
     );
     let contents = folder.join("Better Code.app/Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
-    fs::create_dir_all(contents.join("Resources"))?;
+    let attribution = contents.join("Resources/serve-sim");
+    fs::create_dir_all(&attribution)?;
+    for file in ["LICENSE", "NOTICE"] {
+        fs::copy(
+            root.join("crates/bc-devices/native").join(file),
+            attribution.join(file),
+        )?;
+    }
     fs::copy(artifact, contents.join("MacOS/better-code"))?;
     fs::copy(
         root.join("crates/bc-app/assets/better-code.icns"),
@@ -238,6 +245,11 @@ mod tests {
         let assets = root.join("crates/bc-app/assets");
         fs::create_dir_all(&assets)?;
         fs::write(assets.join("better-code.icns"), b"icon")?;
+        let native = root.join("crates/bc-devices/native");
+        fs::create_dir_all(&native)?;
+        for file in ["LICENSE", "NOTICE"] {
+            fs::write(native.join(file), file)?;
+        }
         let bin = root.join("test-bin");
         fs::write(&bin, b"exe")?;
         assert!(mac_bundle(root, root, &bin, "1.2.3<&>").is_err());

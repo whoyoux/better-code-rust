@@ -534,6 +534,17 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
             )
+            .when(self.device.offered(), |s| {
+                s.child(
+                    Button::new("toggle-device")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Glyph::Smartphone))
+                        .selected(self.device.is_open())
+                        .tooltip(t::device_tip())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_device(cx))),
+                )
+            })
     }
 
     fn composer(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1398,9 +1409,10 @@ impl Render for Workspace {
             }
             _ => None,
         };
-        let side = match self.settings_open {
-            true => None,
-            false => self.side_view(panel, cx),
+        let side = match self.device_panel(cx) {
+            Some(device) => Some(device.into_any_element()),
+            None if self.settings_open => None,
+            None => self.side_view(panel, cx),
         };
         let side = side.map(|side| {
             narrow = available - SIDEBAR - width < NARROW;

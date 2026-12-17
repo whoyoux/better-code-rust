@@ -593,4 +593,16 @@ messages! {
         en: "{shell} could not be started: {error}",
         pl: "Nie udało się uruchomić {shell}: {error}",
     }
+
+    // devices.rs
+    xcode_missing => { en: "Xcode is not installed.", pl: "Xcode nie jest zainstalowany." }
+    device_unknown => { en: "Xcode does not know this simulator.", pl: "Xcode nie zna tego symulatora." }
+    simctl_timeout => {
+        en: "Xcode did not answer in time.",
+        pl: "Xcode nie odpowiedział na czas.",
+    }
+    screenshot_failed => {
+        en: "Xcode did not return a screenshot.",
+        pl: "Xcode nie zwrócił zrzutu ekranu.",
+    }
 }

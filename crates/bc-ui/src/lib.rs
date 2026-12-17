@@ -7,6 +7,7 @@ mod closing;
 mod code;
 mod cut;
 mod desktop;
+mod devices;
 mod diff;
 mod drafts;
 mod editor;
@@ -142,6 +143,8 @@ pub struct Startup {
     pub color_mode: ColorMode,
     /// Width of the file panel, when the user changed it.
     pub files_width: Option<u32>,
+    /// Simulated devices for the card beside the files; `None` hides it.
+    pub devices: Option<std::sync::Arc<dyn bc_devices::Devices>>,
     /// The update coordinator and the mode setting (DSK-03).
     pub updates: AppUpdates,
     /// Commit a trial migration after GPUI draws the first frame.
@@ -218,6 +221,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             ]);
             // After the keys of the window: of two equal bindings the later one wins.
             terminal::install(cx);
+            devices::install(cx);
             if cfg!(target_os = "macos") {
                 menus::install(cx);
             }
@@ -1119,6 +1123,8 @@ struct Workspace {
     files_width: f32,
     files_edge: files::EdgeDrag,
     side: subagents::Side,
+    /// Takes the place and the width of the file panel.
+    device: devices::Card,
     terminal: terminal::Dock,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
@@ -1326,6 +1332,7 @@ impl Workspace {
                 .map_or(files::WIDTH, |width| width as f32),
             files_edge: files::EdgeDrag::default(),
             side: Default::default(),
+            device: devices::Card::new(startup.devices),
             terminal: Default::default(),
             color_mode: startup.color_mode,
             notices: notices::Notices::new(startup.notifications, startup.save_notifications),
@@ -1909,6 +1916,7 @@ impl Workspace {
         }
         self.files_open = !self.files_open;
         self.files_in_front();
+        self.device.close();
         if !self.files_open
             && let Some(panel) = &self.files
         {
@@ -1982,6 +1990,7 @@ impl Workspace {
         cx.subscribe(&panel, |this, panel, _: &files::Attention, cx| {
             this.files_open = true;
             this.files_in_front();
+            this.device.close();
             panel.update(cx, |panel, cx| panel.set_hidden(false, cx));
             this.settings.setup = None;
             this.settings_open = false;

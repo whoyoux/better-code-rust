@@ -54,7 +54,13 @@ gpui_kit::assets::icon_assets!(
         ChevronUp,
         Bot,
         Maximize2,
-        CornerLeftUp
+        CornerLeftUp,
+        Smartphone,
+        Tablet,
+        House,
+        Camera,
+        RotateCcwSquare,
+        Power
     ]
 );
 

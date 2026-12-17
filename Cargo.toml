@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.dependencies]
 bc-core = { path = "crates/bc-core" }
+bc-devices = { path = "crates/bc-devices" }
 bc-engine = { path = "crates/bc-engine" }
 bc-platform = { path = "crates/bc-platform" }
 bc-agent = { path = "crates/bc-agent" }

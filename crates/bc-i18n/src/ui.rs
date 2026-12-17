@@ -1176,6 +1176,71 @@ messages! {
         en: "The shell ended with code {code}.",
         pl: "Powłoka zakończyła działanie z kodem {code}.",
     }
+    // devices.rs
+    device => { en: "Device", pl: "Urządzenie" }
+    device_tip => { en: "Device: iOS simulators", pl: "Urządzenie: symulatory iOS" }
+    devices_back => { en: "Back to the devices", pl: "Wróć do listy urządzeń" }
+    device_home => { en: "Home screen", pl: "Ekran główny" }
+    device_rotate => { en: "Rotate left", pl: "Obróć w lewo" }
+    device_screenshot => { en: "Copy a screenshot", pl: "Kopiuj zrzut ekranu" }
+    device_shut_down => { en: "Shut down", pl: "Wyłącz" }
+    device_start => { en: "Start", pl: "Uruchom" }
+    device_show => { en: "Show", pl: "Pokaż" }
+    device_off => { en: "Off", pl: "Wyłączony" }
+    device_on => { en: "Running", pl: "Uruchomiony" }
+    device_starting => { en: "Starting…", pl: "Uruchamianie…" }
+    device_stopping => { en: "Shutting down…", pl: "Wyłączanie…" }
+    device_connecting => { en: "Connecting…", pl: "Łączenie…" }
+    device_dark => { en: "Waiting for the picture…", pl: "Oczekiwanie na obraz…" }
+    device_shut_down_question(name) => {
+        en: "Shut down {name}? Everything running on it ends, also what Xcode or another program started.",
+        pl: "Wyłączyć {name}? Wszystko, co na nim działa, zakończy się, także to, co uruchomił Xcode lub inny program.",
+    }
+    device_copied => {
+        en: "Screenshot copied. You can paste it into a message.",
+        pl: "Zrzut skopiowany. Możesz wkleić go do wiadomości.",
+    }
+    device_again => { en: "Connect again", pl: "Połącz ponownie" }
+    device_crashed => {
+        en: "The connection to the simulator stopped working. The simulator and Better Code keep running.",
+        pl: "Połączenie z symulatorem przestało działać. Symulator i Better Code działają dalej.",
+    }
+    device_changed => {
+        en: "This version of Xcode works differently than Better Code expects. For now open the simulator from Xcode, and update Better Code.",
+        pl: "Ta wersja Xcode działa inaczej, niż oczekuje Better Code. Na razie otwórz symulator z Xcode i zaktualizuj Better Code.",
+    }
+    device_gone => {
+        en: "The simulator is no longer running.",
+        pl: "Symulator nie jest już uruchomiony.",
+    }
+    device_no_graphics => {
+        en: "This Mac does not support Metal, which is needed to show the simulator.",
+        pl: "Ten Mac nie obsługuje Metal, a bez tego nie można pokazać symulatora.",
+    }
+    device_no_touch => {
+        en: "Clicks do not reach the simulator. Go back to the list and show it again.",
+        pl: "Kliknięcia nie docierają do symulatora. Wróć do listy i pokaż go ponownie.",
+    }
+    device_no_keyboard => {
+        en: "The keyboard does not work in this connection. Use the one on the device screen.",
+        pl: "Klawiatura nie działa w tym połączeniu. Użyj klawiatury na ekranie urządzenia.",
+    }
+    device_no_rotation => {
+        en: "This simulator cannot be rotated.",
+        pl: "Tego symulatora nie można obrócić.",
+    }
+    xcode_needed => { en: "Xcode is needed", pl: "Potrzebny jest Xcode" }
+    xcode_steps => {
+        en: "iOS simulators come with Xcode; the command line tools are not enough. Install Xcode from the App Store, open it once and let it install the iOS platform. Then come back here.",
+        pl: "Symulatory iOS są częścią Xcode, a same narzędzia wiersza poleceń nie wystarczą. Zainstaluj Xcode z App Store, otwórz go raz i pozwól zainstalować platformę iOS. Potem wróć tutaj.",
+    }
+    xcode_get => { en: "Open the App Store", pl: "Otwórz App Store" }
+    no_simulators => { en: "No iPhone or iPad simulators", pl: "Brak symulatorów iPhone’a i iPada" }
+    no_simulators_steps => {
+        en: "In Xcode, open Settings → Components and install an iOS platform. Xcode adds the simulators by itself.",
+        pl: "W Xcode otwórz Settings → Components i zainstaluj platformę iOS. Xcode sam doda symulatory.",
+    }
+    xcode_error => { en: "Xcode reported an error", pl: "Xcode zgłosił błąd" }
     files_mac => { en: "Files (⌘⇧E)", pl: "Pliki (⌘⇧E)" }
     files_ctrl => { en: "Files (Ctrl+Shift+E)", pl: "Pliki (Ctrl+Shift+E)" }
     add_to_queue => { en: "Add to queue", pl: "Dodaj do kolejki" }

@@ -73,6 +73,7 @@
 //!
 //! `BC_UI_CONVERSATION` opens conversations of subagents, see
 //! `visual/conversation.rs`.
+//! `BC_UI_DEVICE` shows simulators in the right panel, see `visual/device.rs`.
 //!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
@@ -106,6 +107,7 @@ mod code;
 mod conversation;
 mod cut;
 mod desktop;
+mod device;
 mod drafts;
 mod edge;
 mod edit;
@@ -545,6 +547,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_KEYS").is_some() {
             keys::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_DEVICE").is_some() {
+            device::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_TERMINAL").is_some() {
