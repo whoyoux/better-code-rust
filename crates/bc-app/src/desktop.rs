@@ -11,7 +11,7 @@ const KEY: &str = "desktop_shortcut";
 /// Whether to ask now. The question waits for an answer also after a restart,
 /// and never comes back once it has one. Who only updates is not asked.
 fn pending(config: &Path, first_run: bool) -> Result<bool> {
-    let settings = crate::themes::read_settings(config)?;
+    let settings = crate::settings::raw(config)?;
     let saved = settings
         .as_ref()
         .and_then(|settings| settings.get(KEY)?.as_str());
@@ -27,7 +27,7 @@ fn pending(config: &Path, first_run: bool) -> Result<bool> {
 }
 
 fn save(config: &Path, state: &str) -> Result<()> {
-    crate::themes::update_settings(config, |settings| {
+    crate::settings::update(config, |settings| {
         settings[KEY] = state.into();
         Ok(())
     })

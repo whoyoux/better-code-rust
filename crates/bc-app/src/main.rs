@@ -9,8 +9,8 @@ use std::{path::PathBuf, sync::Arc};
 use tracing::{error, info, warn};
 
 mod desktop;
+mod settings;
 mod themes;
-mod update_mode;
 
 fn main() -> anyhow::Result<()> {
     // Velopack's install and uninstall hooks may exit here, before any window
@@ -194,27 +194,35 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
                 })
         }) as Box<dyn FnOnce() -> Result<(), bc_ui::StartupFailure>>
     });
-    let themes = bc_platform::config_dir()
-        .and_then(|dir| themes::load(&dir))
-        .unwrap_or_else(|error| {
-            warn!(event = "theme.not_loaded", kind = class(&error));
-            warning.get_or_insert(t::theme_not_loaded(&error));
-            bc_theme::ThemeStore::new()
-        });
-    let theme_files = bc_platform::config_dir().ok().map(|dir| {
+    let config = bc_platform::config_dir().ok();
+    let settings = match config.as_deref().map(settings::read) {
+        None => settings::Settings::default(),
+        Some(Ok(settings)) => settings,
+        Some(Err(error)) => {
+            warn!(event = "settings.not_read", kind = class(&error));
+            warning.get_or_insert(t::settings_not_read(&error));
+            settings::Settings::default()
+        }
+    };
+    bc_i18n::set_lang(settings.language.unwrap_or_default());
+    let (themes, theme_problems) = match &config {
+        Some(dir) => themes::load(dir, &settings),
+        None => Default::default(),
+    };
+    if let Some(problem) = settings.problems.iter().chain(&theme_problems).next() {
+        warn!(event = "settings.wrong_field");
+        warning.get_or_insert_with(|| problem.clone());
+    }
+    if let Some(dir) = &config
+        && let Err(error) = settings::write_schemas(dir, &themes)
+    {
+        // Only editors miss them.
+        warn!(event = "settings.no_schema", kind = class(&error));
+    }
+    let theme_files = config.clone().map(|dir| {
         std::sync::Arc::new(themes::ConfigThemes(dir)) as std::sync::Arc<dyn bc_ui::ThemeFiles>
     });
-    let config = bc_platform::config_dir().ok();
-    let mode = config
-        .as_deref()
-        .map(update_mode::load)
-        .transpose()
-        .unwrap_or_else(|error| {
-            warn!(event = "settings.not_read", kind = class(&error));
-            warning.get_or_insert(t::update_settings(&error));
-            None
-        })
-        .unwrap_or_default();
+    let mode = settings.update_mode.unwrap_or_default();
     let coordinator = if sqlite.is_some() {
         bc_platform::updates::start(version, mode, runtime.handle())
     } else {
@@ -222,7 +230,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
     };
     let save_language = config.clone().map(|dir| {
         std::sync::Arc::new(move |lang| {
-            themes::save_language(&dir, lang).map_err(|error| format!("{error:#}"))
+            settings::save_language(&dir, lang).map_err(|error| format!("{error:#}"))
         }) as bc_ui::SaveLanguage
     });
     let desktop = config
@@ -233,7 +241,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
         version,
         save_mode: config.map(|dir| {
             std::sync::Arc::new(move |mode| {
-                update_mode::save(&dir, mode).map_err(|error| format!("{error:#}"))
+                settings::save_update_mode(&dir, mode).map_err(|error| format!("{error:#}"))
             }) as bc_ui::SaveMode
         }),
     };

@@ -1,13 +1,14 @@
-//! Read the user's configuration before launching GPUI, never from a project.
+//! The theme files in the user's configuration folder, never in a project, and
+//! the choice among them in `settings.json`.
+use crate::settings::{self, MAX_FILE_BYTES, Settings, read_up_to, write};
 use anyhow::{Context, Result, ensure};
 use bc_i18n::app as t;
-use bc_theme::{Appearance, Json, Overrides, Source, ThemeStore, vscode};
+use bc_theme::{Appearance, Source, ThemeStore, vscode};
 use bc_ui::{ImportedTheme, Reloaded, ThemeFiles};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_THEMES: usize = 128;
 /// The largest theme of VS Code has about 100 KB.
 const MAX_VSCODE_BYTES: u64 = 1024 * 1024;
@@ -16,20 +17,6 @@ const MAX_INCLUDES: usize = 8;
 fn read(path: &Path) -> Result<String> {
     let text = read_up_to(path, MAX_FILE_BYTES)?;
     text.with_context(t::file_over_limit)
-}
-
-/// `None` when the file is larger.
-fn read_up_to(path: &Path, most: u64) -> Result<Option<String>> {
-    let mut buffer = Vec::new();
-    fs::File::open(path)?
-        .take(most + 1)
-        .read_to_end(&mut buffer)?;
-    if buffer.len() as u64 > most {
-        return Ok(None);
-    }
-    Ok(Some(
-        String::from_utf8(buffer).map_err(|_| anyhow::anyhow!(t::file_not_text()))?,
-    ))
 }
 
 /// The chosen file of a VS Code theme and the files it includes, one after
@@ -102,7 +89,10 @@ pub fn import(config: &Path, current: ThemeStore, file: &Path) -> Result<Importe
     fs::create_dir_all(&folder)?;
     let path = folder.join(&saved);
     let before = fs::read(&path).ok();
-    write(&folder, &path, theme.json.as_bytes())?;
+    // For an editor, should the user change the colors by hand.
+    let mut json = bc_theme::parse_json(&saved, &theme.json)?;
+    json["$schema"] = "../theme.schema.json".into();
+    write(&folder, &path, format!("{json:#}\n").as_bytes())?;
     if let Err(error) = save_selection(config, theme.appearance, &theme.id) {
         // The old choice stays, and so does what it was made of.
         let _ = match before {
@@ -116,16 +106,6 @@ pub fn import(config: &Path, current: ThemeStore, file: &Path) -> Result<Importe
         appearance: theme.appearance,
         name: theme.name,
     })
-}
-
-/// Replaces `path` in one step.
-fn write(folder: &Path, path: &Path, text: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    file.write_all(text)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
-    Ok(())
 }
 
 /// Reads every theme file. A file that cannot be read is reported and left
@@ -168,161 +148,67 @@ fn collect_sources(config: &Path) -> (Vec<Source>, Vec<String>, bool) {
     (files, problems, true)
 }
 
-/// `settings.json` as an object, or `None` when the file does not exist.
-pub(crate) fn read_settings(config: &Path) -> Result<Option<Json>> {
-    let path = config.join("settings.json");
-    match fs::symlink_metadata(&path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        other => ensure!(other?.is_file(), t::settings_not_file()),
+/// The themes for the first window. A broken theme file is a problem only when
+/// a theme is chosen; otherwise Settings → Appearance reports it on reload.
+pub fn load(config: &Path, settings: &Settings) -> (ThemeStore, Vec<String>) {
+    let (themes, mut problems) = apply(config, settings, ThemeStore::new());
+    if settings.dark.is_none() && settings.light.is_none() {
+        problems.clear();
     }
-    let settings = bc_theme::parse_json("settings.json", &read(&path)?)?;
-    ensure!(settings.is_object(), t::settings_not_object());
-    Ok(Some(settings))
-}
-
-fn overrides(settings: &Json) -> Result<Overrides> {
-    match settings.get("theme_overrides") {
-        None => Ok(Overrides::default()),
-        Some(value) => Overrides::from_value(value).map_err(|errors| {
-            errors
-                .into_iter()
-                .next()
-                .map(anyhow::Error::new)
-                .unwrap_or_else(|| anyhow::anyhow!(t::bad_overrides()))
-        }),
-    }
-}
-
-/// Reads the theme files even when nothing is chosen yet, so that the picker
-/// lists them. A broken file only stops the start when a theme is chosen;
-/// otherwise Settings → Appearance reports it on reload.
-pub fn load(config: &Path) -> Result<ThemeStore> {
-    let mut themes = ThemeStore::new();
-    let settings = read_settings(config)?;
-    let selected = settings.as_ref().and_then(|settings| settings.get("theme"));
-    if let Some(selected) = selected {
-        ensure!(selected.is_object(), t::theme_not_object());
-    }
-    let (files, issues, _) = collect_sources(config);
-    if selected.is_some()
-        && let Some(issue) = issues.into_iter().next()
-    {
-        anyhow::bail!(issue);
-    }
-    let problems = themes.reload(files);
-    if let Some(selected) = selected {
-        for (slot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-            if let Some(value) = selected.get(slot) {
-                let id = value.as_str().with_context(|| t::theme_id_missing(slot))?;
-                if let Err(error) = themes.select(appearance, id) {
-                    return match problems.first() {
-                        Some(problem) => {
-                            Err(anyhow::Error::new(error).context(problem.to_string()))
-                        }
-                        None => Err(error.into()),
-                    };
-                }
-            }
-        }
-    }
-    if let Some(settings) = &settings
-        && settings.get("theme_overrides").is_some()
-    {
-        themes.set_overrides(overrides(settings)?);
-    }
-    Ok(themes)
+    (themes, problems)
 }
 
 /// Applies `settings.json` and the theme files to `current`. Whatever is
 /// broken is reported, and the last good palette and selection stay.
 pub fn reload(config: &Path, current: ThemeStore) -> (ThemeStore, Vec<String>) {
+    match settings::read(config) {
+        Ok(settings) => {
+            let (themes, mut problems) = apply(config, &settings, current);
+            problems.extend(settings.problems);
+            (themes, problems)
+        }
+        Err(error) => {
+            // The theme files do not depend on it.
+            let mut themes = current;
+            let (files, mut problems, readable) = collect_sources(config);
+            if readable {
+                problems.extend(themes.reload(files).iter().map(ToString::to_string));
+            }
+            problems.push(format!("{error:#}"));
+            (themes, problems)
+        }
+    }
+}
+
+fn apply(config: &Path, settings: &Settings, current: ThemeStore) -> (ThemeStore, Vec<String>) {
     let mut themes = current;
     let (files, mut problems, readable) = collect_sources(config);
     if readable {
         problems.extend(themes.reload(files).iter().map(ToString::to_string));
     }
-    let settings = match read_settings(config) {
-        Ok(settings) => match settings {
-            Some(settings) => settings,
-            None => return (themes, problems),
-        },
-        Err(err) => {
-            problems.push(format!("{err:#}"));
-            return (themes, problems);
+    for (slot, appearance, chosen) in [
+        ("dark", Appearance::Dark, &settings.dark),
+        ("light", Appearance::Light, &settings.light),
+    ] {
+        if let Some(id) = chosen
+            && let Err(problem) = themes.select(appearance, id)
+        {
+            problems.push(format!("settings.json: theme.{slot}: {problem}"));
         }
-    };
-    match settings.get("theme") {
-        None => {}
-        Some(selected) if selected.is_object() => {
-            for (slot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-                let Some(value) = selected.get(slot) else {
-                    continue;
-                };
-                match value.as_str() {
-                    Some(id) => {
-                        if let Err(problem) = themes.select(appearance, id) {
-                            problems.push(format!("settings.json: theme.{slot}: {problem}"));
-                        }
-                    }
-                    None => problems.push(t::theme_id_expected(slot)),
-                }
-            }
-        }
-        Some(_) => problems.push(t::theme_field_not_object().into()),
     }
-    match overrides(&settings) {
-        Ok(overrides) => themes.set_overrides(overrides),
-        Err(err) => problems.push(format!("settings.json: {err:#}")),
+    if let Some(overrides) = &settings.overrides {
+        themes.set_overrides(overrides.clone());
     }
     (themes, problems)
 }
 
-/// Changes `settings.json` and keeps every other field. The file is replaced
-/// in one step, a file that cannot be read is never overwritten, and changes
-/// from different settings wait for each other.
-pub(crate) fn update_settings(
-    config: &Path,
-    change: impl FnOnce(&mut Json) -> Result<()>,
-) -> Result<()> {
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(config)?;
-    let mut settings = match read_settings(config)? {
-        Some(settings) => settings,
-        None => bc_theme::parse_json("settings.json", "{}")?,
-    };
-    change(&mut settings)?;
-    write(
-        config,
-        &config.join("settings.json"),
-        format!("{settings:#}\n").as_bytes(),
-    )
-}
-
-/// Stores the language read by `bc_platform::saved_language`.
-pub fn save_language(config: &Path, lang: bc_i18n::Lang) -> Result<()> {
-    update_settings(config, |settings| {
-        settings["language"] = lang.code().into();
-        Ok(())
-    })
-}
-
 /// Stores the choice for one appearance.
 pub fn save_selection(config: &Path, appearance: Appearance, id: &str) -> Result<()> {
-    update_settings(config, |settings| {
-        if let Some(selected) = settings.get("theme") {
-            ensure!(
-                selected.is_object() || selected.is_null(),
-                t::theme_not_object()
-            );
-        }
-        let slot = match appearance {
-            Appearance::Dark => "dark",
-            Appearance::Light => "light",
-        };
-        settings["theme"][slot] = id.into();
-        Ok(())
-    })
+    let slot = match appearance {
+        Appearance::Dark => "dark",
+        Appearance::Light => "light",
+    };
+    settings::set(config, "theme", slot, id.into())
 }
 
 /// What Settings → Appearance asks of the files in the configuration folder.
@@ -348,21 +234,15 @@ mod tests {
     use super::*;
     use bc_theme::Token;
 
-    #[test]
-    fn saves_the_language_and_keeps_other_settings() -> Result<()> {
-        let config = tempfile::tempdir()?;
-        let path = config.path().join("settings.json");
-        fs::write(&path, r#"{"theme":{"dark":"builtin.dark"}}"#)?;
-        for lang in [bc_i18n::Lang::Polish, bc_i18n::Lang::English] {
-            save_language(config.path(), lang)?;
-            let saved = bc_theme::parse_json("t", &fs::read_to_string(&path)?)?;
-            assert_eq!(saved["language"], lang.code());
-            assert_eq!(saved["theme"]["dark"], "builtin.dark");
-        }
-        fs::write(&path, "{broken")?;
-        assert!(save_language(config.path(), bc_i18n::Lang::Polish).is_err());
-        assert_eq!(fs::read_to_string(&path)?, "{broken");
-        Ok(())
+    /// As at the start of the application; nothing may be wrong.
+    fn load(config: &Path) -> Result<ThemeStore> {
+        let settings = settings::read(config)?;
+        let (themes, problems) = super::load(config, &settings);
+        ensure!(
+            problems.is_empty() && settings.problems.is_empty(),
+            "{problems:?}"
+        );
+        Ok(themes)
     }
 
     #[test]
@@ -415,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_selection_and_oversized_input() -> Result<()> {
+    fn reports_a_wrong_selection_and_a_repeated_field() -> Result<()> {
         let config = tempfile::tempdir()?;
         let path = config.path().join("settings.json");
         fs::write(&path, r#"{"theme":{"dark":"builtin.light"}}"#)?;
@@ -424,8 +304,6 @@ mod tests {
             &path,
             r##"{"theme_overrides":{"ring":"#fff","ring":"#aaa"}}"##,
         )?;
-        assert!(load(config.path()).is_err());
-        fs::write(path, " ".repeat(MAX_FILE_BYTES as usize) + "{}")?;
         assert!(load(config.path()).is_err());
         Ok(())
     }

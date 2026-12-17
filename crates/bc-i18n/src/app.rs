@@ -28,14 +28,6 @@ messages! {
         pl: "Nie udało się potwierdzić aktualizacji.",
     }
     close_first => { en: " Close this window first.", pl: " Najpierw zamknij to okno." }
-    theme_not_loaded(error) => {
-        en: "The theme could not be loaded. {error:#}",
-        pl: "Nie udało się wczytać motywu. {error:#}",
-    }
-    update_settings(error) => {
-        en: "Update settings: {error:#}",
-        pl: "Ustawienia aktualizacji: {error:#}",
-    }
     update_not_handed(error) => {
         en: "The update could not be handed over: {error:#}",
         pl: "Nie udało się przekazać aktualizacji: {error:#}",
@@ -99,6 +91,18 @@ messages! {
         en: "themes: More than 128 themes.",
         pl: "themes: Przekroczono limit 128 motywów.",
     }
+    settings_not_read(error) => {
+        en: "The settings could not be read, so the defaults apply. {error:#}",
+        pl: "Nie udało się wczytać ustawień, więc działają domyślne. {error:#}",
+    }
+    object_expected => { en: "The field must contain an object.", pl: "Pole musi zawierać obiekt." }
+    text_expected => { en: "The field must contain text.", pl: "Pole musi zawierać tekst." }
+    one_of_expected(names) => { en: "Expected one of: {names}.", pl: "Oczekiwano jednej z wartości: {names}." }
+    version_expected(version) => { en: "Expected {version}.", pl: "Oczekiwano {version}." }
+    settings_newer(version) => {
+        en: "A newer Better Code uses version {version}. Fields unknown to this one are kept but have no effect.",
+        pl: "Wersji {version} używa nowszy Better Code. Pola nieznane tej wersji zostają w pliku, ale nie działają.",
+    }
     settings_not_file => {
         en: "settings.json must be a regular file.",
         pl: "Oczekiwano pliku settings.json.",
@@ -107,31 +111,5 @@ messages! {
         en: "settings.json must contain an object.",
         pl: "settings.json musi zawierać obiekt.",
     }
-    bad_overrides => { en: "Invalid field theme_overrides.", pl: "Błędne pole theme_overrides." }
-    theme_not_object => {
-        en: "The field theme must contain an object.",
-        pl: "Pole theme musi zawierać obiekt.",
-    }
-    theme_id_missing(slot) => {
-        en: "No identifier in theme.{slot}",
-        pl: "Brak identyfikatora theme.{slot}",
-    }
-    theme_id_expected(slot) => {
-        en: "settings.json: theme.{slot}: Expected a theme identifier.",
-        pl: "settings.json: theme.{slot}: Oczekiwano identyfikatora motywu.",
-    }
-    theme_field_not_object => {
-        en: "settings.json: theme: The field must contain an object.",
-        pl: "settings.json: theme: Pole musi zawierać obiekt.",
-    }
 
-    // update_mode.rs
-    updates_not_object => {
-        en: "The field updates must contain an object.",
-        pl: "Pole updates musi zawierać obiekt.",
-    }
-    update_mode_invalid => {
-        en: "updates.mode: expected automatic, notify or manual.",
-        pl: "updates.mode: oczekiwano automatic, notify lub manual.",
-    }
 }
