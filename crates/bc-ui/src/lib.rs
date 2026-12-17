@@ -1909,7 +1909,7 @@ impl Workspace {
     }
 
     fn toggle_files(&mut self, cx: &mut Context<Self>) {
-        if self.files_open && self.card().is_some() {
+        if self.files_open && (self.card().is_some() || self.listing()) {
             // Behind the card: brought to the front first.
             self.files_in_front();
             return cx.notify();

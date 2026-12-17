@@ -236,6 +236,61 @@ createInterface({ input: process.stdin }).on("line", line => {
         } });
         return;
       }
+      // "Crowd" starts twenty subagents in three levels: five modules, each
+      // with tests and docs, and fixtures under the tests. Three of them do not
+      // allow Stop (Module 5, Module 2 docs, Module 3 fixtures), one finishes
+      // (Module 1 tests) and one fails (Module 4 docs). The main turn ends at
+      // once, so they work between turns; "Crowd and wait" keeps it open.
+      // A `session/cancel` of one subagent ends that one only.
+      if (prompt.startsWith("Crowd") && subagents) {
+        say("message", "I will start twenty subagents.");
+        const all = {};
+        const start = (title, parent, cancel = true) => {
+          const child = `child-${Object.keys(children).length + 1}`;
+          children[child] = { parent, title, said: "", cancel };
+          const report = rest => childUpdate(parent ?? sessionId, { sessionUpdate: "subagent_update", sessionId: child, ...rest });
+          report({ title, description: `Works on ${title}.`, ...(cancel && { capabilities: { cancel: {} } }), state: { state: "running" } });
+          childUpdate(child, { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", status: "in_progress",
+            title: `cargo test -p ${title.toLowerCase().replaceAll(" ", "_")}` });
+          all[child] = (stopReason, error) => {
+            children[child].ended = true;
+            report({ state: { state: "idle", stopReason, ...(error && { error: { code: -32603, message: error } }) } });
+          };
+          return child;
+        };
+        const ends = {};
+        for (let n = 1; n <= 5; n++) {
+          const top = start(`Module ${n}`, undefined, n !== 5);
+          const tests = start(`Module ${n} tests`, top);
+          const docs = start(`Module ${n} docs`, top, n !== 2);
+          const fixtures = start(`Module ${n} fixtures`, tests);
+          if (n === 3) {
+            children[fixtures].cancel = false;
+            childUpdate(tests, { sessionUpdate: "subagent_update", sessionId: fixtures, capabilities: null });
+          }
+          if (n === 1) ends[tests] = ["end_turn"];
+          if (n === 4) ends[docs] = ["error", "The model is overloaded. Try again later."];
+        }
+        for (const [child, [reason, error]] of Object.entries(ends)) {
+          if (reason === "end_turn") {
+            children[child].said = "All tests pass.";
+            childUpdate(child, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All tests pass." } });
+          }
+          all[child](reason, error);
+        }
+        stopChild = session => {
+          if (session !== sessionId) return children[session]?.cancel && !children[session].ended && all[session]("cancelled");
+          for (const [child, end] of Object.entries(all)) if (!children[child].ended) end("cancelled");
+          pending = undefined;
+        };
+        save();
+        if (prompt === "Crowd and wait") {
+          pending = id;
+          return;
+        }
+        say("message", "They work on their own now.");
+        return reply(id, { stopReason: "end_turn" });
+      }
       // "Inspect" starts one subagent with everything a conversation can have:
       // a task, reasoning, tools, a change, text, a subagent of its own that
       // goes on telling, and a permission that ends the work. After a load the
@@ -411,6 +466,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       } });
     }
     case "session/cancel":
+      appendFileSync(join(process.env.BETTER_CODE_DATA_DIR, "cancel.log"), params.sessionId + "\n");
       if (params.sessionId !== sessionId) return stopChild?.(params.sessionId);
       if (pending === undefined) throw Error("No pending prompt");
       {

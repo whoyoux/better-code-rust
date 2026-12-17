@@ -16,6 +16,7 @@ use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use std::cell::OnceCell;
 
 mod conversation;
+mod panel;
 
 use conversation::Conversation;
 pub(super) use conversation::Side;
@@ -34,6 +35,11 @@ pub(super) struct Rows {
     card: Option<SubagentId>,
     /// The one in place of the chat.
     main: Option<SubagentId>,
+    /// The panel of all of them is one of the tabs on the right side.
+    list: bool,
+    /// And it is in front of the others.
+    list_front: bool,
+    list_scroll: ScrollHandle,
 }
 
 struct Row {
@@ -54,6 +60,12 @@ struct Row {
     said: Option<usize>,
     /// How much its parent had said when it was started, if known.
     under: Option<usize>,
+    /// Of its line in the panel.
+    listed: OnceCell<FocusHandle>,
+    /// Those that it started are hidden in the panel.
+    closed: bool,
+    /// When the user asked to stop it. Another try is possible after a while.
+    stopping: Option<Millis>,
 }
 
 enum Detail {
@@ -108,6 +120,9 @@ impl Row {
             open: OnceCell::new(),
             said: None,
             under: None,
+            listed: OnceCell::new(),
+            closed: false,
+            stopping: None,
         }
     }
 
@@ -317,6 +332,8 @@ impl Rows {
                 known.stored.answer_end = row.stored.answer_end;
             }
             (known.detail, known.place, known.folded) = (row.detail, row.place, row.folded);
+            known.listed = row.listed;
+            (known.closed, known.stopping) = (row.closed, row.stopping);
         }
     }
 
@@ -333,6 +350,7 @@ impl Rows {
         if let Some(row) = self.get_mut(&info.id) {
             if info.state.working() && !row.stored.info.state.working() {
                 row.detail = None;
+                row.stopping = None;
             }
             row.stored.update(info, at);
             return false;

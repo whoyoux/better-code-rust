@@ -205,6 +205,49 @@ messages! {
     subagent_saved => { en: "Saved here", pl: "Zapis tutaj" }
     subagent_told => { en: "From the agent", pl: "Według agenta" }
     subagent_answer_in_chat => { en: "Answer in the main conversation.", pl: "Odpowiedz w głównej rozmowie." }
+    subagents_panel => { en: "Subagents", pl: "Subagenci" }
+    subagents_panel_none => { en: "This conversation has no subagents.", pl: "Ta rozmowa nie ma subagentów." }
+    subagents_all => { en: "All subagents", pl: "Wszyscy subagenci" }
+    subagents_working(count) => plural {
+        en: ["{count} working", "{count} working"],
+        pl: ["{count} pracuje", "{count} pracuje", "{count} pracuje"],
+    }
+    subagents_waiting(count) => plural {
+        en: ["{count} waiting", "{count} waiting"],
+        pl: ["{count} czeka", "{count} czeka", "{count} czeka"],
+    }
+    subagents_done(count) => plural {
+        en: ["{count} done", "{count} done"],
+        pl: ["{count} gotowy", "{count} gotowych", "{count} gotowych"],
+    }
+    subagents_stopped(count) => plural {
+        en: ["{count} stopped", "{count} stopped"],
+        pl: ["{count} zatrzymany", "{count} zatrzymanych", "{count} zatrzymanych"],
+    }
+    subagents_failed(count) => plural {
+        en: ["{count} failed", "{count} failed"],
+        pl: ["{count} z błędem", "{count} z błędem", "{count} z błędem"],
+    }
+    subagents_interrupted(count) => plural {
+        en: ["{count} interrupted", "{count} interrupted"],
+        pl: ["{count} przerwany", "{count} przerwanych", "{count} przerwanych"],
+    }
+    subagents_idle(count) => plural {
+        en: ["{count} idle", "{count} idle"],
+        pl: ["{count} bezczynny", "{count} bezczynnych", "{count} bezczynnych"],
+    }
+    subagents_unknown(count) => plural {
+        en: ["{count} unconfirmed", "{count} unconfirmed"],
+        pl: ["{count} o nieznanym stanie", "{count} o nieznanym stanie", "{count} o nieznanym stanie"],
+    }
+    subagent_stop_named(name) => { en: "Stop {name}", pl: "Zatrzymaj {name}" }
+    subagent_stopping => { en: "Stopping…", pl: "Zatrzymywanie…" }
+    subagent_stop_failed(name, error) => {
+        en: "Could not stop {name}: {error}",
+        pl: "Nie udało się zatrzymać subagenta {name}: {error}",
+    }
+    subagent_fold(name) => { en: "Collapse {name}", pl: "Zwiń {name}" }
+    subagent_unfold(name) => { en: "Expand {name}", pl: "Rozwiń {name}" }
     side_files => { en: "Files", pl: "Pliki" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
 
