@@ -32,7 +32,7 @@ use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Command, Content, Event, Launcher, PermissionKind, PermissionOption,
     PermissionRequest, Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
-    question::AgentQuestion,
+    SubagentActivity, SubagentId, question::AgentQuestion,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -107,10 +107,11 @@ mod keepalive;
 mod options;
 mod patch;
 mod question;
+mod sessions;
 mod transcript;
 mod usage;
 use options::{Live, Shared};
-use transcript::Transcript;
+use sessions::{Sessions, Until};
 
 pub struct AcpDriver(pub Arc<dyn Launcher>);
 
@@ -182,19 +183,25 @@ fn permission_options(request: &RequestPermissionRequest) -> Vec<PermissionOptio
         .collect()
 }
 
-/// Waits for the user's answer. `None` after Stop, the end of the turn or when
-/// the agent withdraws the request: ACP wants an answer to each of them too.
+/// Waits for the user's answer. `None` when nobody needs it any more (see
+/// [`Until`]) or the agent withdraws the request: ACP wants an answer to each
+/// of them too.
 async fn decide<T>(
     answer: oneshot::Receiver<T>,
     mut turn: watch::Receiver<Option<Turn>>,
     run: RunId,
+    until: Until,
     withdrawn: acp::RequestCancellation,
 ) -> Option<T> {
-    let over = turn.wait_for(|turn| {
-        !turn
-            .as_ref()
-            .is_some_and(|turn| turn.run == run && !turn.cancelled)
-    });
+    let over = async {
+        match until {
+            Until::Turn => {
+                let of_run = |turn: &Turn| turn.run == run && !turn.cancelled;
+                let _ = turn.wait_for(|t| !t.as_ref().is_some_and(of_run)).await;
+            }
+            Until::Work(work) => work.cancelled().await,
+        }
+    };
     tokio::select! {
         biased;
         _ = over => None,
@@ -249,12 +256,17 @@ impl AgentDriver for AcpDriver {
             };
             let waiting = permissions.waiting.clone();
             let questions = permissions.clone();
-            let turns = Turns::new(std::sync::Mutex::new(Transcript::new(&cwd)));
-            let heard = turns.clone();
-            let asked = turns.clone();
+            let sessions = sessions::Shared::new(std::sync::Mutex::new(Sessions::new(
+                &cwd,
+                active.clone(),
+                profile.reports_subagents(),
+            )));
+            let heard = sessions.clone();
+            let asked = sessions.clone();
+            let questioned = sessions.clone();
             let attached = services::Attached::default();
             let services = Arc::new(services::Services::new(
-                active.clone(),
+                sessions.clone(),
                 cwd.clone(),
                 attached.clone(),
                 buffers,
@@ -269,72 +281,56 @@ impl AgentDriver for AcpDriver {
             let client = acp::Client
                 .v1()
                 .on_receive_notification(
-                    async move |note: SessionNotification, _cx| {
-                        if let SessionUpdate::AvailableCommandsUpdate(update) = note.update {
-                            // The first list can overtake the reply that names
-                            // the session, and there is only one here.
-                            let ours = settings_watch
+                    async move |mut note: SessionNotification, _cx| {
+                        let main = heard.lock().unwrap().is_main(&note.session_id);
+                        if main {
+                            let update = match note.update {
+                                SessionUpdate::AvailableCommandsUpdate(update) => {
+                                    // The first list can overtake the reply that names
+                                    // the session, and there is only one here.
+                                    let commands = options::commands(update.available_commands);
+                                    let _ = chunks.1.send(Event::Commands(commands)).await;
+                                    return Ok(());
+                                }
+                                update => update,
+                            };
+                            let setting = settings_watch
                                 .lock()
                                 .unwrap()
-                                .as_ref()
-                                .is_none_or(|live| live.session == note.session_id);
-                            if ours {
-                                let commands = options::commands(update.available_commands);
-                                let _ = chunks.1.send(Event::Commands(commands)).await;
+                                .as_mut()
+                                .filter(|live| live.session == note.session_id)
+                                .and_then(|live| Some((live.apply(&update)?, live.announced)));
+                            if let Some((event, announced)) = setting {
+                                // Before `Ready`, its options already carry this.
+                                if announced {
+                                    let _ = chunks.1.send(event).await;
+                                }
+                                return Ok(());
                             }
-                            return Ok(());
+                            if let SessionUpdate::UsageUpdate(update) = update {
+                                // Context changes can arrive between prompts. Ignore history
+                                // replay before session/load has completed.
+                                let turn = current(&chunks.0, &note.session_id);
+                                let opened =
+                                    settings_watch.lock().unwrap().as_ref().is_some_and(|live| {
+                                        live.announced && live.session == note.session_id
+                                    });
+                                if turn.is_some() {
+                                    chunks.0.send_modify(|_| {});
+                                }
+                                if turn.is_some() || opened {
+                                    let usage = Event::Usage(turn, usage::context(update));
+                                    let _ = chunks.1.send(usage).await;
+                                }
+                                return Ok(());
+                            }
+                            note.update = update;
                         }
-                        let setting = settings_watch
-                            .lock()
-                            .unwrap()
-                            .as_mut()
-                            .filter(|live| live.session == note.session_id)
-                            .and_then(|live| Some((live.apply(&note.update)?, live.announced)));
-                        if let Some((event, announced)) = setting {
-                            // Before `Ready`, its options already carry this.
-                            if announced {
-                                let _ = chunks.1.send(event).await;
-                            }
-                            return Ok(());
-                        }
-                        let Some(id) = current(&chunks.0, &note.session_id) else {
-                            // Context changes and autonomous activity can arrive between prompts.
-                            // Ignore history replay before session/load has completed.
-                            let opened =
-                                settings_watch.lock().unwrap().as_ref().is_some_and(|live| {
-                                    live.announced && live.session == note.session_id
-                                });
-                            if opened && let SessionUpdate::UsageUpdate(update) = note.update {
-                                let _ = chunks
-                                    .1
-                                    .send(Event::Usage(None, usage::context(update)))
-                                    .await;
-                            }
+                        let Some(told) = heard.lock().unwrap().hear(note) else {
                             return Ok(());
                         };
                         chunks.0.send_modify(|_| {});
-                        let event = {
-                            let mut turn = heard.lock().unwrap();
-                            match note.update {
-                                SessionUpdate::UsageUpdate(update) => {
-                                    Some(Event::Usage(Some(id), usage::context(update)))
-                                }
-                                SessionUpdate::AgentMessageChunk(chunk) => {
-                                    turn.text(chunk).map(|text| Event::Text(id, text))
-                                }
-                                SessionUpdate::AgentThoughtChunk(chunk) => turn
-                                    .thought(chunk)
-                                    .map(|(block, text)| Event::Thought(id, block, text)),
-                                SessionUpdate::ToolCall(call) => {
-                                    turn.start(call).map(|call| Event::Tool(id, call))
-                                }
-                                SessionUpdate::ToolCallUpdate(update) => {
-                                    turn.update(update).map(|call| Event::Tool(id, call))
-                                }
-                                _ => None,
-                            }
-                        };
-                        if let Some(event) = event {
+                        for event in told {
                             let _ = chunks.1.send(event).await;
                         }
                         Ok(())
@@ -350,10 +346,8 @@ impl AgentDriver for AcpDriver {
                 )
                 .on_receive_request(
                     async move |req: RequestPermissionRequest, responder, cx| {
-                        let live = permissions.active.borrow().as_ref().and_then(|turn| {
-                            (turn.session == req.session_id && !turn.cancelled).then_some(turn.run)
-                        });
-                        let Some(run) = live else {
+                        let asker = asked.lock().unwrap().asker(&req.session_id);
+                        let Some(asker) = asker else {
                             return responder.respond(RequestPermissionResponse::new(
                                 RequestPermissionOutcome::Cancelled,
                             ));
@@ -362,16 +356,29 @@ impl AgentDriver for AcpDriver {
                         let options = permission_options(&req);
                         let mut tool_call = req.tool_call;
                         let input = tool_call.fields.raw_input.take();
-                        let (title, content, row) = asked.lock().unwrap().asked(tool_call);
+                        let (title, content, row) = {
+                            let mut sessions = asked.lock().unwrap();
+                            sessions.transcript(&req.session_id).asked(tool_call)
+                        };
+                        let (run, until) = (asker.run, asker.until);
                         let title = title.unwrap_or_else(|| t::tool_use().to_owned());
                         let (request, answer) = PermissionRequest::new(id, title, options);
                         // Without a diff or text, the input is all there is to judge.
                         let arguments = input
                             .filter(|_| content.is_empty())
                             .and_then(|input| transcript::arguments(&input));
-                        let request = request.with_content(content).with_arguments(arguments);
+                        let request = request
+                            .with_content(content)
+                            .with_arguments(arguments)
+                            .from_subagent(asker.subagent.clone());
                         if let Some(row) = row {
-                            let _ = permissions.events.send(Event::Tool(run, row)).await;
+                            let row = match asker.subagent {
+                                None => Event::Tool(run, row),
+                                Some(id) => {
+                                    Event::SubagentActivity(id, SubagentActivity::Tool(row))
+                                }
+                            };
+                            let _ = permissions.events.send(row).await;
                         }
                         let waiting = Waiting::enter(&permissions.waiting);
                         let _ = permissions
@@ -383,7 +390,8 @@ impl AgentDriver for AcpDriver {
                         let permissions = permissions.clone();
                         cx.spawn(async move {
                             let turn = permissions.active.subscribe();
-                            let chosen = decide(answer, turn, run, responder.cancellation()).await;
+                            let withdrawn = responder.cancellation();
+                            let chosen = decide(answer, turn, run, until, withdrawn).await;
                             let outcome = match chosen.clone() {
                                 Some(option) => RequestPermissionOutcome::Selected(
                                     SelectedPermissionOutcome::new(option),
@@ -403,11 +411,9 @@ impl AgentDriver for AcpDriver {
                 )
                 .on_receive_request(
                     async move |req: CreateElicitationRequest, responder, cx| {
-                        let session = question::session(&req);
-                        let live = questions.active.borrow().as_ref().and_then(|turn| {
-                            (Some(&turn.session) == session && !turn.cancelled).then_some(turn.run)
-                        });
-                        let Some(run) = live else {
+                        let asker = question::session(&req)
+                            .and_then(|session| questioned.lock().unwrap().asker(session));
+                        let Some(asker) = asker else {
                             return responder.respond(question::response(&[], None));
                         };
                         let asked = match question::read(req) {
@@ -417,6 +423,8 @@ impl AgentDriver for AcpDriver {
                         let id = questions.next.fetch_add(1, Ordering::Relaxed);
                         let (question, answer) =
                             AgentQuestion::new(id, asked.message, asked.fields, asked.secret);
+                        let question = question.from_subagent(asker.subagent);
+                        let (run, until) = (asker.run, asker.until);
                         let fields = question.fields.clone();
                         let waiting = Waiting::enter(&questions.waiting);
                         let _ = questions
@@ -427,7 +435,8 @@ impl AgentDriver for AcpDriver {
                         let questions = questions.clone();
                         cx.spawn(async move {
                             let turn = questions.active.subscribe();
-                            let reply = decide(answer, turn, run, responder.cancellation()).await;
+                            let withdrawn = responder.cancellation();
+                            let reply = decide(answer, turn, run, until, withdrawn).await;
                             let response = question::response(&fields, reply.as_ref());
                             let _ = questions
                                 .events
@@ -539,7 +548,7 @@ impl AgentDriver for AcpDriver {
                             active,
                             waiting,
                             opened,
-                            turns,
+                            sessions,
                             quota,
                             attached,
                         },
@@ -567,9 +576,8 @@ impl AgentDriver for AcpDriver {
 
 /// The agent's human-readable message (e.g. "usage limit reached"), never the
 /// raw `data` payload, with anything that looks like a credential masked.
-fn readable(error: &acp::Error) -> String {
-    let message: String = error
-        .message
+fn readable(message: &str) -> String {
+    let message: String = message
         .chars()
         .filter(|c| !c.is_control())
         .take(300)
@@ -596,7 +604,7 @@ pub(crate) fn explain(error: acp::Error) -> anyhow::Error {
     };
     anyhow::anyhow!(t::acp_error(
         error.code,
-        readable(&error).trim_end_matches('.'),
+        readable(&error.message).trim_end_matches('.'),
         hint
     ))
 }
@@ -742,15 +750,12 @@ fn blocks(text: String, content: Vec<Content>) -> Result<Vec<ContentBlock>> {
     Ok(blocks)
 }
 
-/// What the agent has reported in the turn in flight.
-type Turns = Arc<std::sync::Mutex<Transcript>>;
-
 /// State shared with the connection's handlers.
 struct Links {
     active: Active,
     waiting: Arc<AtomicUsize>,
     opened: Shared,
-    turns: Turns,
+    sessions: sessions::Shared,
     quota: usage::Quota,
     attached: services::Attached,
 }
@@ -762,12 +767,17 @@ async fn load(
     cwd: &std::path::Path,
     session: String,
     opened: &Shared,
+    sessions: &sessions::Shared,
+    events: &mpsc::Sender<Event>,
 ) -> bool {
     let session = SessionId::new(session);
     let request = LoadSessionRequest::new(session.clone(), cwd.to_path_buf());
     let opened = opened.clone();
     // Replayed history arrives as session updates while no turn is active, so
     // the notification handler drops it: the transcript comes from our store.
+    // Only the subagents it names are kept.
+    sessions.lock().unwrap().loading(session.clone());
+    let sessions = sessions.clone();
     in_order(
         cx,
         request,
@@ -777,6 +787,10 @@ async fn load(
             let configs = loaded.config_options.unwrap_or_default();
             let live = Live::new(session, &configs, loaded.modes.as_ref());
             *opened.lock().unwrap() = Some(live);
+            let subagents = sessions.lock().unwrap().loaded();
+            for event in subagents {
+                events.send(event).await?;
+            }
             Ok(())
         },
     )
@@ -785,8 +799,13 @@ async fn load(
 }
 
 /// Opens a new agent session in `cwd`.
-async fn create(cx: &ConnectionTo<Agent>, cwd: PathBuf, opened: &Shared) -> Result<()> {
-    let opened = opened.clone();
+async fn create(
+    cx: &ConnectionTo<Agent>,
+    cwd: PathBuf,
+    opened: &Shared,
+    sessions: &sessions::Shared,
+) -> Result<()> {
+    let (opened, sessions) = (opened.clone(), sessions.clone());
     in_order(
         cx,
         NewSessionRequest::new(cwd),
@@ -794,12 +813,28 @@ async fn create(cx: &ConnectionTo<Agent>, cwd: PathBuf, opened: &Shared) -> Resu
         t::session_timeout(),
         |created| async move {
             let configs = created.config_options.unwrap_or_default();
-            let live = Live::new(created.session_id, &configs, created.modes.as_ref());
+            let session = created.session_id;
+            sessions.lock().unwrap().opened(session.clone());
+            let live = Live::new(session, &configs, created.modes.as_ref());
             *opened.lock().unwrap() = Some(live);
             Ok(())
         },
     )
     .await
+}
+
+fn stop_subagent(
+    cx: &ConnectionTo<Agent>,
+    sessions: &sessions::Shared,
+    id: &SubagentId,
+) -> Result<()> {
+    let session = sessions.lock().unwrap().stop(id);
+    match session {
+        Some(session) => cx
+            .send_notification(CancelNotification::new(session))
+            .map_err(explain),
+        None => Ok(()),
+    }
 }
 
 async fn conversation(
@@ -815,7 +850,7 @@ async fn conversation(
         active,
         waiting,
         opened,
-        turns,
+        sessions,
         quota,
         attached,
     } = links;
@@ -823,7 +858,7 @@ async fn conversation(
         Duration::from_secs(30),
         cx.send_request(
             InitializeRequest::new(ProtocolVersion::V1)
-                .client_capabilities(services::capabilities()),
+                .client_capabilities(services::capabilities(profile.reports_subagents())),
         )
         .block_task(),
     )
@@ -837,12 +872,12 @@ async fn conversation(
     let quota = init.agent_capabilities.quota.is_some().then_some(quota);
     let resumed = match plan.resume {
         Some(saved) if init.agent_capabilities.load_session => {
-            load(&cx, &cwd, saved, &opened).await
+            load(&cx, &cwd, saved, &opened, &sessions, &events).await
         }
         _ => false,
     };
     if !resumed {
-        create(&cx, cwd, &opened).await?;
+        create(&cx, cwd, &opened, &sessions).await?;
     }
     apply_picks(&cx, &opened, &events, plan.picks, profile).await?;
     // Queued together with `announced`, so no change can slip between them.
@@ -872,9 +907,19 @@ async fn conversation(
                 }
                 continue;
             }
+            Command::StopBackground(_) => {
+                sessions.lock().unwrap().stop_parent();
+                cx.send_notification(CancelNotification::new(session.clone()))
+                    .map_err(explain)?;
+                continue;
+            }
+            Command::StopSubagent(id) => {
+                stop_subagent(&cx, &sessions, &id)?;
+                continue;
+            }
         };
         let id = prompt.id;
-        turns.lock().unwrap().next_turn();
+        sessions.lock().unwrap().begin(id);
         let files = prompt.content.iter().filter_map(|item| match item {
             Content::File { path, .. } => Some(path.clone()),
             Content::Image { .. } => None,
@@ -898,20 +943,32 @@ async fn conversation(
             loop {
                 match timeout(IDLE, activity.changed()).await {
                     Ok(Ok(())) => {}
-                    // A question to the user may wait as long as the user does,
-                    // and a command (a build, tests) may run silently; Stop ends both.
+                    // A question to the user may wait as long as the user does, and a
+                    // command (a build, tests) or a subagent may work silently; Stop
+                    // ends them.
                     Err(_)
                         if waiting.load(Ordering::Acquire) > 0
-                            || turns.lock().unwrap().tool_running() => {}
+                            || sessions.lock().unwrap().busy() => {}
                     _ => break,
                 }
             }
         };
+        // The engine asks nothing else during a turn.
+        let stops = async {
+            while let Some(command) = commands.recv().await {
+                if let Command::StopSubagent(id) = command {
+                    stop_subagent(&cx, &sessions, &id)?;
+                }
+            }
+            std::future::pending::<Result<()>>().await
+        };
         let result = tokio::select! {
             biased;
             response = &mut response => response,
+            lost = stops => return lost,
             _ = idle => bail!(t::agent_idle()),
             _ = prompt.cancel => {
+                sessions.lock().unwrap().stop_parent();
                 active.send_modify(|turn| {
                     if let Some(turn) = turn {
                         turn.cancelled = true;
@@ -923,6 +980,7 @@ async fn conversation(
             }
         };
         active.send_replace(None);
+        sessions.lock().unwrap().ended();
         let outcome = match result {
             Ok(response) => {
                 if let Some(update) = response.usage.and_then(usage::tokens) {
@@ -939,10 +997,10 @@ async fn conversation(
             Err(error) if is_limit(&error) => {
                 tracing::warn!(event = "acp.limit", code = i32::from(error.code));
                 let text = {
-                    let turn = turns.lock().unwrap();
+                    let turn = sessions.lock().unwrap();
                     let gap = if turn.said().is_empty() { "" } else { "\n\n" };
                     (!turn.said().contains(error.message.trim()))
-                        .then(|| format!("{gap}{}", readable(&error)))
+                        .then(|| format!("{gap}{}", readable(&error.message)))
                 };
                 if let Some(text) = text {
                     events.send(Event::Text(id, text)).await?;

@@ -368,6 +368,12 @@ impl Asked {
         (self.live.is_some() || self.form.is_some()) && !self.done && self.choice.is_none()
     }
 
+    /// A subagent's request can outlast the turn.
+    fn by_subagent(&self) -> bool {
+        let live = self.live.as_ref().and_then(|live| live.subagent.as_ref());
+        live.is_some() || self.form.as_ref().is_some_and(|f| f.by_subagent())
+    }
+
     /// The agent has its answer; the tool's arguments go with the request.
     fn close(&mut self) {
         self.live = None;
@@ -543,8 +549,9 @@ impl Turn {
         sequence(&starts, self.plain.len(), self.items().collect())
     }
 
+    /// The end of the turn; only requests of subagents still wait.
     fn close_permissions(&mut self) {
-        for asked in &mut self.permissions {
+        for asked in self.permissions.iter_mut().filter(|a| !a.by_subagent()) {
             asked.close();
         }
     }
@@ -887,6 +894,8 @@ impl Chat {
                 self.commands = commands.clone();
                 return;
             }
+            // Their rows are THR-22a.
+            Event::Subagent(_) | Event::SubagentActivity(..) => return,
             Event::ChangeFailed(_, reason) => {
                 self.setting_error = Some(reason.clone());
                 return;
@@ -955,7 +964,20 @@ impl Chat {
         if let Event::Checkpoint(checkpoint) = event {
             return self.recorded(checkpoint, current, cx);
         }
-        let Some(turn) = self.turns.last_mut() else {
+        // A subagent can still be waiting on an earlier turn.
+        let at = match &event {
+            Event::PermissionRequested(run, _)
+            | Event::PermissionResolved(run, ..)
+            | Event::QuestionAsked(run, _)
+            | Event::QuestionResolved(run, ..)
+                if Some(*run) != current =>
+            {
+                self.turns.number(*run)
+            }
+            _ => count.checked_sub(1),
+        };
+        let Some(at) = at else { return };
+        let Some(turn) = self.turns.get_mut(at) else {
             return;
         };
         turn.run = turn.run.or(current);
@@ -976,7 +998,6 @@ impl Chat {
                 }
             }
             Event::Disconnected(reason) => {
-                turn.close_permissions();
                 if session
                     .current()
                     .is_some_and(|run| run.status == RunStatus::Interrupted)
@@ -985,6 +1006,13 @@ impl Chat {
                     turn.notice = outcome_notice(RunStatus::Interrupted, false);
                 }
                 self.error = Some(reason);
+                for i in 0..count {
+                    if let Some(turn) = self.turns.get_mut(i) {
+                        for asked in &mut turn.permissions {
+                            asked.close();
+                        }
+                    }
+                }
             }
             Event::Finished(_, outcome) => {
                 turn.close_permissions();
@@ -1003,11 +1031,11 @@ impl Chat {
             | Event::Queue(_)
             | Event::Dequeued(..)
             | Event::NotSent(..)
+            | Event::Subagent(_)
+            | Event::SubagentActivity(..)
             | Event::ChangeFailed(..) => {}
         }
-        self.scroll.update(cx, |s, cx| {
-            s.remeasure_items(count - 1..count, cx);
-        });
+        self.remeasure(at, cx);
     }
 }
 

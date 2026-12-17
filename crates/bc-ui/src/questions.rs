@@ -113,6 +113,10 @@ fn collect(field: &Field, picks: &[usize], on: bool, typed: String) -> Result<An
 }
 
 impl Form {
+    pub(crate) fn by_subagent(&self) -> bool {
+        self.question.subagent.is_some()
+    }
+
     pub(crate) fn new(question: AgentQuestion) -> Self {
         Self {
             entries: question.fields.iter().map(Entry::new).collect(),

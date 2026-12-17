@@ -118,6 +118,15 @@ fn read(
     (controls, options)
 }
 
+/// The names of the model and the effort in effect.
+pub(crate) fn names(configs: &[SessionConfigOption]) -> (Option<String>, Option<String>) {
+    let (_, options) = read(configs, None);
+    let name = |choices: Option<Choices>| {
+        choices.map(|choices| choices.name_of(&choices.current).to_owned())
+    };
+    (name(options.model), name(options.effort))
+}
+
 /// The open session's settings. After opening they change only in the order the
 /// agent's messages arrive. The connection waits for each settings reply
 /// to be handled before dispatching another message.

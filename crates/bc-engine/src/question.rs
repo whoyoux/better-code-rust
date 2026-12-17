@@ -1,4 +1,5 @@
 //! Questions an agent asks during a turn: a message and a short form.
+use crate::SubagentId;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -73,6 +74,8 @@ pub struct AgentQuestion {
     pub fields: Vec<Field>,
     /// It asks for a password or a key. It can only be skipped.
     pub secret: bool,
+    /// Who asks, `None` for the main agent. Such a question can outlast the turn.
+    pub subagent: Option<SubagentId>,
     reply: Arc<Mutex<Option<oneshot::Sender<Reply>>>>,
 }
 
@@ -89,9 +92,15 @@ impl AgentQuestion {
             message,
             fields,
             secret,
+            subagent: None,
             reply: Arc::new(Mutex::new(Some(reply))),
         };
         (question, answer)
+    }
+
+    pub fn from_subagent(mut self, subagent: Option<SubagentId>) -> Self {
+        self.subagent = subagent;
+        self
     }
 
     /// The first field these answers do not satisfy.

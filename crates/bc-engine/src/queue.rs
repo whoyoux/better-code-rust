@@ -2,7 +2,7 @@
 //! one writer orders every edit, removal and send, so an edit either reaches
 //! the message before it is sent or is refused. The pump takes the next
 //! message, the UI only shows snapshots.
-use crate::Attachment;
+use crate::{Attachment, SubagentId};
 use bc_core::RunId;
 use bc_i18n::engine as t;
 use std::fmt;
@@ -124,6 +124,7 @@ pub(crate) enum Control {
     Resume,
     /// The user stopped this turn.
     Stop(RunId),
+    StopSubagent(SubagentId),
 }
 
 pub(crate) fn new_message(text: String, attachments: Vec<Attachment>) -> QueuedMessage {
