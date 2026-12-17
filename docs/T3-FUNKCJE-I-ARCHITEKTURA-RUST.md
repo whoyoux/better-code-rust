@@ -59,13 +59,13 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 
 | Obszar | Prefiks | Funkcji | P0 | P1 | P2 | P3 | N/D |
 |---|---|---:|---:|---:|---:|---:|---:|
-| A. Agenci i integracje | AGT | 33 | 17 | 9 | 5 | 2 | 0 |
-| B. Wątki, projekty, nawigacja | THR | 26 | 1 | 10 | 12 | 3 | 0 |
+| A. Agenci i integracje | AGT | 34 | 17 | 10 | 5 | 2 | 0 |
+| B. Wątki, projekty, nawigacja | THR | 26 | 1 | 11 | 11 | 3 | 0 |
 | C. Oś czasu (renderowanie odpowiedzi) | TML | 20 | 10 | 7 | 1 | 2 | 0 |
 | D. Edytor wiadomości | CMP | 22 | 4 | 7 | 8 | 3 | 0 |
 | E. Git, worktree, checkpointy, diff | GIT | 18 | 2 | 7 | 6 | 3 | 0 |
 | F. Hosting kodu (PR, CI, issues) | SCM | 8 | 0 | 0 | 2 | 6 | 0 |
-| G. Panele (terminal, pliki, przeglądarka) | PNL | 17 | 2 | 5 | 4 | 6 | 0 |
+| G. Panele (terminal, pliki, przeglądarka) | PNL | 17 | 2 | 5 | 5 | 5 | 0 |
 | H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
 | I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
 | J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 6 | 3 | 3 | 1 |
@@ -75,9 +75,9 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
 | O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **219** | **50** | **62** | **59** | **47** | **1** |
+| **Razem w katalogu** | | **220** | **50** | **64** | **59** | **46** | **1** |
 
-**218 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 112 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**219 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 114 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
 **Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
@@ -103,7 +103,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | AGT-14 | Przerwanie tury z timeoutem i wymuszonym zatrzymaniem procesu | Powiadomienie `session/cancel`, zamknięcie zgód, oczekiwanie na wynik pierwotnego promptu. Limit czasu i sprzątanie procesów sesji przez `ProcessSupervisor`. | `bc-agent/acp` | P0 |
 | AGT-15 | Compaction (`/compact`), wskaźnik okna kontekstu, zużycie tokenów tury | Obsługiwane komendy oraz zgłoszone przez agenta zdarzenia zużycia i kompresji. Koszt nieznany jest odróżniony od zerowego. | `bc-engine/agents` | P1 |
 | AGT-16 | Rollback i fork wątku u providera (podstawa „edit from here” i side chatów) | opcjonalne `rollback()`/`fork()` + `caps.checkpointing` | `bc-engine/agents` | P1 |
-| AGT-17 | Widok zagnieżdżonych sesji i obsługa zgód subagentów w wątku nadrzędnym | `TurnItem::Subagent` z `parent_node`. Prośby subagenta trafiają do kolejki próśb rodzica | `bc-core` | P1 |
+| AGT-17 | Widok zagnieżdżonych sesji i obsługa zgód subagentów w wątku nadrzędnym | `TurnItem::Subagent` z `parent_node`. Prośby subagenta trafiają do kolejki próśb rodzica. Szczegóły w §6.4. | `bc-core` | P1 |
 | AGT-18 | Praca w tle providera (background commands/tasks, monitor), czekanie na nią przed końcem tury | `background_work` w projekcji, wskaźnik „pracuje w tle”, `stop_task()` | `bc-core` | P2 |
 | AGT-19 | Zmiana agenta w trakcie wątku z ograniczoną historią | `ContextHandoff::build` wyznacza fragment historii według budżetu. Przed wysłaniem pokazujemy jego treść i odbiorcę. | `bc-engine` | P2 |
 | AGT-20 | Limity subskrypcji i automatyczne wznowienie po resecie limitu | Zgłoszony limit i czas odnowienia. Automatyczne wznowienie tylko na wyraźne zlecenie i po ustaleniu wyniku poprzedniej tury. | `bc-engine` | P2 |
@@ -120,6 +120,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | AGT-31 | Logowanie agentów ACP | `authMethods` określa dostępne ścieżki. `authenticate` tylko dla metod, które go przewidują. Logowanie w przeglądarce lub CLI według profilu, potem sprawdzenie dostępu. | `bc-agent/acp` | P0 |
 | AGT-32 | Profile agentów: specyfika danego agenta bez `if` w UI (T3: `claudeAcp.ts` – narzędzie `Task`/`Agent` jako subagent. `opencodeAcp.ts`, `kimiAcp.ts`…) | `AcpAgentProfile` tłumaczy rozszerzenia i metadane. Trzy minimalne profile są w P0. Tu dochodzą rozszerzenia, subagenci i dalsze profile. | `bc-agent/acp` | P1 |
 | AGT-33 | Natywne adaptery (Claude `stream-json`, Codex `app-server`) | Dopiero po wykazaniu braku konkretnej funkcji w ACP i rozszerzeniach. Nowy `AgentDriver` z tym samym zestawem testów. | `bc-agent/native` | P3 |
+| AGT-34 | Instrukcje i narzędzia projektu: `AGENTS.md`, `CLAUDE.md`, skille, komendy i serwery MCP z repozytorium działają od razu po otwarciu folderu | Pliki czyta program dostawcy w katalogu projektu. Aplikacja niczego nie przepisuje, nie wyłącza i pokazuje, co znalazła (§6.4). | `bc-agent/acp`, `bc-ui/project` | P1 |
 
 ### B. Wątki, projekty, nawigacja (THR)
 
@@ -146,7 +147,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | THR-19 | Kopiuj referencję wątku | `bc://thread/<id>` do schowka | `bc-ui/chat` | P3 |
 | THR-20 | Wątek w osobnym oknie (pop-out) | Drugi `Workspace` subskrybuje ten sam wątek. Okna mają niezależny fokus i przewinięcie. | `bc-app` | P2 |
 | THR-21 | Side chat (`/side`, `/btw`, „zapytaj o zaznaczenie”) w prawym panelu | wątek-dziecko przez `fork` (lub handoff kontekstu) jako panel | `bc-ui/chat` | P2 |
-| THR-22 | Panel subagentów i delegowanych zadań wątku | widok projekcji `subagents` | `bc-ui/chat` | P2 |
+| THR-22 | Subagenci w rozmowie: lista ze stanem, wejście do rozmowy każdego z nich, polecenie, które dostał, i jego wynik. Później także delegowane zadania (TOOL-06) | widok projekcji `subagents`, rozmowa subagenta tylko do odczytu w prawym panelu (§6.4) | `bc-ui/chat` | P1 |
 | THR-23 | Powiadomienia: koniec tury / potrzebna zgoda (gdy okno nieaktywne), licznik oczekujących | `NotificationService` obsługuje systemowe powiadomienia i skrzynkę w aplikacji. Treść rozmowy domyślnie ukryta. | `bc-platform` | P1 |
 | THR-24 | Powiązane elementy (PR/issue podlinkowane do wątku) | tabela `thread_links` | `bc-core` | P2 |
 | THR-25 | Serwery deweloperskie uruchomione w wątku wraz z portami | śledzenie procesów-dzieci + wykrywanie nasłuchujących portów (`listeners`/`netstat2`) | `bc-platform/process` | P2 |
@@ -255,7 +256,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | PNL-09 | Element picker, adnotacje jako chipy, nagrywanie | Osobna sesja narzędziowa. Każda strona i operacja wymaga ustalonego zakresu dostępu. | `bc-ui/browser` | P3 |
 | PNL-10 | Narzędzia agenta `preview_*` (open, act, snapshot, wait_for, evaluate, recording, „przejmij kontrolę”) | Opcjonalny izolowany proces automatyzacji przeglądarki. CDP pozostaje implementacją specyficzną dla Chromium. | `bc-ui/browser` | P3 |
 | PNL-11 | Mini-player podglądu (PiP) | osobne małe okno GPUI z webview | `bc-ui/browser` | P3 |
-| PNL-12 | Urządzenia (symulator iOS, emulator Android, `device_*`) | Oddzielne integracje dla Androida i symulatora iOS. Ten ostatni wymaga hosta z macOS. | `bc-platform/devices` | P3 |
+| PNL-12 | Urządzenia w oknie aplikacji: symulator iOS i emulator Androida na macOS, emulator Androida na Windows. Później narzędzia agenta `device_*` | Wspólny panel „Urządzenie” i oddzielne integracje dla Androida i iOS (§6.6). iOS wymaga macOS z Xcode. | `bc-platform/devices` | P2 |
 | PNL-13 | SnapShot: zrzut okna + tekst dostępności do szkicu | `CaptureService` uwzględnia uprawnienia systemowe i portal na Waylandzie. Użytkownik widzi podgląd przed udostępnieniem. | `bc-platform/media` | P3 |
 | PNL-14 | Ulubione pliki, „otwórz w zewnętrznym edytorze” | lista w ustawieniach. `code -g ścieżka:linia` | `bc-ui/code` | P2 |
 | PNL-15 | Menu kontekstowe plików i folderów: pokaż w Finderze / Eksploratorze, kopiuj ścieżkę, nowy, zmień nazwę, do Kosza | Menu GPUI Kit, `reveal_path` i `open_with_system`. Zmiany na dysku przez `DocumentService`, tylko w folderze projektu. | `bc-ui/files`, `bc-platform/files` | P1 |
@@ -539,6 +540,23 @@ AgentEvent                          → OptionsChanged, TextChunk, ItemUpdated,
 
 Czytnik, zapis ramek i oczekiwanie na wynik żądania działają współbieżnie. Mapa żądań oczekujących ma klucz złożony z generacji i identyfikatora JSON-RPC. Anulowanie i odpowiedzi na zgody mają wydzieloną przepustowość. Połączenie SDK wymagające pojedynczego wątku można utrzymać w lokalnym zadaniu i przekazywać na zewnątrz wyłącznie komunikaty `Send`. Pierwsza wersja izoluje procesy według sesji, z limitem liczby aktywnych procesów.
 
+**Subagenci (AGT-17, THR-22).** Protokół ACP opisuje [subagentów jako sesje podrzędne](https://agentclientprotocol.com/protocol/v1/subagents). Klient zgłasza `clientCapabilities.subagents: {}`, a agent ogłasza każdą sesję przez `subagent_update` w sesji nadrzędnej. Wiadomości, narzędzia i prośby o zgodę przychodzą potem z identyfikatorem sesji podrzędnej. Przypięte adaptery Claude i Codex to obsługują, a używany schemat ACP 1.25.0 ma potrzebne typy. Dopóki nie zgłaszamy tej możliwości, subagent jest zwykłym wierszem narzędzia. Kod ACP Kilo Code 7.8.32 nie ma sesji podrzędnych, więc tam zostaje wiersz narzędzia.
+
+- Historię każdej sesji podrzędnej zapisujemy osobno, z odnośnikiem do rodzica. Subagent może mieć własnych subagentów.
+- Prośba o zgodę trafia do kolejki rozmowy nadrzędnej i mówi, który subagent o nią prosi.
+- Do subagenta nie można pisać, bo protokół zabrania `session/prompt` dla sesji podrzędnej. Zatrzymać można go tylko wtedy, gdy zgłosił `capabilities.cancel`. Stop w rozmowie nadrzędnej zatrzymuje całą turę.
+- Po `session/load` poprzedni stan subagentów jest nieaktualny, dopóki agent nie przyśle nowego `subagent_update`.
+
+**Instrukcje i narzędzia projektu (AGT-34).** Aplikacja uruchamia agenta w katalogu projektu, a pliki repozytorium czyta sam program dostawcy. Stan ustalony 17 grudnia 2026 r. z kodu i dokumentacji, bez próby z modelem:
+
+| Agent | Instrukcje | Skille i pozostałe |
+|---|---|---|
+| Claude (adapter 0.117.1, Claude Code 2.1.341) | `CLAUDE.md`, a gdy go nie ma, [`AGENTS.md`](https://code.claude.com/docs/en/memory) (od 2.1.277) | Adapter wczytuje ustawienia użytkownika, projektu i lokalne, czyli `.claude/`. Działanie `.mcp.json` do sprawdzenia. |
+| Codex | `AGENTS.md`. Samego `CLAUDE.md` domyślnie nie czyta (do sprawdzenia) | Skille i komendy zgłasza adapter. |
+| Kilo Code 7.8.32 | [`AGENTS.md`, a gdy go nie ma, `CLAUDE.md`](https://github.com/Kilo-Org/kilocode/blob/v7.8.32/packages/opencode/src/session/instruction.ts) | Skille z `.claude/`, `.agents/` i `.kilo/`. `--pure` wyłącza tylko zewnętrzne wtyczki. |
+
+Znana luka: z kluczem API wpisanym w aplikacji ustawiamy dla Kilo `KILO_DISABLE_PROJECT_CONFIG`, żeby repozytorium nie przekierowało klucza na obcy adres. Ta sama zmienna wyłącza `AGENTS.md` projektu. Trzeba przekazać instrukcje inaczej, bez zdejmowania tej ochrony.
+
 ### 6.5 Narzędzia MCP i uprawnienia
 
 Rozdzielamy dwa kierunki. Agent może **korzystać z serwerów skonfigurowanych przez użytkownika** przez `mcpServers`. Może też **wołać narzędzia naszej aplikacji**, jeśli wystawimy je przez `bc-mcp`. Pierwszy przypadek nie wymaga uruchomienia w aplikacji pełnego klienta wszystkich serwerów.
@@ -568,6 +586,13 @@ Czat i Kod to dwa układy. Zmiana układu zachowuje szkic, aktywną turę i niez
 - Nie tworzymy kontrolek przeglądarki podczas renderowania i obsługi strumienia. Testujemy koszt startu i ponowne wejście do pętli komunikatów. Dopiero pomiar uzasadnia pulę, a jej rozmiar jest ograniczony na okno.
 - HTML od agenta, przeglądarka użytkownika i MCP Apps mają oddzielne konteksty. Dla HTML domyślnie blokujemy połączenia, odczyt lokalnych plików, nawigację, pobieranie i okna potomne. CSP uzupełniamy ograniczeniami hosta. Brak egzekwowalnej izolacji oznacza widok źródła.
 - Most widoku dopuszcza wyłącznie określone wiadomości, np. zmianę rozmiaru z limitem i identyfikatorem generacji. Sekrety i wywołania silnika są niedostępne dla skryptów strony. Zewnętrzny adres HTTP(S) wymaga działania użytkownika. Zmiana motywu przekazuje tylko zatwierdzone tokeny.
+
+**Urządzenia (PNL-12).** Panel „Urządzenie” pokazuje na żywo ekran symulatora lub emulatora. Przyjmuje kliknięcia, przeciąganie, klawiaturę, przycisk ekranu głównego i obrót, robi zrzuty oraz instaluje i uruchamia aplikację. Lista obejmuje urządzenia już utworzone w Xcode i Android Studio. Samych Xcode i Android SDK aplikacja nie pobiera. Gdy ich brakuje, mówi, co zainstalować.
+
+- **Android (macOS i Windows).** Do próby: lokalny interfejs gRPC emulatora (obraz i dotyk) oraz `adb` do instalacji i uruchamiania. Na Windows sprawdzić akcelerację WHPX.
+- **iOS (tylko macOS).** `xcrun simctl` uruchamia symulator, instaluje aplikacje i robi zrzuty, ale nie wysyła dotyku. Sposób na płynny obraz i dotyk wybieramy po próbie, z oceną licencji i odporności na nową wersję Xcode.
+- Obraz trafia do widoku z ograniczoną kolejką klatek, a ukryty panel nie pobiera obrazu. Zamknięcie aplikacji nie wyłącza urządzenia, którego sama nie uruchomiła.
+- Narzędzia agenta `device_*` powstają po serwerze MCP aplikacji (§6.5) i wymagają zgody użytkownika.
 
 ### 6.7 Ustawienia i zaufanie
 
