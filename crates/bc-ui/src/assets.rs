@@ -60,7 +60,8 @@ gpui_kit::assets::icon_assets!(
         House,
         Camera,
         RotateCcwSquare,
-        Power
+        Power,
+        ListTree
     ]
 );
 

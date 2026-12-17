@@ -595,6 +595,11 @@ impl Rows {
 
     /// From now on only the session can say what belongs after what was read.
     pub(crate) fn connected(&mut self) {
+        // Only a new announcement can grant Stop on this connection.
+        for row in &mut self.rows {
+            row.stored.info.can_stop = false;
+            row.stopping = None;
+        }
         for open in &mut self.open {
             if matches!(open.reading, Reading::Store(_)) {
                 open.reading = Reading::No;
@@ -654,22 +659,25 @@ impl Workspace {
     /// The subagent whose card is in front on the right side.
     pub(crate) fn card(&self) -> Option<&SubagentId> {
         let card = self.chats[self.active].subagents.card.as_ref();
-        card.filter(|_| !(self.device.is_open() || self.files_open && self.side.behind))
+        card.filter(|_| {
+            !(self.device.is_open() || self.listing() || self.files_open && self.side.behind)
+        })
     }
 
     pub(crate) fn files_in_front(&mut self) {
         self.side.behind = true;
+        self.chats[self.active].subagents.list_front = false;
     }
 
     pub(crate) fn side_width(&mut self) -> &mut f32 {
-        match self.card().is_some() {
+        match self.card().is_some() || self.listing() {
             true => &mut self.side.width,
             false => &mut self.files_width,
         }
     }
 
     pub(crate) fn reset_side_width(&mut self) {
-        let width = match self.card().is_some() {
+        let width = match self.card().is_some() || self.listing() {
             true => CARD,
             false => files::WIDTH,
         };
@@ -710,6 +718,7 @@ impl Workspace {
         } else {
             self.device.close();
             self.side.behind = false;
+            self.chats[self.active].subagents.list_front = false;
         }
         cx.notify();
     }
@@ -931,8 +940,8 @@ impl Workspace {
         crumbs
     }
 
-    /// The right side of the window: the card or the files, and tabs when
-    /// there are both.
+    /// The right side of the window: the panel of all subagents, the card of
+    /// one or the files, and tabs when there are two of them.
     pub(crate) fn side_view(
         &self,
         files: Option<AnyElement>,
@@ -940,13 +949,49 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let p = palette(cx);
         let subagents = &self.chats[self.active].subagents;
+        let listing = self.listing();
         let front = self.card();
         let content = match front {
+            _ if listing => self.subagent_list(cx),
             Some(id) => self.subagent_card(id, cx)?,
             None => files?,
         };
-        let tabs = subagents.card.as_ref().filter(|_| self.files_open);
-        let tabs = tabs.and_then(|id| subagents.row(id)).map(|row| {
+        let card = subagents.card.as_ref().and_then(|id| subagents.row(id));
+        let tabs = [self.files_open, card.is_some(), subagents.list];
+        let tabs = tabs.into_iter().filter(|open| *open).count() > 1;
+        let tabs = tabs.then(|| {
+            let files = Button::new("side-files")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(Glyph::FolderTree))
+                .label(t::side_files())
+                .selected(front.is_none() && !listing)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.files_in_front();
+                    cx.notify();
+                }));
+            let list = Button::new("side-subagents")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(Glyph::ListTree))
+                .label(t::subagents_panel())
+                .selected(listing)
+                .on_click(cx.listener(|this, _, w, cx| this.show_subagent_list(w, cx)));
+            let one = card.map(|row| {
+                Button::new("side-subagent")
+                    .ghost()
+                    .xsmall()
+                    .min_w_0()
+                    .max_w(relative(0.6))
+                    .icon(Icon::new(Glyph::Bot))
+                    .child(div().min_w_0().truncate().child(row.name()))
+                    .selected(front.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.side.behind = false;
+                        this.chats[this.active].subagents.list_front = false;
+                        cx.notify();
+                    }))
+            });
             h_flex()
                 .flex_shrink_0()
                 .h(px(36.))
@@ -956,31 +1001,9 @@ impl Workspace {
                 .border_b_1()
                 .border_color(p.border)
                 .bg(p.sidebar)
-                .child(
-                    Button::new("side-files")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(Glyph::FolderTree))
-                        .label(t::side_files())
-                        .selected(front.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.side.behind = true;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("side-subagent")
-                        .ghost()
-                        .xsmall()
-                        .max_w(relative(0.6))
-                        .icon(Icon::new(Glyph::Bot))
-                        .child(div().min_w_0().truncate().child(row.name()))
-                        .selected(front.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.side.behind = false;
-                            cx.notify();
-                        })),
-                )
+                .children(self.files_open.then_some(files))
+                .children(subagents.list.then_some(list))
+                .children(one)
         });
         let content = div().flex_1().min_h_0().w_full().child(content);
         Some(
@@ -1015,6 +1038,16 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .child(row.name()),
             )
+            .when(!chat.subagents.list, |s| {
+                s.child(
+                    Button::new("subagent-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Glyph::ListTree))
+                        .tooltip(t::subagents_all())
+                        .on_click(cx.listener(|this, _, w, cx| this.show_subagent_list(w, cx))),
+                )
+            })
             .child(
                 Button::new("subagent-main")
                     .ghost()

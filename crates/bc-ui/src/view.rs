@@ -521,12 +521,23 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(w, cx))),
             )
+            .when(self.has_subagents(), |s| {
+                s.child(
+                    Button::new("toggle-subagents")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Glyph::ListTree))
+                        .selected(self.listing())
+                        .tooltip(t::subagents_panel())
+                        .on_click(cx.listener(|this, _, w, cx| this.toggle_subagent_list(w, cx))),
+                )
+            })
             .child(
                 Button::new("toggle-files")
                     .ghost()
                     .small()
                     .icon(Icon::new(Glyph::FolderTree))
-                    .selected(self.files_open)
+                    .selected(self.files_open && self.card().is_none() && !self.listing())
                     .tooltip(if cfg!(target_os = "macos") {
                         t::files_mac()
                     } else {
@@ -1399,7 +1410,12 @@ impl Render for Workspace {
         let mut narrow = false;
         let width = files::fit(*self.side_width(), available);
         let panel = match self.files.clone() {
-            Some(panel) if self.files_open && !self.settings_open && self.card().is_none() => {
+            Some(panel)
+                if self.files_open
+                    && !self.settings_open
+                    && self.card().is_none()
+                    && !self.listing() =>
+            {
                 let at_work = self.folders_at_work();
                 panel.update(cx, |panel, _| {
                     panel.width = width;

@@ -20,14 +20,23 @@ use bc_devices::{
     Device, Devices, End, Event, Frame, Input, Link, Missing, Power, Problem, Session,
 };
 use gpui_kit::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-struct Pretended(String);
+struct Pretended(String, Arc<AtomicBool>);
 
-struct Nothing;
+struct Screen(Arc<AtomicBool>);
 
-impl Link for Nothing {
-    fn send(&self, _: Input) {}
+impl Link for Screen {
+    fn send(&self, input: Input) {
+        match input {
+            Input::Show { .. } => self.0.store(true, Ordering::SeqCst),
+            Input::Hide => self.0.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+    }
 
     fn frame(&self) -> Option<Frame> {
         None
@@ -75,18 +84,17 @@ impl Devices for Pretended {
     fn connect(&self, _: &str) -> Result<Session, String> {
         let (say, events) = futures::channel::mpsc::unbounded();
         let _ = say.unbounded_send(Event::Ready);
-        let last = if self.0 == "limits" {
+        if self.0 == "limits" {
             let _ = say.unbounded_send(Event::Missing(Missing::Touch));
-            Event::Missing(Missing::Keyboard)
-        } else {
-            Event::Ended(End::Crashed)
-        };
-        let _ = say.unbounded_send(last);
+            let _ = say.unbounded_send(Event::Missing(Missing::Keyboard));
+        } else if self.0 != "switch" {
+            let _ = say.unbounded_send(Event::Ended(End::Crashed));
+        }
         let (_, news) = futures::channel::mpsc::channel(0);
         Ok(Session {
             events,
             news,
-            link: Box::new(Nothing),
+            link: Box::new(Screen(self.1.clone())),
         })
     }
 
@@ -97,6 +105,18 @@ impl Devices for Pretended {
     fn screenshot(&self, _: &str) -> Result<Vec<u8>, String> {
         Err(String::new())
     }
+}
+
+/// A connected screen that records Show and Hide for the tab-switching test.
+pub(super) fn screen(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl Fn() -> bool + use<> {
+    let visible = Arc::<AtomicBool>::default();
+    let devices = Arc::new(Pretended("switch".into(), visible.clone()));
+    let device = devices.list().unwrap().remove(0);
+    ws.device = crate::devices::Card::new(Some(devices));
+    ws.toggle_device(cx);
+    let panel = ws.device_panel(cx).unwrap();
+    panel.update(cx, |panel, cx| panel.open(device, cx));
+    move || visible.load(Ordering::SeqCst)
 }
 
 type Panel = Entity<DevicePanel>;
@@ -164,7 +184,8 @@ pub(super) fn drive(
     let mode = std::env::var("BC_UI_DEVICE").unwrap_or_default();
     view.update(cx, |ws, cx| {
         if mode != "live" && mode != "real" {
-            ws.device = crate::devices::Card::new(Some(Arc::new(Pretended(mode.clone()))));
+            ws.device =
+                crate::devices::Card::new(Some(Arc::new(Pretended(mode.clone(), Arc::default()))));
         }
         if let Ok(width) = std::env::var("BC_UI_FILES_WIDTH") {
             ws.files_width = width.parse().unwrap_or_else(|e| fail(e));

@@ -7,10 +7,14 @@
 //! stopped, and `begin`, which dies during the work. `restored` (with
 //! `BC_UI_HISTORY=1` and the data of a `done`, `failed` or `begin` run) is the
 //! conversation after a restart, and `resumed` sends another message in it.
-//! `tool` needs the fixture as Kilo Code, whose subagent stays a tool call. Optional `BC_UI_LIGHT=1`.
+//! `tool` needs the fixture as Kilo Code, whose subagent stays a tool call.
+//! `panel-<step>` shows the panel of all subagents (THR-22c), see
+//! `visual/subagents/panel.rs`. Optional `BC_UI_LIGHT=1`.
 use super::edit::key;
 use super::*;
 use bc_engine::SubagentState;
+
+mod panel;
 
 /// The names and states in each group of turn `ix`.
 fn rows(ws: &Workspace, ix: usize) -> Vec<Vec<(String, SubagentState)>> {
@@ -58,6 +62,9 @@ pub(super) fn drive(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if let Some(step) = step.strip_prefix("panel-") {
+        return panel::drive(view, step.to_owned(), output, window, cx);
+    }
     let light = std::env::var_os("BC_UI_LIGHT").is_some();
     theme::apply(!light, cx);
     view.update(cx, |ws, _| {
