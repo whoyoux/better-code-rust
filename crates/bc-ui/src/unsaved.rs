@@ -1,5 +1,6 @@
 //! Every way out of the folder or the application asks about a file that is
-//! not saved (GIT-11). The question itself is in `editor.rs`.
+//! not saved (GIT-11). The question itself is in `editor.rs`. The one about
+//! work in progress is in `closing.rs`.
 use super::*;
 
 /// The window that can hold unsaved text. Actions of the menu bar work from
@@ -11,16 +12,56 @@ pub(crate) fn guard(view: &Entity<Workspace>, window: &mut Window, cx: &mut App)
     cx.set_global(Guarded(view.downgrade(), window.window_handle()));
     let view = view.downgrade();
     window.on_window_should_close(cx, move |_, cx| {
-        let unsaved = view.upgrade().is_some_and(|view| view.read(cx).unsaved(cx));
-        if unsaved {
+        let asks = view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            view.unsaved(cx) || !view.work(cx).none()
+        });
+        if asks {
             leave_window(cx, |window, _| window.remove_window());
         }
-        !unsaved
+        !asks
+    });
+}
+
+/// Does `then` in the window once nothing is lost by it: the user agreed to
+/// stop the work in progress, then saved or dropped the text. In this order,
+/// as „Cancel” must find everything as it was.
+pub(crate) fn leave_window(cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    in_window(cx, move |view, window, cx| {
+        let work = view.as_ref().map(|view| view.read(cx).work(cx));
+        match work.filter(|work| !work.none()) {
+            Some(work) => closing::ask(&work, window, cx, |_, cx| save_first(cx, then)),
+            None => save_or(view, window, cx, then),
+        }
     });
 }
 
 /// Does `then` in the window once its text is saved or dropped.
-pub(crate) fn leave_window(cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+pub(crate) fn save_first(cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    in_window(cx, move |view, window, cx| save_or(view, window, cx, then));
+}
+
+fn save_or(
+    view: Option<Entity<Workspace>>,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    match view {
+        Some(view) if view.read(cx).unsaved(cx) => view.update(cx, |this, cx| {
+            if let Some(panel) = &this.files {
+                panel.update(cx, |panel, cx| panel.ask(window, cx, then));
+            }
+        }),
+        _ => then(window, cx),
+    }
+}
+
+/// Does `act` in the window with the workspace, or without it in another one.
+pub(crate) fn in_window(
+    cx: &mut App,
+    act: impl FnOnce(Option<Entity<Workspace>>, &mut Window, &mut App) + 'static,
+) {
     // The dispatch of a click or an action still holds the window.
     cx.defer(move |cx| {
         let guarded = cx.try_global::<Guarded>().map(|g| (g.0.clone(), g.1));
@@ -31,14 +72,10 @@ pub(crate) fn leave_window(cx: &mut App, then: impl FnOnce(&mut Window, &mut App
             return cx.quit();
         };
         let _ = window.update(cx, |_, window, cx| {
-            match guarded.and_then(|(view, _)| view.upgrade()) {
-                Some(view) if open && view.read(cx).unsaved(cx) => view.update(cx, |this, cx| {
-                    if let Some(panel) = &this.files {
-                        panel.update(cx, |panel, cx| panel.ask(window, cx, then));
-                    }
-                }),
-                _ => then(window, cx),
-            }
+            let view = guarded
+                .filter(|_| open)
+                .and_then(|(view, _)| view.upgrade());
+            act(view, window, cx);
         });
     });
 }

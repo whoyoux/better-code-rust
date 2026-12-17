@@ -56,6 +56,8 @@
 //!
 //! `BC_UI_SEARCH` searches all chats and one, see `visual/search.rs`.
 //!
+//! `BC_UI_CLOSING` closes the window during work, see `visual/closing.rs`.
+//!
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
@@ -85,6 +87,7 @@ use super::*;
 use std::time::Duration;
 
 mod changes;
+mod closing;
 mod code;
 mod cut;
 mod desktop;
@@ -450,6 +453,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_CUT") {
             cut::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_CLOSING") {
+            closing::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_NAMES") {

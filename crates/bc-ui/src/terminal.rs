@@ -122,6 +122,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// How many terminals run a program. Asks the system, so not while drawing.
+    pub(crate) fn busy_terminals(&self, cx: &App) -> usize {
+        let shells = self.terminal.shells.values();
+        shells
+            .filter_map(|panel| panel.read(cx).running())
+            .filter(|terminal| terminal.busy())
+            .count()
+    }
+
     /// Ends the shells in folders no chat uses any more.
     pub(crate) fn drop_terminals(&mut self) {
         let mut shells = std::mem::take(&mut self.terminal.shells);

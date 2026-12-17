@@ -449,6 +449,21 @@ messages! {
     // editor.rs
     file_missing => { en: "The file no longer exists.", pl: "Tego pliku już nie ma." }
     discard => { en: "Discard", pl: "Odrzuć" }
+    closing_title => { en: "Close Better Code?", pl: "Zamknąć Better Code?" }
+    closing_chat(title) => {
+        en: "The agent is still working in “{title}”.",
+        pl: "Agent jeszcze pracuje w rozmowie „{title}”.",
+    }
+    closing_chats(count) => plural {
+        en: ["An agent is working in {count} chat.", "Agents are working in {count} chats."],
+        pl: ["Agent pracuje w {count} rozmowie.", "Agenci pracują w {count} rozmowach.", "Agenci pracują w {count} rozmowach."],
+    }
+    closing_terminals(count) => plural {
+        en: ["A program is running in the terminal.", "Programs are running in {count} terminals."],
+        pl: ["W terminalu działa program.", "Programy działają w {count} terminalach.", "Programy działają w {count} terminalach."],
+    }
+    closing_stops => { en: "Closing the app stops this work.", pl: "Zamknięcie aplikacji przerwie tę pracę." }
+    closing_anyway => { en: "Close anyway", pl: "Zamknij mimo to" }
     unsaved_title(name) => {
         en: "Save the changes in {name}?",
         pl: "Zapisać zmiany w pliku {name}?",

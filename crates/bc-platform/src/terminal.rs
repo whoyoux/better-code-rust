@@ -244,6 +244,8 @@ fn start(shell: Shell, folder: PathBuf, size: Size) -> Result<Arc<LocalTerminal>
     let pty = tty::new(&options, window_size(size), 0)?;
     #[cfg(unix)]
     let shell = pty.child().id();
+    #[cfg(windows)]
+    let shell = pty.child_watcher().pid().map_or(0, |id| id.get());
     let events = EventLoop::new(grid.clone(), listener, pty, true, false)?;
     let _ = shared.input.set(events.channel());
     // The thread ends with the shell, or when told to, and takes the PTY along.
@@ -251,7 +253,6 @@ fn start(shell: Shell, folder: PathBuf, size: Size) -> Result<Arc<LocalTerminal>
     let inner = Arc::new(Inner {
         shared,
         grid,
-        #[cfg(unix)]
         shell,
         closed: Mutex::new(false),
     });
@@ -264,7 +265,6 @@ fn start(shell: Shell, folder: PathBuf, size: Size) -> Result<Arc<LocalTerminal>
 struct Inner {
     shared: Arc<Shared>,
     grid: Arc<FairMutex<Term<Listener>>>,
-    #[cfg(unix)]
     shell: u32,
     closed: Mutex<bool>,
 }
@@ -402,6 +402,24 @@ mod processes {
             .collect()
     }
 
+    /// Whether a program of the shell has the terminal. Not one it started in
+    /// the background: many shells keep helpers of their own there.
+    pub fn busy(shell: u32) -> bool {
+        let listed = Command::new("/bin/ps")
+            .args(["-o", "ppid=,pgid=,tpgid=", "-p", &shell.to_string()])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let text = listed.map(|o| o.stdout).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let numbers: Vec<i64> = text
+            .split_whitespace()
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        matches!(numbers[..], [parent, group, front]
+            if parent == i64::from(std::process::id()) && front > 0 && front != group)
+    }
+
     #[cfg(test)]
     pub fn runs(process: &Process) -> bool {
         all().iter().any(|row| row.process == *process)
@@ -432,6 +450,23 @@ mod processes {
     }
 }
 
+#[cfg(windows)]
+mod processes {
+    use winsafe::{HPROCESSLIST, co};
+
+    /// Whether the shell has started something that still runs.
+    pub fn busy(shell: u32) -> bool {
+        let Ok(mut all) = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
+        else {
+            return false;
+        };
+        all.iter_processes().map_while(Result::ok).any(|process| {
+            process.th32ParentProcessID == shell
+                && !process.szExeFile().eq_ignore_ascii_case("conhost.exe")
+        })
+    }
+}
+
 impl LocalTerminal {
     fn point(grid: &Term<Listener>, spot: Spot) -> (Point, Side) {
         let row = usize::from(spot.row).min(grid.screen_lines() - 1);
@@ -446,6 +481,12 @@ impl LocalTerminal {
 }
 
 impl Terminal for LocalTerminal {
+    fn busy(&self) -> bool {
+        self.0.shared.status.borrow().ended.is_none()
+            && self.0.shell != 0
+            && processes::busy(self.0.shell)
+    }
+
     fn status(&self) -> watch::Receiver<Status> {
         self.0.shared.status.subscribe()
     }

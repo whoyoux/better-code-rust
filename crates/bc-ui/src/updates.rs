@@ -195,13 +195,30 @@ impl Workspace {
     }
 
     fn restart_now(&mut self, cx: &mut Context<Self>) {
+        // The installation waits for agents by itself, but not for programs
+        // in a terminal.
+        let work = self.work(cx);
+        if work.only_terminals() {
+            self.updates.restart = None;
+            cx.notify();
+            let view = cx.weak_entity();
+            return crate::unsaved::in_window(cx, move |_, window, cx| {
+                closing::ask(&work, window, cx, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| this.restart(cx));
+                });
+            });
+        }
+        self.restart(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
         self.updates.notice = None;
         if self.unsaved(cx) {
             // Before the restart is queued: the user can still cancel it.
             self.updates.restart = None;
             let view = cx.weak_entity();
-            return crate::unsaved::leave_window(cx, move |_, cx| {
-                let _ = view.update(cx, |this, cx| this.restart_now(cx));
+            return crate::unsaved::save_first(cx, move |_, cx| {
+                let _ = view.update(cx, |this, cx| this.restart(cx));
             });
         }
         match self

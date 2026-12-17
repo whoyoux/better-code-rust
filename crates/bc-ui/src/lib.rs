@@ -3,6 +3,7 @@ mod assets;
 mod attachments;
 mod branches;
 mod changes;
+mod closing;
 mod code;
 mod cut;
 mod desktop;

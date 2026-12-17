@@ -152,6 +152,9 @@ pub trait Terminal: Send + Sync {
     fn selected(&self) -> Option<String>;
     fn set_colors(&self, colors: Colors);
     fn screen(&self) -> Screen;
+    /// Whether a program runs in it, not just the shell. Takes some
+    /// milliseconds: it asks the system.
+    fn busy(&self) -> bool;
 }
 
 pub trait Terminals: Send + Sync {

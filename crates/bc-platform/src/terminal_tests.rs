@@ -93,6 +93,7 @@ fn a_shell_talks_changes_size_and_leaves_nothing() {
         false,
     ));
     wait("unicode", || says("zażółć\nza漢"));
+    assert!(!terminal.busy());
     terminal.write(pasted("ąę\n", false));
     wait("answer", || says("[ąę]"));
     terminal.resize(Size {
@@ -108,8 +109,12 @@ fn a_shell_talks_changes_size_and_leaves_nothing() {
     let script = "nohup sleep 987 >/dev/null 2>&1 & (trap '' HUP; sleep 986) & echo on$((40+2))\n";
     terminal.write(pasted(script, false));
     wait("jobs", || says("on42"));
+    // Neither of them has the terminal.
+    assert!(!terminal.busy());
+    terminal.write(pasted("sleep 985\n", false));
+    wait("program", || terminal.busy());
     let started = processes::of(terminal.0.shell);
-    assert!(started.len() >= 4, "{started:?}");
+    assert!(started.len() >= 5, "{started:?}");
     drop(terminal);
     wait("end", || started.iter().all(|one| !processes::runs(one)));
 }
@@ -151,6 +156,7 @@ fn a_console_talks_and_ends_its_programs() {
     let says = |what: &str| text(&terminal.screen()).contains(what);
     terminal.write(pasted("echo on%OS%ą\n", false));
     wait("answer", || says("onWindows_NTą"));
+    assert!(!terminal.busy());
     terminal.resize(Size {
         columns: 70,
         rows: 12,
@@ -167,6 +173,7 @@ fn a_console_talks_and_ends_its_programs() {
         String::from_utf8_lossy(&listed.stdout).contains("bc-terminal")
     };
     wait("program", runs);
+    assert!(terminal.busy());
     drop(terminal);
     wait("end", || !runs());
 
