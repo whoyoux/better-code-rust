@@ -2,7 +2,7 @@
 
 Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c10`, 16 grudnia 2026 r. (zadanie M1). To przegląd kodu i testów. Próby na urządzeniach opisują raporty w [testy/](testy/).
 
-**Wynik.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem.
+**Wynik z 16 grudnia.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem. Po aktualizacji tabeli 17 grudnia pozostały cztery częściowe pozycje (AGT-26, CMP-01, CMP-06 i SET-01).
 
 | Pozycja | Stan | Kod | Brakuje |
 |---|---|---|---|
@@ -16,7 +16,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | AGT-14 · przerwanie tury | Gotowe | [bc-agent](../crates/bc-agent/src/lib.rs) | Po 10 s bez potwierdzenia sesja i jej procesy są zamykane. |
 | AGT-22 · instalacja agentów | Gotowe | [native.rs](../crates/bc-platform/src/native.rs), [providers.rs](../crates/bc-platform/src/providers.rs) | Nowe wersje: PRV-09a/b. |
 | AGT-26 · nagrane próbki protokołu | Częściowo | [testy](../crates/bc-agent/tests/stdio.rs) na ręcznie pisanych wiadomościach | Oczyszczone nagrania trzech agentów: AGT-26b. |
-| AGT-30 · pliki i terminal dla agenta | Częściowo | Zgody w [bc-agent](../crates/bc-agent/src/lib.rs) | `fs/*` i `terminal/*`: AGT-30b. Nie deklarujemy ich, więc agenci robią to sami. |
+| AGT-30 · pliki i terminal dla agenta | Gotowe | [Zgody](../crates/bc-agent/src/lib.rs), [pliki i terminal](../crates/bc-agent/src/services.rs) | |
 | AGT-31, PRV-05, PRV-06 · logowanie | Gotowe | [auth.rs](../crates/bc-agent/src/auth.rs) | |
 | THR-01 · otwarcie projektu | Gotowe | [bc-ui](../crates/bc-ui/src/lib.rs), kolumna `threads.project` w [bc-store](../crates/bc-store/src/lib.rs) | Zaufanie do folderu: [trust.rs](../crates/bc-engine/src/trust.rs). |
 | TML-01 · długie rozmowy | Gotowe | [timeline.rs](../crates/bc-ui/src/timeline.rs) | |
