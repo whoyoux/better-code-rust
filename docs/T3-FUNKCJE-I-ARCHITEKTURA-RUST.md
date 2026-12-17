@@ -573,6 +573,8 @@ Czat i Kod to dwa układy. Zmiana układu zachowuje szkic, aktywną turę i niez
 
 Kolejność od najsłabszej warstwy to wbudowane wartości → dozwolone pola `.better-code.json` → preferencje użytkownika → lokalne ustawienia użytkownika dla projektu. Import `t3.json` odbywa się jawnie, z podglądem różnic. Ustawienia pokazują źródło wybranej wartości i umożliwiają reset pojedynczego pola.
 
+Od 17 grudnia 2026 r. działa to dla modelu, wysiłku i trybu nowych rozmów (`bc_engine::defaults`). Ostatni wybór użytkownika w innej rozmowie to zapamiętany stan, a nie ustawienie, więc plik projektu jest od niego ważniejszy. Preferencje użytkownika to `agents` i `projects.<folder>.agents` w `settings.json`. Z pliku projektu przyjmujemy tylko tryby, w których agent niczego nie zmienia: `plan` (Claude) i `read-only` (Codex). Kilo nie ma takiego trybu, bo projekt może sam zdefiniować jego tryby.
+
 Otwarcie obcego folderu pozwala oglądać pliki w trybie ograniczonym. Nie uruchamiamy automatycznie agentów, skryptów, serwerów MCP, poleceń Git zależnych od lokalnej konfiguracji ani narzędzi znalezionych w katalogu projektu. Konfiguracja repozytorium nie może wybrać binarki agenta, włączyć pełnego dostępu ani odczytać sekretów ze środowiska. Zmiana wykonywalnej konfiguracji wymaga ponownego zaufania do tej wersji.
 
 [Model zaufania ACP](https://agentclientprotocol.com/protocol/v1/security) pozostawia procesowi jego uprawnienia systemowe. Kontrola żądań klienta chroni operacje obsługiwane przez aplikację. Dla silniejszej izolacji trzeba dobrać ograniczenia procesu na konkretnym systemie lub osobne środowisko. Worktree oddziela zmiany w Git, ale sam nie ogranicza dostępu do plików.

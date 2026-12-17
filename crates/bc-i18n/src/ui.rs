@@ -177,6 +177,42 @@ messages! {
     cancelled => { en: "Cancelled", pl: "Anulowano" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
 
+    // project.rs
+    project_page => { en: "Project", pl: "Projekt" }
+    project_intro => {
+        en: "What a new chat starts with in this folder. A setting of yours wins over the .better-code.json file of the project, and the file over your last choice.",
+        pl: "Z czym zaczyna nowa rozmowa w tym folderze. Twoje ustawienie jest ważniejsze niż plik .better-code.json projektu, a plik niż Twój ostatni wybór.",
+    }
+    project_none => {
+        en: "The open chat has no project. Below are the settings for every project.",
+        pl: "Otwarta rozmowa nie ma projektu. Poniżej są ustawienia dla wszystkich projektów.",
+    }
+    project_no_file => {
+        en: "This project has no .better-code.json file.",
+        pl: "Ten projekt nie ma pliku .better-code.json.",
+    }
+    project_ignored => {
+        en: "Parts of the project's file are ignored:",
+        pl: "Część pliku projektu jest pomijana:",
+    }
+    project_model => { en: "Model", pl: "Model" }
+    project_effort => { en: "Effort", pl: "Wysiłek" }
+    project_mode => { en: "Mode", pl: "Tryb" }
+    source_agent => { en: "Agent's default", pl: "Domyślne agenta" }
+    source_last => { en: "Last choice", pl: "Ostatni wybór" }
+    source_project => { en: "Project's file", pl: "Plik projektu" }
+    source_user => { en: "Yours, every project", pl: "Twoje, każdy projekt" }
+    source_user_project => { en: "Yours, this project", pl: "Twoje, ten projekt" }
+    project_reset => { en: "Remove your setting", pl: "Usuń swoje ustawienie" }
+    project_keep => {
+        en: "Use the open chat's settings in this project",
+        pl: "Używaj w tym projekcie ustawień otwartej rozmowy",
+    }
+    settings_not_saved(error) => {
+        en: "The setting was not saved: {error}",
+        pl: "Nie zapisano ustawienia: {error}",
+    }
+
     // questions.rs
     agent_question => { en: "The agent has a question", pl: "Agent ma pytanie" }
     send_answer => { en: "Send answer", pl: "Wyślij odpowiedź" }

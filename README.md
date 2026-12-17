@@ -191,6 +191,27 @@ with `bc-ui/visual-test` enabled and run
 Set `BETTER_CODE_CLAUDE_MODEL`, `BETTER_CODE_CODEX_MODEL`, or
 `BETTER_CODE_KILO_MODEL` to choose the default model for new chats.
 
+#### Project settings
+
+A `.better-code.json` file in the project folder sets what new chats start with:
+
+```json
+{
+  "version": 1,
+  "agents": {
+    "claude": { "model": "opus", "effort": "high", "mode": "plan" },
+    "codex": { "mode": "read-only" }
+  }
+}
+```
+
+The file cannot choose the agent, its program, or a mode with more rights: `plan`
+for Claude and `read-only` for Codex are the only modes it can name. Anything else
+is ignored and listed in **Settings → Project**, which also shows where each value
+comes from. The same `agents` object in your own `settings.json` applies to every
+project and wins over the file. Under `projects.<folder>.agents` it applies to one
+project and wins over both.
+
 #### Data and logs
 
 Better Code stores chat history in `state.db` in the data directory. Chats without

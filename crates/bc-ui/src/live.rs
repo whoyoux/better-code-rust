@@ -105,6 +105,9 @@ impl Workspace {
         let notify = &mut self.notices.settings;
         notify.enabled = found.notifications.unwrap_or(notify.enabled);
         notify.chat_titles = found.notification_titles.unwrap_or(notify.chat_titles);
+        if let Some(agents) = found.agents {
+            self.defaults.user = agents;
+        }
         if !found.problems.is_empty() {
             self.settings.theme_loaded = None;
         }

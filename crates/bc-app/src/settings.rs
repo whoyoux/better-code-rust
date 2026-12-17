@@ -33,6 +33,8 @@ pub struct Settings {
     pub update_mode: Option<UpdateMode>,
     pub notifications: Option<bool>,
     pub notification_titles: Option<bool>,
+    /// What new chats start with. Only wrong fields are left out of it.
+    pub agents: Option<bc_engine::defaults::UserPicks>,
     /// Messages naming the file and the field.
     pub problems: Vec<String>,
 }
@@ -169,7 +171,9 @@ impl Settings {
                 ),
             ),
         };
+        let agents = crate::project::user_picks(root, FILE, &mut check.0);
         Self {
+            agents: Some(agents),
             notifications,
             notification_titles,
             language,
@@ -325,6 +329,11 @@ fn schema(themes: &ThemeStore) -> Json {
                 "enabled": { "type": "boolean" },
                 "chat_titles": { "type": "boolean" },
             })),
+            "agents": crate::project::schema(),
+            "projects": {
+                "type": "object",
+                "additionalProperties": section(json!({ "agents": crate::project::schema() })),
+            },
             "desktop_shortcut": { "enum": ["ask", "answered"] },
         },
         "$defs": theme["$defs"],

@@ -109,6 +109,7 @@ mod long;
 mod names;
 mod notify;
 mod pdf;
+mod project;
 mod search;
 mod suggest;
 mod terminal;
@@ -469,6 +470,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_CUT") {
             cut::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_DEFAULTS") {
+            project::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_ASK") {

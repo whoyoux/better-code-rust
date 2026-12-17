@@ -9,6 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 use tracing::{error, info, warn};
 
 mod desktop;
+mod project;
 mod settings;
 mod themes;
 mod watch;
@@ -226,6 +227,10 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
     let theme_files = config.clone().map(|dir| {
         std::sync::Arc::new(themes::ConfigThemes(dir)) as std::sync::Arc<dyn bc_ui::ThemeFiles>
     });
+    let agent_settings = config.clone().map(|dir| {
+        std::sync::Arc::new(project::ConfigAgents(dir)) as std::sync::Arc<dyn bc_ui::AgentSettings>
+    });
+    let agents = settings.agents.clone().unwrap_or_default();
     let mode = settings.update_mode.unwrap_or_default();
     let coordinator = if sqlite.is_some() {
         bc_platform::updates::start(version, mode, runtime.handle())
@@ -291,6 +296,8 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             save_language,
             notifications,
             save_notifications,
+            agents,
+            agent_settings,
             app_id: bc_platform::updates::app_user_model_id(),
             log_dir,
             desktop,

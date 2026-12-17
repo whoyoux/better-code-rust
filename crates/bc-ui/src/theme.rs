@@ -66,6 +66,7 @@ pub struct Reloaded {
     pub update_mode: Option<bc_engine::UpdateMode>,
     pub notifications: Option<bool>,
     pub notification_titles: Option<bool>,
+    pub agents: Option<bc_engine::defaults::UserPicks>,
 }
 
 /// Changes of the settings and theme files, for as long as it is kept.

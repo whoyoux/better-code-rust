@@ -1,6 +1,7 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
 pub mod attachments;
 pub mod checkpoints;
+pub mod defaults;
 pub mod error;
 pub mod files;
 pub mod language;

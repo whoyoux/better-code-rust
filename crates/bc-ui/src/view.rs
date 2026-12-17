@@ -1344,6 +1344,7 @@ impl Render for Workspace {
             self.files_edge.dragged = false;
             self.keep_files_width(cx);
         }
+        self.follow_defaults(cx);
         self.ready_forms(window, cx);
         self.find_step(cx);
         self.read_around(cx);

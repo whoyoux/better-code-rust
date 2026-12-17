@@ -25,6 +25,7 @@ mod live;
 mod menus;
 mod names;
 mod notices;
+mod project;
 mod questions;
 mod queue;
 mod settings;
@@ -35,6 +36,7 @@ mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
 pub use language::SaveLanguage;
 pub use notices::{Notifications, SaveNotifications};
+pub use project::{AgentSettings, ProjectFile, SavedPick};
 pub use theme::{ImportedTheme, Reloaded, ThemeFiles, Watching};
 mod trust;
 mod unsaved;
@@ -115,6 +117,10 @@ pub struct Startup {
     pub notifications: Notifications,
     /// Saves them; `None` keeps the choice for this session only.
     pub save_notifications: Option<SaveNotifications>,
+    /// What new chats start with, from the user's settings.
+    pub agents: bc_engine::defaults::UserPicks,
+    /// Reads the files of projects and saves the user's part.
+    pub agent_settings: Option<std::sync::Arc<dyn AgentSettings>>,
     /// The name Windows knows the application by, the same as its shortcut's.
     pub app_id: String,
     /// The folder Settings → General opens.
@@ -575,6 +581,8 @@ struct Chat {
     /// Mode, model and effort of this thread: the ones in effect, or the ones
     /// to switch to when the next session opens.
     picks: Picks,
+    /// Where they came from, until the first message.
+    begun: Option<project::Begun>,
     /// What the connected agent offers.
     options: SessionOptions,
     commands: Vec<bc_engine::AgentCommand>,
@@ -612,6 +620,7 @@ impl Chat {
             history: History::Ready,
             profile,
             picks: Picks::default(),
+            begun: None,
             options: SessionOptions::default(),
             commands: Vec::new(),
             pending_model: None,
@@ -1047,6 +1056,7 @@ struct Workspace {
     terminal: terminal::Dock,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
+    defaults: project::Defaults,
     notices: notices::Notices,
     drafts: drafts::Drafts,
     suggest: suggest::Suggest,
@@ -1090,6 +1100,11 @@ impl Workspace {
         // The newest thread of each agent says which settings the user last kept.
         let mut preferred = HashMap::new();
         for info in &startup.threads {
+            // What the user set for one project must not reach the others.
+            let project = info.project.as_ref();
+            if project.is_some_and(|project| startup.agents.projects.contains_key(project)) {
+                continue;
+            }
             if let Some(profile) = profiles.iter().find(|p| p.name == info.profile) {
                 preferred
                     .entry(profile.name)
@@ -1247,6 +1262,7 @@ impl Workspace {
             terminal: Default::default(),
             color_mode: startup.color_mode,
             notices: notices::Notices::new(startup.notifications, startup.save_notifications),
+            defaults: project::Defaults::new(startup.agents, startup.agent_settings),
             drafts,
             suggest: Default::default(),
             renaming: None,
@@ -1273,6 +1289,9 @@ impl Workspace {
                     this.follow_activity(window.is_window_active(), cx);
                     if window.is_window_active() && this.settings_open {
                         this.check_after_return(cx);
+                    }
+                    if window.is_window_active() {
+                        this.reread_project(cx);
                     }
                     // Another program may have changed the files meanwhile.
                     if window.is_window_active()
@@ -1390,6 +1409,7 @@ impl Workspace {
             if !active.started() && !active.connected() {
                 preview.thread = active.thread;
             }
+            preview.begun = active.begun.clone().filter(|_| same);
             preview.picks = if same {
                 active.picks.clone()
             } else {
@@ -1671,6 +1691,7 @@ impl Workspace {
             chat.agent_session = None;
             chat.project = Some(project);
         }
+        self.reread_project(cx);
         self.draft_changed(cx);
         self.open_menu = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));

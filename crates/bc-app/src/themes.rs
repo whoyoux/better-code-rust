@@ -178,6 +178,7 @@ pub fn reload(config: &Path, current: ThemeStore) -> Reloaded {
         update_mode: settings.update_mode,
         notifications: settings.notifications,
         notification_titles: settings.notification_titles,
+        agents: settings.agents,
     }
 }
 

@@ -37,6 +37,8 @@ pub(crate) enum Page {
     /// The language, in `crate::language`.
     General,
     Providers,
+    /// What new chats start with (SET-01), in `crate::project`.
+    Project,
     Appearance,
     /// Hints in the editor (PNL-16), in `crate::languages`.
     Code,
@@ -45,9 +47,10 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 5] = [
+    pub(crate) const ALL: [Page; 6] = [
         Page::General,
         Page::Providers,
+        Page::Project,
         Page::Appearance,
         Page::Code,
         Page::Updates,
@@ -57,6 +60,7 @@ impl Page {
         match self {
             Page::General => t::general(),
             Page::Providers => t::providers(),
+            Page::Project => t::project_page(),
             Page::Appearance => t::appearance(),
             Page::Code => t::code(),
             Page::Updates => t::updates(),
@@ -126,6 +130,7 @@ impl Settings {
         let page = match std::env::var("BC_UI_PAGE").as_deref() {
             Ok("updates") => Page::Updates,
             Ok("code") => Page::Code,
+            Ok("project") => Page::Project,
             _ => Page::Providers,
         };
         #[cfg(not(feature = "visual-test"))]
@@ -813,6 +818,9 @@ impl Workspace {
                         this.settings.clear_key(window, cx);
                     }
                     this.settings.page = page;
+                    if page == Page::Project {
+                        this.reread_project(cx);
+                    }
                     cx.notify();
                 }))
         });
@@ -866,6 +874,7 @@ impl Workspace {
                                 .child(match current {
                                     Page::General => self.general_page(&p, cx),
                                     Page::Providers => self.providers_page(&p, cx),
+                                    Page::Project => self.project_page(&p, cx),
                                     Page::Appearance => self.appearance_page(&p, cx),
                                     Page::Code => self.code_page(&p, cx),
                                     Page::Updates => self.updates_page(&p, cx),

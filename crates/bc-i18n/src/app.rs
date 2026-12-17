@@ -97,6 +97,16 @@ messages! {
     }
     object_expected => { en: "The field must contain an object.", pl: "Pole musi zawierać obiekt." }
     text_expected => { en: "The field must contain text.", pl: "Pole musi zawierać tekst." }
+    unknown_agent(names) => { en: "Unknown agent. Known ones: {names}.", pl: "Nieznany agent. Znani agenci: {names}." }
+    field_not_allowed => { en: "This field cannot be set here.", pl: "Tego pola nie można tu ustawić." }
+    only_project_mode(mode) => {
+        en: "A project can only choose the mode “{mode}”, in which the agent changes nothing.",
+        pl: "Projekt może wybrać tylko tryb „{mode}”, w którym agent niczego nie zmienia.",
+    }
+    no_project_mode => {
+        en: "A project cannot choose the mode of this agent.",
+        pl: "Projekt nie może wybrać trybu tego agenta.",
+    }
     flag_expected => { en: "Expected true or false.", pl: "Oczekiwano true albo false." }
     one_of_expected(names) => { en: "Expected one of: {names}.", pl: "Oczekiwano jednej z wartości: {names}." }
     version_expected(version) => { en: "Expected {version}.", pl: "Oczekiwano {version}." }
