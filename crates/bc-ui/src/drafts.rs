@@ -157,6 +157,7 @@ impl Global for Recovered {}
 /// The copy of the open file's text in the database.
 #[derive(Default)]
 pub(crate) struct KeptText {
+    visible: Option<PathBuf>,
     /// The path it is kept under.
     path: Option<String>,
     task: Option<Task<()>>,
@@ -164,7 +165,31 @@ pub(crate) struct KeptText {
 
 impl FilePanel {
     /// Call after any change of the text or of the file it comes from.
+    fn publish_buffer(&mut self, cx: &App) {
+        let current = self
+            .document
+            .as_ref()
+            .filter(|d| d.outside.is_none())
+            .and_then(|d| {
+                let (text, _, _) = d.open()?.unsaved_text(cx)?;
+                Some((self.root.join(&d.path), text))
+            });
+        if let Some(old) = self
+            .kept
+            .visible
+            .take()
+            .filter(|old| current.as_ref().is_none_or(|(p, _)| p != old))
+        {
+            self.engine.buffers.update(old, None);
+        }
+        if let Some((path, text)) = current {
+            self.engine.buffers.update(path.clone(), Some(text));
+            self.kept.visible = Some(path);
+        }
+    }
+
     pub(crate) fn text_changed(&mut self, cx: &mut Context<Self>) {
+        self.publish_buffer(cx);
         if self.kept.task.is_some() {
             return;
         }
@@ -179,6 +204,7 @@ impl FilePanel {
 
     /// Keeps the text that is not saved, or forgets the one that now is.
     pub(crate) fn keep_text(&mut self, cx: &App) {
+        self.publish_buffer(cx);
         let document = self.document.as_ref().filter(|d| d.outside.is_none());
         let unsaved = document.and_then(|document| {
             let (text, format, revision) = document.open()?.unsaved_text(cx)?;

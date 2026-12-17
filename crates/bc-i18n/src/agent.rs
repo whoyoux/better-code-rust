@@ -1,6 +1,15 @@
 //! Texts of `bc-agent`.
 
 messages! {
+    request_denied => {
+        en: "This operation is unavailable in the current session or folder.",
+        pl: "Ta operacja jest niedostępna w bieżącej sesji lub folderze.",
+    }
+    file_conflict => {
+        en: "The file has unsaved edits or needs to be read again before writing.",
+        pl: "Plik ma niezapisane zmiany lub wymaga ponownego odczytu przed zapisem.",
+    }
+
 
     // auth.rs
     unexpected_reply => {

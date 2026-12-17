@@ -708,6 +708,7 @@ fn screen(grid: &Term<Listener>) -> Screen {
     }
 }
 
+pub mod command;
 #[cfg(test)]
 #[path = "terminal_tests.rs"]
 mod tests;

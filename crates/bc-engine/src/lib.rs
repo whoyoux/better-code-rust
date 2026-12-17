@@ -418,6 +418,17 @@ pub enum Event {
 }
 
 pub trait AgentDriver: Send + Sync {
+    fn run_with_buffers(
+        &self,
+        profile: Profile,
+        plan: SessionPlan,
+        commands: mpsc::Receiver<Command>,
+        events: mpsc::Sender<Event>,
+        _buffers: EditorBuffers,
+    ) -> BoxFuture<'static, Result<()>> {
+        self.run(profile, plan, commands, events)
+    }
+
     fn run(
         &self,
         profile: Profile,
@@ -427,8 +438,27 @@ pub trait AgentDriver: Send + Sync {
     ) -> BoxFuture<'static, Result<()>>;
 }
 
+/// Text visible to this engine's agents, independent of recovery writes.
+#[derive(Clone, Default)]
+pub struct EditorBuffers(Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<str>>>>);
+
+impl EditorBuffers {
+    pub fn get(&self, path: &std::path::Path) -> Option<Arc<str>> {
+        self.0.lock().unwrap().get(path).cloned()
+    }
+    pub fn update(&self, path: PathBuf, text: Option<String>) {
+        let mut files = self.0.lock().unwrap();
+        if let Some(text) = text {
+            files.insert(path, text.into());
+        } else {
+            files.remove(&path);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct EngineHandle {
+    pub buffers: EditorBuffers,
     runtime: Handle,
     driver: Arc<dyn AgentDriver>,
     store: Arc<dyn StateStore>,
@@ -456,6 +486,7 @@ impl EngineHandle {
             repository: None,
             checkpoints: None,
             saved: Default::default(),
+            buffers: Default::default(),
             attachments: None,
             languages: None,
             terminals: None,
@@ -980,6 +1011,7 @@ impl EngineHandle {
             thread = thread.0,
             resumed = plan.resume.is_some()
         );
+        let buffers = self.buffers.clone();
         let refused = match &plan.workdir {
             Workdir::Project(folder) => self.trusted.check(folder).err(),
             Workdir::Scratch(_) => None,
@@ -1011,7 +1043,13 @@ impl EngineHandle {
                 Workdir::Project(path) => Some(path.clone()),
                 Workdir::Scratch(_) => None,
             };
-            let run = driver.run(profile, plan, driver_commands, driver_events.clone());
+            let run = driver.run_with_buffers(
+                profile,
+                plan,
+                driver_commands,
+                driver_events.clone(),
+                buffers,
+            );
             let agent = AbortOnDrop(tokio::spawn(async move {
                 if let Err(error) = run.await {
                     warn!(

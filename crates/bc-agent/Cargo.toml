@@ -18,8 +18,9 @@ tracing.workspace = true
 base64 = "0.22"
 url = "2"
 
-[dev-dependencies]
 bc-platform.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

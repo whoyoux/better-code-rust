@@ -39,6 +39,7 @@ use tokio::{
 };
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+mod services;
 pub const PROFILES: [Profile; 3] = [
     Profile {
         name: "Claude Code",
@@ -208,6 +209,16 @@ impl AgentDriver for AcpDriver {
         commands: mpsc::Receiver<Command>,
         events: mpsc::Sender<Event>,
     ) -> BoxFuture<'static, Result<()>> {
+        self.run_with_buffers(profile, plan, commands, events, Default::default())
+    }
+    fn run_with_buffers(
+        &self,
+        profile: Profile,
+        plan: SessionPlan,
+        commands: mpsc::Receiver<Command>,
+        events: mpsc::Sender<Event>,
+        buffers: bc_engine::EditorBuffers,
+    ) -> BoxFuture<'static, Result<()>> {
         let launcher = self.0.clone();
         Box::pin(async move {
             let process = launcher.launch_session(profile, &plan.workdir).await?;
@@ -238,6 +249,18 @@ impl AgentDriver for AcpDriver {
             let turns = Turns::new(std::sync::Mutex::new(Transcript::new(&cwd)));
             let heard = turns.clone();
             let asked = turns.clone();
+            let services = Arc::new(services::Services::new(
+                active.clone(),
+                cwd.clone(),
+                buffers,
+            ));
+            let read_service = services.clone();
+            let write_service = services.clone();
+            let create_service = services.clone();
+            let output_service = services.clone();
+            let kill_service = services.clone();
+            let release_service = services.clone();
+            let wait_service = services.clone();
             let client = acp::Client
                 .v1()
                 .on_receive_notification(
@@ -368,6 +391,96 @@ impl AgentDriver for AcpDriver {
                             drop(waiting);
                             permissions.active.send_modify(|_| {});
                             responder.respond(RequestPermissionResponse::new(outcome))
+                        })
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::ReadTextFileRequest, responder, cx| {
+                        let read_service = read_service.clone();
+                        cx.spawn(async move {
+                            let service = read_service.clone();
+                            let result = tokio::task::spawn_blocking(move || service.read(req))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|r| r);
+                            match result {
+                                Ok(value) => responder.respond(value),
+                                Err(e) => responder.respond_with_internal_error(e),
+                            }
+                        })
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::WriteTextFileRequest, responder, cx| {
+                        let write_service = write_service.clone();
+                        cx.spawn(async move {
+                            let service = write_service.clone();
+                            let result = tokio::task::spawn_blocking(move || service.write(req))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|r| r);
+                            match result {
+                                Ok(value) => responder.respond(value),
+                                Err(e) => responder.respond_with_internal_error(e),
+                            }
+                        })
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::CreateTerminalRequest, responder, _cx| {
+                        let result = create_service.create(req);
+                        match result {
+                            Ok(value) => responder.respond(value),
+                            Err(e) => responder.respond_with_internal_error(e),
+                        }
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::TerminalOutputRequest, responder, _cx| {
+                        let result = output_service.output(req);
+                        match result {
+                            Ok(value) => responder.respond(value),
+                            Err(e) => responder.respond_with_internal_error(e),
+                        }
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::KillTerminalRequest, responder, _cx| {
+                        let result = kill_service.kill(req);
+                        match result {
+                            Ok(value) => responder.respond(value),
+                            Err(e) => responder.respond_with_internal_error(e),
+                        }
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::ReleaseTerminalRequest, responder, _cx| {
+                        let result = release_service.release(req);
+                        match result {
+                            Ok(value) => responder.respond(value),
+                            Err(e) => responder.respond_with_internal_error(e),
+                        }
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: acp::v1::schema::WaitForTerminalExitRequest, responder, cx| {
+                        let result = wait_service.wait(req);
+                        cx.spawn(async move {
+                            let result = match result {
+                                Ok(exit) => services::waited(exit).await,
+                                Err(e) => Err(e),
+                            };
+                            match result {
+                                Ok(value) => responder.respond(value),
+                                Err(e) => responder.respond_with_internal_error(e),
+                            }
                         })
                     },
                     acp::on_receive_request!(),
@@ -660,8 +773,11 @@ async fn conversation(
     } = links;
     let init = timeout(
         Duration::from_secs(30),
-        cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
-            .block_task(),
+        cx.send_request(
+            InitializeRequest::new(ProtocolVersion::V1)
+                .client_capabilities(services::capabilities()),
+        )
+        .block_task(),
     )
     .await
     .context(t::acp_timeout())?

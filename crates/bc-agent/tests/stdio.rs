@@ -24,10 +24,13 @@ use tokio::{
 struct LocalPeer(Mutex<Option<DuplexStream>>);
 
 impl Launcher for LocalPeer {
-    fn launch(&self, _: Profile, _: &Workdir) -> Result<Process> {
+    fn launch(&self, _: Profile, workdir: &Workdir) -> Result<Process> {
         let (output, input) = tokio::io::split(self.0.lock().unwrap().take().unwrap());
         Ok(Process {
-            directory: std::env::temp_dir(),
+            directory: match workdir {
+                Workdir::Project(p) => p.clone(),
+                _ => std::env::temp_dir(),
+            },
             input: Box::new(input),
             output: Box::new(output),
             exit: Box::pin(std::future::pending()),
@@ -160,6 +163,10 @@ impl TestChat {
     async fn start_with(&mut self, config: Value, capabilities: Value) {
         let init = self.read().await;
         assert_eq!(init["method"], "initialize");
+        let caps = &init["params"]["clientCapabilities"];
+        assert_eq!(caps["fs"]["readTextFile"], true);
+        assert_eq!(caps["fs"]["writeTextFile"], true);
+        assert_eq!(caps["terminal"], true);
         self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":capabilities}})).await;
         let new = self.read().await;
         assert_eq!(new["method"], "session/new");
@@ -2299,4 +2306,131 @@ async fn commands_come_before_the_session_is_ready_and_change_later() {
     assert!(matches!(chat.event().await, Event::Commands(list) if list[0].name == "deploy"));
     chat.send(offer("chat", json!([]))).await;
     assert!(matches!(chat.event().await, Event::Commands(list) if list.is_empty()));
+}
+
+impl TestChat {
+    async fn request(&mut self, method: &str, mut params: Value) -> Value {
+        params["sessionId"] = json!("chat");
+        self.send(json!({"jsonrpc":"2.0","id":99,"method":method,"params":params}))
+            .await;
+        let reply = self.read().await;
+        assert_eq!(reply["id"], 99, "{reply}");
+        reply
+    }
+    fn project_peer() -> Self {
+        Self::open_in(
+            MemoryStore::default(),
+            EngineHandle::new_thread_id(),
+            None,
+            Picks::default(),
+            |p| Workdir::Project(p.to_owned()),
+        )
+    }
+}
+
+#[tokio::test]
+async fn client_files_see_edits_and_refuse_stale_or_outside_writes() {
+    let mut chat = TestChat::project_peer();
+    start_turn(&mut chat).await;
+    let path = chat.files.path().join("file");
+    std::fs::write(&path, "disk").unwrap();
+    chat.engine
+        .buffers
+        .update(path.clone(), Some("one\ntwo\nthree".into()));
+    let read = chat
+        .request("fs/read_text_file", json!({"path":path,"line":2,"limit":1}))
+        .await;
+    assert_eq!(read["result"]["content"], "two\n", "{read}");
+    let write = json!({"path":path,"content":"replacement"});
+    assert!(chat.request("fs/write_text_file", write.clone()).await["error"].is_object());
+    chat.engine.buffers.update(path.clone(), None);
+    assert_eq!(
+        chat.request("fs/read_text_file", json!({"path":path}))
+            .await["result"]["content"],
+        "disk"
+    );
+    std::fs::write(&path, "different").unwrap();
+    assert!(chat.request("fs/write_text_file", write.clone()).await["error"].is_object());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "different");
+    chat.request("fs/read_text_file", json!({"path":path}))
+        .await;
+    assert!(chat.request("fs/write_text_file", write).await["result"].is_object());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+    let other = tempfile::tempdir().unwrap();
+    let outside = other.path().join("outside");
+    assert!(
+        chat.request("fs/write_text_file", json!({"path":outside,"content":"x"}))
+            .await["error"]
+            .is_object()
+    );
+    assert!(!outside.exists());
+}
+
+#[tokio::test]
+async fn client_terminals_drain_and_stop_with_the_session() {
+    let mut chat = TestChat::project_peer();
+    start_turn(&mut chat).await;
+    let reply=chat.request("terminal/create",json!({"command":"node","args":["-e","process.stdout.write('abcdef')"],"outputByteLimit":3})).await;
+    let id = &reply["result"]["terminalId"];
+    assert!(id.is_string(), "{reply}");
+    let params = json!({"terminalId":id});
+    let waited = chat.request("terminal/wait_for_exit", params.clone()).await;
+    assert_eq!(waited["result"]["exitCode"], 0, "{waited}");
+    let out = chat.request("terminal/output", params.clone()).await;
+    assert_eq!(out["result"]["output"], "def", "{out}");
+    assert_eq!(out["result"]["truncated"], true);
+    chat.request("terminal/release", params.clone()).await;
+    assert!(chat.request("terminal/output", params).await["error"].is_object());
+    let reply=chat.request("terminal/create",json!({"command":"node","args":["-e","require('fs').writeFileSync('ready',String(process.pid));setInterval(()=>{},1000)"]})).await;
+    assert!(reply["result"]["terminalId"].is_string(), "{reply}");
+    let ready = chat.files.path().join("ready");
+    let pid = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(&ready)
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(chat.session);
+    drop(chat.peer);
+    timeout(Duration::from_secs(10),async {
+        loop {
+            let check=std::process::Command::new("node").args(["-e",&format!("try{{process.kill({pid},0)}}catch(e){{process.exit(e.code==='ESRCH'?0:2)}}process.exit(1)")]).status().unwrap();
+            if check.success(){break}
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn client_wait_does_not_block_kill() {
+    let mut chat = TestChat::project_peer();
+    start_turn(&mut chat).await;
+    let reply = chat
+        .request(
+            "terminal/create",
+            json!({
+                "command": "node", "args": ["-e", "setInterval(()=>{},1000)"]
+            }),
+        )
+        .await;
+    let id = &reply["result"]["terminalId"];
+    assert!(id.is_string(), "{reply}");
+    for (number, method) in [(1, "terminal/wait_for_exit"), (2, "terminal/kill")] {
+        chat.send(json!({"jsonrpc":"2.0","id":number,"method":method,
+            "params":{"sessionId":"chat","terminalId":id}}))
+            .await;
+    }
+    let mut replies = [chat.read().await, chat.read().await];
+    replies.sort_by_key(|r| r["id"].as_u64());
+    for (idx, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["id"], idx + 1);
+        assert!(reply["result"].is_object(), "{reply}");
+    }
 }
