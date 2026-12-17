@@ -4,10 +4,13 @@
 //! starts the thread's queued messages, one after each completed turn.
 //! What an agent with subagents adds after a turn is stored with that turn,
 //! and at once: a chat with no turn in progress can be closed at any time.
+//! The subagents' own conversations are the business of [`Children`].
 use crate::{
     Attachment, Attachments, Checkpoints, Command, Content, Event, PauseReason, PermissionRequest,
-    Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, SubagentId, ToolCall,
+    Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, SubagentEntry, SubagentId,
+    ToolCall,
     checkpoints::Saved,
+    children::Children,
     question::AgentQuestion,
     queue::Control,
     store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
@@ -189,6 +192,30 @@ impl Pump {
         self.store.commit(changes).await.map_err(unsaved)
     }
 
+    /// A request of a subagent has its answer in the turn and in the
+    /// subagent's own conversation.
+    async fn answered(
+        &self,
+        children: &mut Children,
+        subagent: Option<SubagentId>,
+        run: RunId,
+        id: u64,
+        choice: Option<(String, bool)>,
+    ) -> Result<(), String> {
+        let mut changes = Vec::new();
+        if let Some(subagent) = subagent {
+            let entry = SubagentEntry::Answered {
+                run,
+                id,
+                choice: choice.clone(),
+            };
+            let answered = children.with(&subagent, entry).await;
+            changes.extend(answered.map_err(unsaved)?);
+        }
+        changes.push(Change::PermissionAnswered { run, id, choice });
+        self.commit(changes).await
+    }
+
     /// Changes the queue and shows it. `Err` when the store failed.
     async fn change_queue(&self, change: QueueChange) -> Result<(), String> {
         let reply = self.store.change_queue(self.thread, change).await;
@@ -316,6 +343,9 @@ impl Pump {
         // an earlier one left.
         self.change_queue(QueueChange::Pause(PauseReason::Disconnected))
             .await?;
+        let mut children = Children::open(self.store.clone(), self.thread)
+            .await
+            .map_err(unsaved)?;
         loop {
             tokio::select! {
                 // Stop before a queued message, a changed setting before the
@@ -484,12 +514,19 @@ impl Pump {
                     }
                     self.show_queue().await?;
                 }
-                _ = flush.tick(), if !said.is_empty() || !tools.changed.is_empty() => {
+                written = children.written(), if children.writing() => written.map_err(unsaved)?,
+                _ = flush.tick(), if !said.is_empty()
+                    || !tools.changed.is_empty()
+                    || children.waiting() =>
+                {
                     if let Some(run) = active.or(last) {
                         let mut changes = tools.flush(run);
                         changes.extend(said.flush(run));
-                        self.commit(changes).await?;
+                        if !changes.is_empty() {
+                            self.commit(changes).await?;
+                        }
                     }
+                    children.flush();
                 }
                 event = from_driver.recv() => {
                     let Some(mut event) = event else {
@@ -628,7 +665,14 @@ impl Pump {
                             // The next turn has already begun.
                             self.commit(addition(&event).into_iter().collect()).await?;
                         }
-                        Event::Subagent(_) | Event::SubagentActivity(..) => {}
+                        Event::Subagent(subagent) => {
+                            children.changed(subagent).await.map_err(unsaved)?;
+                        }
+                        Event::SubagentActivity(id, activity) => {
+                            if !children.did(id, activity).await.map_err(unsaved)? {
+                                continue;
+                            }
+                        }
                         Event::PermissionRequested(run, request) if recent(run) => {
                             let mut changes = open.map_or_else(Vec::new, |run| said.flush(run));
                             changes.push(Change::PermissionAsked {
@@ -636,21 +680,28 @@ impl Pump {
                                 id: request.id,
                                 title: request.title.clone(),
                             });
+                            if let Some(id) = &request.subagent {
+                                let entry = SubagentEntry::Asked {
+                                    run: *run,
+                                    id: request.id,
+                                    title: request.title.clone(),
+                                    question: false,
+                                };
+                                let asked = children.with(id, entry).await;
+                                changes.extend(asked.map_err(unsaved)?);
+                            }
                             self.commit(changes).await?;
                             asked.insert(request.id, (*run, request.clone()));
                         }
                         Event::PermissionResolved(run, id, option) if asked.contains_key(id) => {
-                            let choice = asked.remove(id).and_then(|(_, request)| {
+                            let request = asked.remove(id).map(|(_, request)| request);
+                            let choice = request.as_ref().and_then(|request| {
                                 let option = option.as_deref()?;
                                 let option = request.options.iter().find(|o| o.id == option)?;
                                 Some((option.label.clone(), option.kind.allows()))
                             });
-                            self.commit(vec![Change::PermissionAnswered {
-                                run: *run,
-                                id: *id,
-                                choice,
-                            }])
-                            .await?;
+                            let of = request.and_then(|request| request.subagent);
+                            self.answered(&mut children, of, *run, *id, choice).await?;
                         }
                         Event::QuestionAsked(run, question) if recent(run) => {
                             let mut changes = open.map_or_else(Vec::new, |run| said.flush(run));
@@ -659,18 +710,25 @@ impl Pump {
                                 id: question.id,
                                 message: question.message.clone(),
                             });
+                            if let Some(id) = &question.subagent {
+                                let entry = SubagentEntry::Asked {
+                                    run: *run,
+                                    id: question.id,
+                                    title: question.message.clone(),
+                                    question: true,
+                                };
+                                let asked = children.with(id, entry).await;
+                                changes.extend(asked.map_err(unsaved)?);
+                            }
                             self.commit(changes).await?;
                             questions.insert(question.id, (*run, question.clone()));
                         }
                         Event::QuestionResolved(run, id, reply) if questions.contains_key(id) => {
                             let question = questions.remove(id).map(|(_, question)| question);
-                            let choice = question.zip(reply.as_ref());
-                            self.commit(vec![Change::PermissionAnswered {
-                                run: *run,
-                                id: *id,
-                                choice: choice.map(|(question, reply)| question.summary(reply)),
-                            }])
-                            .await?;
+                            let choice = question.as_ref().zip(reply.as_ref());
+                            let choice = choice.map(|(question, reply)| question.summary(reply));
+                            let of = question.and_then(|question| question.subagent);
+                            self.answered(&mut children, of, *run, *id, choice).await?;
                         }
                         Event::Finished(run, outcome) if current(run) => {
                             let status = RunStatus::Finished(*outcome);
@@ -706,6 +764,7 @@ impl Pump {
                             } else {
                                 let _ = self.settle(last, &mut said, &mut tools).await;
                             }
+                            let _ = children.close().await;
                             self.disconnect_queue().await;
                             self.after(before.take()).await;
                             let _ = self.ui.send(event).await;

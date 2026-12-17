@@ -122,6 +122,7 @@ messages! {
 
     // store.rs
     unknown_turn => { en: "Unknown turn.", pl: "Nieznana tura." }
+    unknown_subagent => { en: "Unknown subagent.", pl: "Nieznany subagent." }
 
     // updates.rs
     development_build => {

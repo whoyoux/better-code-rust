@@ -398,10 +398,26 @@ impl Sessions {
                 }
             } else if !self.replaying {
                 self.activity(note, &mut events);
+            } else {
+                self.recall(note);
             }
             next = pending.pop();
         }
         Some(events)
+    }
+
+    /// What a subagent did before the load is in the store already. Only its
+    /// messages are kept, because a later change of one tells the whole of it.
+    fn recall(&mut self, note: SessionNotification) {
+        match note.update {
+            SessionUpdate::SessionMessage(message) => {
+                self.message(&note.session_id, message);
+            }
+            SessionUpdate::SessionMessageChunk(chunk) => {
+                self.message_chunk(&note.session_id, chunk);
+            }
+            _ => {}
+        }
     }
 
     fn activity(&mut self, note: SessionNotification, events: &mut Vec<Event>) {
