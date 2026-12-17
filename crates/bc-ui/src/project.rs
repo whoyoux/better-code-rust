@@ -44,7 +44,7 @@ pub(crate) struct Defaults {
     files: Option<Arc<dyn AgentSettings>>,
     projects: HashMap<PathBuf, ProjectFile>,
     reading: HashSet<PathBuf>,
-    saving: bool,
+    pub(crate) saving: bool,
     problem: Option<String>,
 }
 

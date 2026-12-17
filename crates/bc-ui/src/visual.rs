@@ -64,6 +64,8 @@
 //!
 //! `BC_UI_NOTIFY` posts system notifications, see `visual/notify.rs`.
 //!
+//! `BC_UI_KEYS` presses the keys shared with the terminal, see `visual/keys.rs`.
+//!
 //! `BC_UI_LIVE` edits the settings and themes, see `visual/live.rs`.
 //!
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
@@ -104,6 +106,7 @@ mod drafts;
 mod edge;
 mod edit;
 mod hints;
+mod keys;
 mod live;
 mod long;
 mod names;
@@ -167,6 +170,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
     let view = view.clone();
     window.defer(cx, move |window, cx| {
         eprintln!("visual-test: window ready");
+        // The first notification registers its sender in the user's registry,
+        // so a try must not use the name of the installed application.
+        if cfg!(windows) {
+            cx.set_app_identity("better-code.visual-test", "Better Code (test)");
+        }
         // BC_UI_LANG=pl|en switches the open window as Settings → General does.
         if let Ok(code) = std::env::var("BC_UI_LANG") {
             let Some(lang) = bc_i18n::Lang::from_code(&code) else {
@@ -520,6 +528,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_PDF").is_some() {
             pdf::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_KEYS").is_some() {
+            keys::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_TERMINAL").is_some() {
