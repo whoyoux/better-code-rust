@@ -178,7 +178,6 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
             code::install(cx);
             editor::install(cx);
             files::pdf::install(cx);
-            terminal::install(cx);
             cx.set_global(hints::Languages::default());
             hints::Languages::load(&engine, cx);
             let (new, open, settings, files, save) = if cfg!(target_os = "macos") {
@@ -216,6 +215,8 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
                 KeyBinding::new("shift-f12", hints::FindUsages, Some(EDITOR)),
                 KeyBinding::new("f2", hints::Rename, Some(EDITOR)),
             ]);
+            // After the keys of the window: of two equal bindings the later one wins.
+            terminal::install(cx);
             if cfg!(target_os = "macos") {
                 menus::install(cx);
             }

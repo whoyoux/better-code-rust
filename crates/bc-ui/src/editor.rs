@@ -2,7 +2,7 @@
 //! yet, saving in the background, and a file that changed on disk meanwhile.
 //! Nothing here writes over a change it has not shown.
 use crate::{
-    FindInChat,
+    EDITOR, FindInChat,
     code::Language,
     diff::{Mark, diff, row},
     files::{Attention, FilePanel, color, note, pdf::PdfPreview, preview::FilePreview, relative},
@@ -19,7 +19,7 @@ use gpui_kit::component::{
     h_flex,
     input::{
         AutoClosingPair, BracketPair, Copy, Cut, Editor, EditorState, Enter, Escape,
-        GoToDefinition, GutterStyle, IndentInline, InputEditsEvent, InputEvent, Paste, Rope,
+        GoToDefinition, GutterStyle, IndentInline, InputEditsEvent, InputEvent, Paste, Redo, Rope,
         Search, SelectAll, ShowHover, TabSize, ToggleCodeActions, language_config::LanguageConfig,
         set_language_config,
     },
@@ -143,6 +143,10 @@ pub(crate) fn install(cx: &mut App) {
             ),
         cx,
     );
+    // GPUI Kit has only Ctrl+Y there; VS Code and most editors have both.
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("ctrl-shift-z", Redo, Some(EDITOR))]);
+    }
 }
 
 /// How the lines of `text` are indented: tabs, or the usual step in spaces.
