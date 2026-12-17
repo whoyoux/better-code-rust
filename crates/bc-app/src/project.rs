@@ -208,21 +208,39 @@ fn remove(root: &mut Json, path: &[&str]) {
     }
 }
 
+/// The names the file has for this folder. On Windows the user may write it
+/// with `/`. Of several, the last one is in effect.
+fn spellings(root: &Json, folder: &Path) -> Vec<String> {
+    let known = root["projects"].as_object().into_iter().flatten();
+    known
+        .filter(|(name, _)| Path::new(name) == folder)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 pub(crate) fn save(config: &Path, picks: &[SavedPick]) -> Result<()> {
     settings::update(config, |root| {
         for pick in picks {
-            let folder = match &pick.project {
-                Some(folder) => Some(folder.to_str().with_context(t::file_not_text)?),
-                None => None,
-            };
-            let mut path: Vec<&str> = folder.into_iter().flat_map(|f| ["projects", f]).collect();
-            path.extend(["agents", pick.agent]);
             let field = name(pick.setting);
-            match &pick.value {
-                Some(value) => object(root, &path)?[field] = value.as_str().into(),
-                None => {
-                    path.push(field);
-                    remove(root, &path);
+            let Some(folder) = &pick.project else {
+                let path = ["agents", pick.agent];
+                match &pick.value {
+                    Some(value) => object(root, &path)?[field] = value.as_str().into(),
+                    None => remove(root, &[path[0], path[1], field]),
+                }
+                continue;
+            };
+            let mut names = spellings(root, folder);
+            if let Some(value) = &pick.value {
+                let name = match names.pop() {
+                    Some(name) => name,
+                    None => folder.to_str().with_context(t::file_not_text)?.to_owned(),
+                };
+                let path = ["projects", &name, "agents", pick.agent];
+                object(root, &path)?[field] = value.as_str().into();
+            } else {
+                for name in &names {
+                    remove(root, &["projects", name, "agents", pick.agent, field]);
                 }
             }
         }
@@ -400,6 +418,23 @@ mod tests {
         let left = settings::raw(config)?.context("settings")?;
         assert_eq!(left["agents"], json!({"claude":{"x":1}}));
         assert!(left.get("projects").is_none() && left["later"] == 1);
+        // The same folder in another spelling is not written a second time.
+        fs::write(
+            config.join("settings.json"),
+            r#"{"projects":{"/work//some.project/":{"agents":{"claude":{"effort":"low"}}}}}"#,
+        )?;
+        save(config, &[pick(Some(&folder), Setting::Model, Some("opus"))])?;
+        let both = picks(Some("opus"), Some("low"), None);
+        assert_eq!(read()?.projects[&folder]["claude"], both);
+        save(
+            config,
+            &[
+                pick(Some(&folder), Setting::Model, None),
+                pick(Some(&folder), Setting::Effort, None),
+            ],
+        )?;
+        let left = settings::raw(config)?.context("settings")?;
+        assert!(left.get("projects").is_none(), "{left}");
         // The user's text of another type is not replaced.
         fs::write(config.join("settings.json"), r#"{"agents":"mine"}"#)?;
         assert!(save(config, &[pick(None, Setting::Mode, Some("plan"))]).is_err());
