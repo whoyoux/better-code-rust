@@ -439,7 +439,7 @@ mod tests {
     /// Question `id`, by a subagent if it has a name.
     fn asks(turn: &mut Turn, id: u64, subagent: Option<&str>) {
         let (question, _) = AgentQuestion::new(id, "Which one?".into(), Vec::new(), false);
-        let question = question.from_subagent(subagent.map(|id| SubagentId(id.into())));
+        let question = question.from_subagent(subagent.map(|id| SubagentId::new("chat", id)));
         let place = turn.here();
         turn.permissions.push(Asked::question(question, place));
     }

@@ -1699,3 +1699,63 @@ fn words_of_old_and_new_turns_are_found_without_case_or_marks() {
     );
     assert!(find("brak").is_empty());
 }
+
+#[test]
+fn version_23_keeps_its_turns_and_takes_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = Connection::open(dir.path().join("state.db")).unwrap();
+        for sql in &MIGRATIONS[..23] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 23).unwrap();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO threads (id, profile, title, created_at, updated_at)
+                 VALUES ('{0}', 'Codex', 'old', 1, 1);
+                 INSERT INTO runs (id, thread_id, seq, prompt, answer, status, started_at)
+                 VALUES ('{1}', '{0}', 1, 'question', 'answer', 'completed', 1);
+                 INSERT INTO permissions (run_id, id, title, choice, allowed, position, ord)
+                 VALUES ('{1}', 1, 'of a subagent', 'Allow', 1, 0, 0);",
+                id_text(1),
+                id_text(10)
+            ))
+            .unwrap();
+    }
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let run = block(store.history(ThreadId(1))).unwrap().remove(0);
+    assert_eq!(run.answer, "answer");
+    assert_eq!(run.permissions[0].choice, Some(("Allow".into(), true)));
+    assert!(block(store.subagents(ThreadId(1))).unwrap().is_empty());
+    let child = SubagentId::new("chat", "child");
+    let unknown = block(store.subagent_history(ThreadId(1), child.clone()));
+    assert_eq!(unknown.unwrap(), None);
+    let subagent = bc_engine::Subagent {
+        id: child.clone(),
+        parent: None,
+        run: Some(RunId(10)),
+        tool: None,
+        title: None,
+        description: None,
+        model: None,
+        effort: None,
+        state: Default::default(),
+        error: None,
+        can_stop: false,
+    };
+    block(store.commit(vec![Change::Subagent {
+        thread: ThreadId(1),
+        subagent: Box::new(subagent.clone()),
+        at: 5,
+    }]))
+    .unwrap();
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let known = block(store.subagent_history(ThreadId(1), child)).unwrap();
+    assert_eq!(known.unwrap().subagent.info, subagent);
+    let backups = std::fs::read_dir(dir.path()).unwrap().filter(|entry| {
+        let name = entry.as_ref().unwrap().file_name();
+        name.to_string_lossy().starts_with("state-v23-")
+    });
+    assert_eq!(backups.count(), 1);
+}

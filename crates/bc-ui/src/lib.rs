@@ -913,7 +913,10 @@ impl Chat {
                 return;
             }
             // Their rows are THR-22a.
-            Event::Subagent(_) | Event::SubagentActivity(..) => return,
+            Event::Subagent(_)
+            | Event::SubagentActivity(..)
+            | Event::SubagentPatched(..)
+            | Event::SubagentReplayed(..) => return,
             Event::ChangeFailed(_, reason) => {
                 self.setting_error = Some(reason.clone());
                 return;
@@ -1038,6 +1041,8 @@ impl Chat {
             | Event::NotSent(..)
             | Event::Subagent(_)
             | Event::SubagentActivity(..)
+            | Event::SubagentPatched(..)
+            | Event::SubagentReplayed(..)
             | Event::ChangeFailed(..) => {}
         }
         self.remeasure(at, cx);

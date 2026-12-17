@@ -65,6 +65,10 @@ messages! {
         en: "Could not save the chat: {error:#}. The agent was stopped.",
         pl: "Nie udało się zapisać rozmowy: {error:#}. Agent zatrzymany.",
     }
+    subagents_not_saved(error) => {
+        en: "The last work of the subagents was not saved: {error:#}.",
+        pl: "Nie zapisano ostatniej pracy subagentów: {error:#}.",
+    }
     not_connected_yet => {
         en: "The agent is not connected yet.",
         pl: "Agent jeszcze się nie połączył.",
@@ -122,6 +126,7 @@ messages! {
 
     // store.rs
     unknown_turn => { en: "Unknown turn.", pl: "Nieznana tura." }
+    unknown_subagent => { en: "Unknown subagent.", pl: "Nieznany subagent." }
 
     // updates.rs
     development_build => {

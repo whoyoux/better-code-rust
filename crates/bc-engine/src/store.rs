@@ -2,6 +2,9 @@
 use crate::{
     queue::{PauseReason, Queue, QueueChange, QueueReply, QueuedMessage},
     search::SearchHit,
+    subagent::{
+        StoredSubagent, Subagent, SubagentEntry, SubagentHistory, SubagentId, SubagentMessage,
+    },
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage},
 };
 use anyhow::{Result, bail};
@@ -272,6 +275,33 @@ pub enum Change {
         status: RunStatus,
         at: Millis,
     },
+    /// Adds a subagent of this chat, or updates the one with the same id by
+    /// the rules of [`StoredSubagent::update`].
+    Subagent {
+        thread: ThreadId,
+        subagent: Box<Subagent>,
+        at: Millis,
+    },
+    /// Adds to the conversation of a stored subagent, in this order.
+    SubagentEntries {
+        thread: ThreadId,
+        subagent: SubagentId,
+        entries: Vec<SubagentEntry>,
+        at: Millis,
+    },
+    /// What the agent says a stored subagent did, beside what is stored of it.
+    /// Takes the place of the one before; without entries there is none.
+    SubagentReplay {
+        thread: ThreadId,
+        subagent: SubagentId,
+        entries: Vec<SubagentEntry>,
+        at: Millis,
+    },
+    /// The session that ran the chat's subagents is gone. Those with
+    /// [unfinished](StoredSubagent::unfinished) work are
+    /// [`Interrupted`](crate::SubagentState::Interrupted) since it was stopped
+    /// or they were last heard of, and unfinished tool calls will have no result.
+    InterruptSubagents(ThreadId),
     /// The user's own name of a chat; `None` shows its title again. The first
     /// turn may still be on its way to the store.
     NameThread(ThreadId, Option<String>),
@@ -346,6 +376,43 @@ pub trait StateStore: Send + Sync {
         let page = self.history_page(thread, Span::Latest(usize::MAX));
         Box::pin(async move { Ok(page.await?.runs) })
     }
+    /// All subagents of a thread, as they were first named: each after the one
+    /// that started it. They appear in no list or search of chats.
+    fn subagents(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredSubagent>>>;
+    /// `None` for an unknown subagent.
+    fn subagent_history(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+    ) -> BoxFuture<'static, Result<Option<SubagentHistory>>>;
+    /// One tool call of a subagent.
+    fn subagent_tool(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<crate::ToolCall>>> {
+        let history = self.subagent_history(thread, subagent);
+        Box::pin(async move {
+            let mut tools = history.await?.into_iter().flat_map(|known| known.tools);
+            let found = tools.find(|tool| tool.call.id == id);
+            Ok(found.map(|tool| tool.call))
+        })
+    }
+    /// One message in the conversation of a subagent.
+    fn subagent_message(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<SubagentMessage>>> {
+        let history = self.subagent_history(thread, subagent);
+        Box::pin(async move {
+            let mut messages = history.await?.into_iter().flat_map(|known| known.messages);
+            let found = messages.find(|known| known.message.id == id);
+            Ok(found.map(|known| known.message))
+        })
+    }
     /// The last [`PROMPTS`] different texts the user sent, the newest first.
     fn prompts(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<String>>>;
     /// Ended turns of chats that are not archived, with words beginning like
@@ -411,6 +478,8 @@ struct Memory {
     catalogs: std::collections::BTreeMap<String, Vec<crate::Choice>>,
     threads: Vec<(ThreadInfo, bool)>,
     runs: Vec<(ThreadId, StoredRun)>,
+    /// With the time each was last heard of.
+    subagents: Vec<(ThreadId, SubagentHistory, Millis)>,
     quotas: Quotas,
     costs: std::collections::HashMap<ThreadId, Cost>,
     disabled: Vec<String>,
@@ -464,6 +533,16 @@ impl MemoryStore {
             Some((_, run)) => Ok(run),
             None => bail!(t::unknown_turn()),
         }
+    }
+
+    fn subagent_mut<'a>(
+        memory: &'a mut Memory,
+        thread: ThreadId,
+        id: &SubagentId,
+    ) -> Option<(&'a mut SubagentHistory, &'a mut Millis)> {
+        let mut known = memory.subagents.iter_mut();
+        let found = known.find(|(t, known, _)| *t == thread && known.subagent.info.id == *id);
+        found.map(|(_, known, seen)| (known, seen))
     }
 }
 
@@ -607,6 +686,50 @@ impl StateStore for MemoryStore {
                             known.undone = undone;
                         }
                     }
+                    Change::Subagent {
+                        thread,
+                        subagent,
+                        at,
+                    } => match Self::subagent_mut(&mut memory, thread, &subagent.id) {
+                        Some((known, seen)) => {
+                            known.subagent.update(*subagent, at);
+                            *seen = at;
+                        }
+                        None => {
+                            let new = SubagentHistory::new(*subagent, at);
+                            memory.subagents.push((thread, new, at));
+                        }
+                    },
+                    Change::SubagentEntries {
+                        thread,
+                        subagent,
+                        entries,
+                        at,
+                    } => {
+                        let Some((known, seen)) =
+                            Self::subagent_mut(&mut memory, thread, &subagent)
+                        else {
+                            bail!(t::unknown_subagent());
+                        };
+                        entries.into_iter().for_each(|entry| known.add(entry));
+                        *seen = at;
+                    }
+                    Change::SubagentReplay {
+                        thread,
+                        subagent,
+                        entries,
+                        ..
+                    } => {
+                        let Some((known, _)) = Self::subagent_mut(&mut memory, thread, &subagent)
+                        else {
+                            bail!(t::unknown_subagent());
+                        };
+                        known.apart = known.replay(entries);
+                    }
+                    Change::InterruptSubagents(thread) => {
+                        let mine = memory.subagents.iter_mut().filter(|(t, ..)| *t == thread);
+                        mine.for_each(|(_, known, seen)| known.interrupt(*seen));
+                    }
                     Change::FinishRun { run, status, .. } => {
                         Self::run_mut(&mut memory, run)?.status = status
                     }
@@ -718,6 +841,31 @@ impl StateStore for MemoryStore {
                 .collect();
             threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
             Ok(threads)
+        })
+    }
+
+    fn subagents(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredSubagent>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let memory = state.lock().unwrap();
+            let mine = memory.subagents.iter().filter(|(t, ..)| *t == thread);
+            Ok(mine.map(|(_, known, _)| known.summary()).collect())
+        })
+    }
+
+    fn subagent_history(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+    ) -> BoxFuture<'static, Result<Option<SubagentHistory>>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut memory = state.lock().unwrap();
+            let known = Self::subagent_mut(&mut memory, thread, &subagent);
+            Ok(known.map(|(known, _)| SubagentHistory {
+                subagent: known.summary(),
+                ..known.clone()
+            }))
         })
     }
 

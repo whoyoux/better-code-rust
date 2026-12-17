@@ -1,5 +1,6 @@
 //! SQLite state store: one writer thread, WAL, one application instance per data directory.
 mod search;
+mod subagents;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_core::{RunId, RunStatus, ThreadId};
@@ -7,8 +8,8 @@ use bc_engine::{
     Attachment, Change, Checkpoint, Choice, ChoiceName, ColorMode, Draft, FileFormat, FileRevision,
     ImageKind, LineBreak, ModelCatalog, ModelPreference, PauseReason, Picks, Place, Queue,
     QueueChange, QueueReply, QueuedMessage, Setting, Source, StateStore, StoredPermission,
-    StoredRun, StoredThought, StoredTool, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus,
-    UnsavedFile,
+    StoredRun, StoredSubagent, StoredThought, StoredTool, SubagentHistory, SubagentId,
+    SubagentMessage, ThreadInfo, ToolCall, ToolContent, ToolKind, ToolStatus, UnsavedFile,
     search::SearchHit,
     store::{HistoryPage, PROMPTS, Span, now, parse_status, status_name},
     usage::{ContextWindow, Cost, QuotaWindow, Quotas, RunUsage, Tokens},
@@ -25,7 +26,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 23;
+const SCHEMA: i32 = 24;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -270,6 +271,100 @@ INSERT INTO trusted_folders (path)
 "#,
     // AGT-10b: a question of the agent is stored like a permission.
     "ALTER TABLE permissions ADD COLUMN question INTEGER NOT NULL DEFAULT 0;",
+    // AGT-17b. Apart from `threads` and `runs`, so that no list or search of
+    // chats sees them. `chat` is the agent's session of the conversation and
+    // `session` the one of the subagent in it; `parent` and `peer` are of the
+    // same `chat`. With `apart`, the row is what a load said of the other one:
+    // see `SubagentHistory::apart`. One can be named before the first turn
+    // stores its chat. `position` and `ord` are as in
+    // `tool_calls`, in the subagent's own answer, which is last because a row
+    // is read up to the columns asked for.
+    r#"
+CREATE TABLE subagents (
+    id INTEGER PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    session TEXT NOT NULL,
+    apart INTEGER NOT NULL DEFAULT 0 CHECK (apart IN (0, 1)),
+    parent TEXT,
+    run_id TEXT,
+    tool_id TEXT,
+    title TEXT,
+    description TEXT,
+    model TEXT,
+    effort TEXT,
+    state TEXT NOT NULL CHECK (state IN ('unconfirmed', 'running', 'waiting', 'idle',
+        'completed', 'cancelled', 'failed', 'interrupted')),
+    error TEXT,
+    started_at INTEGER,
+    ended_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    UNIQUE (thread_id, chat, session, apart)
+) STRICT;
+
+-- `peer` is a subagent; without one, `main` says if it is the main agent.
+CREATE TABLE subagent_messages (
+    subagent INTEGER NOT NULL REFERENCES subagents (id),
+    id TEXT NOT NULL,
+    sent INTEGER NOT NULL CHECK (sent IN (0, 1)),
+    main INTEGER NOT NULL CHECK (main IN (0, 1)),
+    peer TEXT,
+    text TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (subagent, id)
+) STRICT;
+
+CREATE TABLE subagent_thoughts (
+    subagent INTEGER NOT NULL REFERENCES subagents (id),
+    id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (subagent, id)
+) STRICT;
+
+CREATE TABLE subagent_tools (
+    subagent INTEGER NOT NULL REFERENCES subagents (id),
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (subagent, id)
+) STRICT;
+CREATE INDEX subagent_tools_open ON subagent_tools (subagent)
+    WHERE status IN ('pending', 'running');
+
+-- Like `tool_content`.
+CREATE TABLE subagent_tool_content (
+    subagent INTEGER NOT NULL,
+    tool_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    path TEXT,
+    old_text TEXT,
+    new_text TEXT NOT NULL,
+    PRIMARY KEY (subagent, tool_id, seq),
+    FOREIGN KEY (subagent, tool_id) REFERENCES subagent_tools (subagent, id)
+) STRICT;
+
+-- The turn has the same request in `permissions`. Numbers begin again with
+-- every session, so the turn is part of the key.
+CREATE TABLE subagent_requests (
+    subagent INTEGER NOT NULL REFERENCES subagents (id),
+    run_id TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    question INTEGER NOT NULL CHECK (question IN (0, 1)),
+    choice TEXT,
+    allowed INTEGER,
+    position INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (subagent, run_id, id)
+) STRICT;
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -586,6 +681,7 @@ fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
          WHERE queue_paused IS NULL AND id IN (SELECT thread_id FROM queued_messages)",
         [PauseReason::Restarted.name()],
     )?;
+    subagents::interrupt(&tx, None)?;
     tx.commit()?;
     Ok(())
 }
@@ -778,6 +874,24 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             )?;
             index_answer(tx, &run);
         }
+        Change::Subagent {
+            thread,
+            subagent,
+            at,
+        } => subagents::store(tx, thread, *subagent, at)?,
+        Change::SubagentEntries {
+            thread,
+            subagent,
+            entries,
+            at,
+        } => subagents::add(tx, thread, &subagent, entries, at)?,
+        Change::SubagentReplay {
+            thread,
+            subagent,
+            entries,
+            at,
+        } => subagents::replay(tx, thread, &subagent, entries, at)?,
+        Change::InterruptSubagents(thread) => subagents::interrupt(tx, Some(thread))?,
         Change::BindSession { thread, session } => {
             tx.execute(
                 "UPDATE threads SET agent_session = ?2, context_used=NULL, context_size=NULL,
@@ -1354,6 +1468,36 @@ impl StateStore for SqliteStore {
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
+    }
+
+    fn subagents(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredSubagent>>> {
+        self.call(move |connection| subagents::list(connection, thread))
+    }
+
+    fn subagent_history(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+    ) -> BoxFuture<'static, Result<Option<SubagentHistory>>> {
+        self.call(move |connection| subagents::history(connection, thread, &subagent))
+    }
+
+    fn subagent_tool(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<ToolCall>>> {
+        self.call(move |connection| subagents::tool(connection, thread, &subagent, &id))
+    }
+
+    fn subagent_message(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+        id: String,
+    ) -> BoxFuture<'static, Result<Option<SubagentMessage>>> {
+        self.call(move |connection| subagents::message(connection, thread, &subagent, &id))
     }
 
     fn queue(&self, thread: ThreadId) -> BoxFuture<'static, Result<Queue>> {
