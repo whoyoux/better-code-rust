@@ -65,7 +65,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | D. Edytor wiadomości | CMP | 22 | 4 | 7 | 8 | 3 | 0 |
 | E. Git, worktree, checkpointy, diff | GIT | 18 | 2 | 7 | 6 | 3 | 0 |
 | F. Hosting kodu (PR, CI, issues) | SCM | 8 | 0 | 0 | 2 | 6 | 0 |
-| G. Panele (terminal, pliki, przeglądarka) | PNL | 17 | 2 | 5 | 5 | 5 | 0 |
+| G. Panele (terminal, pliki, przeglądarka) | PNL | 17 | 2 | 6 | 4 | 5 | 0 |
 | H. Narzędzia dla agentów, HTML | TOOL | 15 | 0 | 4 | 4 | 7 | 0 |
 | I. Serwery MCP i skille | MCP | 7 | 0 | 2 | 4 | 1 | 0 |
 | J. Ustawienia, skróty, wygląd (w tym motywy) | SET | 22 | 9 | 6 | 3 | 3 | 1 |
@@ -75,9 +75,9 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | N. Sekrety | SEC | 3 | 0 | 1 | 1 | 1 | 0 |
 | O. Powłoka desktop | DSK | 10 | 3 | 2 | 3 | 2 | 0 |
 | P. Diagnostyka i utrzymanie | DIA | 6 | 2 | 1 | 2 | 1 | 0 |
-| **Razem w katalogu** | | **220** | **50** | **64** | **59** | **46** | **1** |
+| **Razem w katalogu** | | **220** | **50** | **65** | **58** | **46** | **1** |
 
-**219 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 114 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
+**219 propozycji do rozważenia** to suma P0–P3. SET-11 (własny CSS całej aplikacji) pozostaje w katalogu dla porównania. Osobno §5 wymienia 16 wyłączeń. P0 i P1 razem dają 115 pozycji. Wielkość wiersza w tabeli nie odpowiada nakładowi pracy.
 
 **Proponowany zakres P0 wynosi 50 pozycji.** Z P1 przesunięto odzyskiwanie wątku (AGT-12), odświeżanie ustawień (SET-03), wybór motywu z podglądem (SET-19), odnajdywanie programów po starcie z ikony (DSK-05) i migracje bazy (DIA-04). Z P2 przesunięto aktualizacje aplikacji przez GitHub Releases (DSK-03). Instalacja, poprawność zapisu, prywatność i testy na trzech systemach obowiązują przekrojowo.
 
@@ -256,7 +256,7 @@ Przed przejęciem zadania sprawdź [stan etapów, rewizje i zakresy pracy równo
 | PNL-09 | Element picker, adnotacje jako chipy, nagrywanie | Osobna sesja narzędziowa. Każda strona i operacja wymaga ustalonego zakresu dostępu. | `bc-ui/browser` | P3 |
 | PNL-10 | Narzędzia agenta `preview_*` (open, act, snapshot, wait_for, evaluate, recording, „przejmij kontrolę”) | Opcjonalny izolowany proces automatyzacji przeglądarki. CDP pozostaje implementacją specyficzną dla Chromium. | `bc-ui/browser` | P3 |
 | PNL-11 | Mini-player podglądu (PiP) | osobne małe okno GPUI z webview | `bc-ui/browser` | P3 |
-| PNL-12 | Urządzenia w oknie aplikacji: symulator iOS i emulator Androida na macOS, emulator Androida na Windows. Później narzędzia agenta `device_*` | Wspólny panel „Urządzenie” i oddzielne integracje dla Androida i iOS (§6.6). iOS wymaga macOS z Xcode. | `bc-platform/devices` | P2 |
+| PNL-12 | Urządzenia w oknie aplikacji: symulator iOS i emulator Androida na macOS, emulator Androida na Windows. Później narzędzia agenta `device_*` | Wspólny panel „Urządzenie” i oddzielne integracje dla Androida i iOS (§6.6). iOS wymaga macOS z Xcode. | `bc-platform/devices` | P1 |
 | PNL-13 | SnapShot: zrzut okna + tekst dostępności do szkicu | `CaptureService` uwzględnia uprawnienia systemowe i portal na Waylandzie. Użytkownik widzi podgląd przed udostępnieniem. | `bc-platform/media` | P3 |
 | PNL-14 | Ulubione pliki, „otwórz w zewnętrznym edytorze” | lista w ustawieniach. `code -g ścieżka:linia` | `bc-ui/code` | P2 |
 | PNL-15 | Menu kontekstowe plików i folderów: pokaż w Finderze / Eksploratorze, kopiuj ścieżkę, nowy, zmień nazwę, do Kosza | Menu GPUI Kit, `reveal_path` i `open_with_system`. Zmiany na dysku przez `DocumentService`, tylko w folderze projektu. | `bc-ui/files`, `bc-platform/files` | P1 |
@@ -547,12 +547,22 @@ Czytnik, zapis ramek i oczekiwanie na wynik żądania działają współbieżnie
 - Do subagenta nie można pisać, bo protokół zabrania `session/prompt` dla sesji podrzędnej. Zatrzymać można go tylko wtedy, gdy zgłosił `capabilities.cancel`. Stop w rozmowie nadrzędnej zatrzymuje całą turę.
 - Po `session/load` poprzedni stan subagentów jest nieaktualny, dopóki agent nie przyśle nowego `subagent_update`.
 
+**Jak robi to T3 Code** (przejrzane 17 grudnia 2026 r., rewizja `e9c1dd5`). T3 ma dwa rodzaje subagentów. Własnych subagentów dostawcy pokazuje tylko do odczytu. Delegowanie przez `delegate_task` tworzy pełny wątek potomny z własnym polem wiadomości (u nas TOOL-06). Z pierwszego rodzaju bierzemy:
+
+- **Polecenie subagenta.** Przychodzi jako `session_message` w sesji podrzędnej i staje się jej pierwszą wiadomością ([subagentSessions.ts](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/packages/provider-acp-registry/src/server/subagentSessions.ts)). Wiadomość wysłaną przez samego subagenta trzeba odróżnić.
+- **Kolejność zdarzeń.** T3 przechowuje zdarzenia sesji podrzędnej, które wyprzedziły jej ogłoszenie, i łączy subagenta z wywołaniem narzędzia, które go uruchomiło ([adapter.ts](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/packages/provider-acp/src/server/adapter.ts)). Subagent może też pracować dłużej niż tura rodzica.
+- **Wiersz w rozmowie.** Ikona, nazwa, bieżąca czynność albo wynik w jednej linii, czas i stan. Przy prośbie o zgodę wiersz pokazuje „Czeka na zgodę”. Kilku subagentów tworzy grupę „Uruchomiono 3 subagentów” ([V2LifecycleRow.tsx](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/apps/web/src/components/chat/V2LifecycleRow.tsx)).
+- **Wejście do środka.** Kliknięcie otwiera kartę w prawym panelu, a Cmd/Ctrl+klik główny widok. Zamiast pola wiadomości jest pasek z modelem, wysiłkiem, stanem, czasem i przyciskiem „Otwórz rozmowę nadrzędną” ([ProviderSubagentBar.tsx](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/apps/web/src/components/chat/ProviderSubagentBar.tsx)).
+- **Panel subagentów.** Drzewo do trzech poziomów wcięcia, podsumowanie „2 pracuje · 1 gotowy”, podgląd postępu lub wyniku, czas i przycisk Stop ([ThreadSubagentsPanel.tsx](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/apps/web/src/components/chat/ThreadSubagentsPanel.tsx)).
+
+U nas zapis i rysowanie mają być lżejsze: tekst subagentów łączymy przed zapisem, a otwarta rozmowa rodzica rysuje tylko wiersze, nie całe historie.
+
 **Instrukcje i narzędzia projektu (AGT-34).** Aplikacja uruchamia agenta w katalogu projektu, a pliki repozytorium czyta sam program dostawcy. Stan ustalony 17 grudnia 2026 r. z kodu i dokumentacji, bez próby z modelem:
 
 | Agent | Instrukcje | Skille i pozostałe |
 |---|---|---|
 | Claude (adapter 0.117.1, Claude Code 2.1.341) | `CLAUDE.md`, a gdy go nie ma, [`AGENTS.md`](https://code.claude.com/docs/en/memory) (od 2.1.277) | Adapter wczytuje ustawienia użytkownika, projektu i lokalne, czyli `.claude/`. Działanie `.mcp.json` do sprawdzenia. |
-| Codex | `AGENTS.md`. Samego `CLAUDE.md` domyślnie nie czyta (do sprawdzenia) | Skille i komendy zgłasza adapter. |
+| Codex | `AGENTS.md`. Samego `CLAUDE.md` nie czyta (do sprawdzenia), co właściciel uznał za wystarczające | Skille i komendy zgłasza adapter. |
 | Kilo Code 7.8.32 | [`AGENTS.md`, a gdy go nie ma, `CLAUDE.md`](https://github.com/Kilo-Org/kilocode/blob/v7.8.32/packages/opencode/src/session/instruction.ts) | Skille z `.claude/`, `.agents/` i `.kilo/`. `--pure` wyłącza tylko zewnętrzne wtyczki. |
 
 Znana luka: z kluczem API wpisanym w aplikacji ustawiamy dla Kilo `KILO_DISABLE_PROJECT_CONFIG`, żeby repozytorium nie przekierowało klucza na obcy adres. Ta sama zmienna wyłącza `AGENTS.md` projektu. Trzeba przekazać instrukcje inaczej, bez zdejmowania tej ochrony.
@@ -589,8 +599,11 @@ Czat i Kod to dwa układy. Zmiana układu zachowuje szkic, aktywną turę i niez
 
 **Urządzenia (PNL-12).** Panel „Urządzenie” pokazuje na żywo ekran symulatora lub emulatora. Przyjmuje kliknięcia, przeciąganie, klawiaturę, przycisk ekranu głównego i obrót, robi zrzuty oraz instaluje i uruchamia aplikację. Lista obejmuje urządzenia już utworzone w Xcode i Android Studio. Samych Xcode i Android SDK aplikacja nie pobiera. Gdy ich brakuje, mówi, co zainstalować.
 
-- **Android (macOS i Windows).** Do próby: lokalny interfejs gRPC emulatora (obraz i dotyk) oraz `adb` do instalacji i uruchamiania. Na Windows sprawdzić akcelerację WHPX.
-- **iOS (tylko macOS).** `xcrun simctl` uruchamia symulator, instaluje aplikacje i robi zrzuty, ale nie wysyła dotyku. Sposób na płynny obraz i dotyk wybieramy po próbie, z oceną licencji i odporności na nową wersję Xcode.
+- **Jak robi to T3 Code.** T3 sam nie obsługuje symulatorów. Pobiera z npm [expo-device-hub](https://github.com/expo/expo-device-hub) 0.26.1 (MIT, ok. 78 MB, wymaga Node.js), a do sterowania przez agenta `agent-device` 0.22.0 ([DeviceToolchain.ts](https://github.com/pingdotgg/t3code/blob/e9c1dd543ad045798efcc38120816db069d1c104/apps/server/src/device/DeviceToolchain.ts)). W środku są `serve-sim` dla iOS i `serve-emu` dla Androida (oba Apache 2.0). Obraz jest kodowany do H.264, idzie przez lokalny serwer i jest dekodowany w przeglądarce. Android wymaga dodatkowo `ffmpeg`.
+- **Co robimy inaczej.** Okno jest natywne, więc pomijamy Node.js, kodowanie wideo, serwer i `ffmpeg`. To ma dać mniejsze opóźnienie i zużycie procesora, ale potwierdzi to dopiero pomiar w PNL-12a. Układ panelu i zestaw funkcji bierzemy z T3.
+- **iOS (tylko macOS).** [serve-sim](https://github.com/EvanBacon/serve-sim) pokazuje sprawdzoną drogę: `SimulatorKit` oddaje ekran jako wspólną pamięć (`IOSurface`), a dotyk idzie przez kanał HID symulatora. Na macOS GPUI rysuje `CVPixelBuffer` bezpośrednio (`paint_surface`), ale tylko w formacie NV12, więc klatkę BGRA trzeba przeliczyć na karcie graficznej. To prywatne biblioteki Apple, dlatego działają w osobnym procesie pomocniczym i mogą wymagać poprawek po nowej wersji Xcode. Według opisu `serve-sim` w Xcode 27 klawiatura wymaga widocznego okna Device Hub i zgody na Dostępność.
+- **Android (macOS i Windows).** Emulator udostępnia lokalne gRPC: `streamScreenshot` ze wspólną pamięcią i `sendTouch`. `adb` służy do instalacji i uruchamiania. Na Windows `paint_surface` w GPUI niczego nie rysuje, więc klatki przekazujemy jako obrazy; koszt do zmierzenia, razem z WHPX. Telefon podłączony kablem wymaga `scrcpy` i dekodera wideo, dlatego zostaje na później.
+- **Sterowanie.** `xcrun simctl` i `emulator`/`adb` dają listę urządzeń, start, wyłączenie, zrzut, tryb ciemny, rozmiar tekstu i lokalizację.
 - Obraz trafia do widoku z ograniczoną kolejką klatek, a ukryty panel nie pobiera obrazu. Zamknięcie aplikacji nie wyłącza urządzenia, którego sama nie uruchomiła.
 - Narzędzia agenta `device_*` powstają po serwerze MCP aplikacji (§6.5) i wymagają zgody użytkownika.
 
