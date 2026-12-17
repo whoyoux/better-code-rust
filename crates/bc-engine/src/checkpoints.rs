@@ -141,7 +141,8 @@ impl EngineHandle {
         self
     }
 
-    fn checkpoint_ops(&self) -> Result<Arc<dyn Checkpoints>> {
+    fn checkpoint_ops(&self, root: &Path) -> Result<Arc<dyn Checkpoints>> {
+        self.trusted.check(root)?;
         self.checkpoints
             .clone()
             .ok_or_else(|| anyhow::anyhow!(bc_i18n::engine::no_git()))
@@ -154,7 +155,7 @@ impl EngineHandle {
         root: PathBuf,
         turn: Checkpoint,
     ) -> BoxFuture<'static, Result<UndoPlan>> {
-        let (ops, store) = (self.checkpoint_ops(), self.store.clone());
+        let (ops, store) = (self.checkpoint_ops(&root), self.store.clone());
         self.on_runtime(Box::pin(async move {
             let (run, known) = (turn.run, turn.undone);
             let plan = ops?.plan(root, turn).await?;
@@ -172,7 +173,7 @@ impl EngineHandle {
         root: PathBuf,
         run: RunId,
     ) -> BoxFuture<'static, Result<Option<Checkpoint>>> {
-        let (ops, store) = (self.checkpoint_ops(), self.store.clone());
+        let (ops, store) = (self.checkpoint_ops(&root), self.store.clone());
         self.on_runtime(Box::pin(async move {
             let found = ops?.recover(root, run).await?;
             if let Some(turn) = &found {
@@ -190,7 +191,7 @@ impl EngineHandle {
         redo: bool,
         paths: Vec<String>,
     ) -> BoxFuture<'static, Result<()>> {
-        let (ops, store) = (self.checkpoint_ops(), self.store.clone());
+        let (ops, store) = (self.checkpoint_ops(&root), self.store.clone());
         self.on_runtime(Box::pin(async move {
             let run = turn.run;
             ops?.undo(root, turn, redo, paths).await?;
@@ -203,13 +204,13 @@ impl EngineHandle {
         &self,
         root: PathBuf,
     ) -> BoxFuture<'static, Result<Option<Interrupted>>> {
-        let ops = self.checkpoint_ops();
+        let ops = self.checkpoint_ops(&root);
         self.on_runtime(Box::pin(async move { ops?.interrupted(root).await }))
     }
 
     /// Runs to the end even if the result is not awaited any more.
     pub fn settle_undo(&self, root: PathBuf, finish: bool) -> BoxFuture<'static, Result<Kept>> {
-        let (ops, store) = (self.checkpoint_ops(), self.store.clone());
+        let (ops, store) = (self.checkpoint_ops(&root), self.store.clone());
         self.on_runtime(Box::pin(async move {
             let ops = ops?;
             let Some(found) = ops.interrupted(root.clone()).await? else {

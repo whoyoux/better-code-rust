@@ -89,6 +89,10 @@ impl TestChat {
         .with_attachments(Arc::new(copies))
         .with_files(Arc::new(bc_platform::files::LocalFiles))
         .with_checkpoints(Arc::new(bc_platform::git::LocalGit));
+        let workdir = workdir(files.path());
+        if let Workdir::Project(folder) = &workdir {
+            drop(engine.trust(folder.clone()));
+        }
         let (session, events) = engine.connect(
             thread,
             Profile {
@@ -96,7 +100,7 @@ impl TestChat {
                 ..PROFILES[0]
             },
             SessionPlan {
-                workdir: workdir(files.path()),
+                workdir,
                 resume: resume.map(str::to_owned),
                 picks,
             },

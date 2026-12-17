@@ -104,6 +104,9 @@ impl Workspace {
         if self.settings_open {
             return;
         }
+        if !self.terminal.open && self.untrusted().is_some() {
+            return self.with_trust(window, cx, Self::toggle_terminal);
+        }
         self.terminal.open = !self.terminal.open;
         if self.terminal.open {
             if let Some(panel) = self.terminal_panel(cx) {
@@ -129,6 +132,11 @@ impl Workspace {
             .filter_map(|panel| panel.read(cx).running())
             .filter(|terminal| terminal.busy())
             .count()
+    }
+
+    /// Its next picture starts a new shell.
+    pub(crate) fn forget_terminal(&mut self, folder: &PathBuf) {
+        self.terminal.shells.remove(folder);
     }
 
     /// Ends the shells in folders no chat uses any more.

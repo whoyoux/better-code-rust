@@ -449,6 +449,22 @@ messages! {
     // editor.rs
     file_missing => { en: "The file no longer exists.", pl: "Tego pliku już nie ma." }
     discard => { en: "Discard", pl: "Odrzuć" }
+    trust_title(name) => { en: "Do you trust the folder {name}?", pl: "Czy ufasz folderowi {name}?" }
+    trust_text => {
+        en: "The agent, the terminal, Git and code hints can start programs and use settings found in it. Until you trust it, you can only view and edit its files.",
+        pl: "Agent, terminal, Git i podpowiedzi kodu mogą uruchamiać programy i korzystać z ustawień, które w nim są. Dopóki mu nie zaufasz, możesz tylko przeglądać i edytować pliki.",
+    }
+    trust_folder => { en: "Trust the folder", pl: "Ufam temu folderowi" }
+    trust_only_view => { en: "Only view files", pl: "Tylko przeglądaj pliki" }
+    trust_note => {
+        en: "Files only: you have not marked this folder as trusted, so the agent, the terminal, Git and code hints are off.",
+        pl: "Tylko pliki: ten folder nie jest oznaczony jako zaufany, więc agent, terminal, Git i podpowiedzi kodu są wyłączone.",
+    }
+    trust_ask => { en: "Trust the folder…", pl: "Zaufaj folderowi…" }
+    trust_not_saved(error) => {
+        en: "The trust in the folder was not saved, so you will be asked again after a restart: {error}",
+        pl: "Nie zapisano zaufania do folderu, więc po ponownym uruchomieniu zapytamy znowu: {error}",
+    }
     closing_title => { en: "Close Better Code?", pl: "Zamknąć Better Code?" }
     closing_chat(title) => {
         en: "The agent is still working in “{title}”.",

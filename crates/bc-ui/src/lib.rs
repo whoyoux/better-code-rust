@@ -32,6 +32,7 @@ mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
 pub use language::SaveLanguage;
 pub use theme::{ImportedTheme, Reloaded, ThemeFiles};
+mod trust;
 mod unsaved;
 mod updates;
 pub use updates::{AppUpdates, SaveMode};
@@ -1388,6 +1389,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if open && self.untrusted().is_some() {
+            // The list comes from the agent.
+            return self.with_trust(window, cx, move |this, window, cx| {
+                this.toggle_menu(setting, true, window, cx);
+            });
+        }
         if open && setting == Setting::Model {
             // A disabled provider has no catalog; offer the first enabled one.
             let active = self.chats[self.active].profile;
@@ -1634,6 +1641,7 @@ impl Workspace {
         self.draft_changed(cx);
         self.open_menu = None;
         self.input.update(cx, |s, cx| s.focus(window, cx));
+        self.with_trust(window, cx, |_, _, _| ());
         cx.notify();
     }
 
@@ -1846,6 +1854,16 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        let window = self.window;
+        cx.subscribe(&panel, move |_, _, _: &trust::AskTrust, cx| {
+            let view = cx.entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    view.update(cx, |this, cx| this.with_trust(window, cx, |_, _, _| ()));
+                });
+            });
+        })
+        .detach();
         cx.subscribe(&panel, |this, _, _: &hints::ShowLanguages, cx| {
             this.show_languages(cx);
         })
@@ -1975,6 +1993,9 @@ impl Workspace {
 
     /// Opening a picker and sending the first prompt use the same ACP session.
     fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.untrusted().is_some() {
+            return;
+        }
         let chat = self
             .preview
             .as_mut()
@@ -2046,6 +2067,9 @@ impl Workspace {
         }
         if chat.connecting() || chat.session.as_ref().is_some_and(Session::switching) {
             return;
+        }
+        if self.untrusted().is_some() {
+            return self.with_trust(window, cx, Self::send);
         }
         self.open_menu = None;
         self.connect(cx);

@@ -294,6 +294,7 @@ impl EngineHandle {
     }
 
     pub fn start_language(&self, id: &str, root: PathBuf) -> Result<CodeProject> {
+        self.trusted.check(&root)?;
         let _runtime = self.runtime.enter();
         self.language_ops()?.start(id, root)
     }

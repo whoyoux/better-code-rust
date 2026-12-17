@@ -1505,6 +1505,40 @@ fn sending_forgets_the_draft_it_was_but_not_the_next_one() {
 }
 
 #[test]
+fn version_21_trusts_the_folders_agents_have_worked_in() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut old = Connection::open(dir.path().join("state.db")).unwrap();
+        let tx = old.transaction().unwrap();
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(21) {
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index as i32 + 1)
+                .unwrap();
+        }
+        tx.execute_batch(
+            "INSERT INTO threads (id, profile, title, created_at, updated_at, project)
+             VALUES ('01', 'Claude Code', 'One', 1, 1, '/work/żółw'),
+                    ('02', 'Claude Code', 'Two', 1, 1, '/work/żółw'),
+                    ('03', 'Claude Code', 'None', 1, 1, NULL);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let folders = |store: &SqliteStore| block(store.trusted_folders()).unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(folders(&store), [PathBuf::from("/work/żółw")]);
+    for _ in 0..2 {
+        block(store.commit(vec![Change::TrustFolder("/other".into())])).unwrap();
+    }
+    drop(store);
+    let store = SqliteStore::open(dir.path()).unwrap();
+    assert_eq!(
+        folders(&store),
+        [PathBuf::from("/other"), PathBuf::from("/work/żółw")]
+    );
+}
+
+#[test]
 fn version_18_keeps_its_chats_and_takes_names_and_pins() {
     let dir = tempfile::tempdir().unwrap();
     {

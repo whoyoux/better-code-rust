@@ -275,6 +275,11 @@ impl FilePanel {
         panel
     }
 
+    /// Whether programs, Git and code hints may run here.
+    pub(crate) fn trusted(&self) -> bool {
+        self.engine.trusted(&self.root)
+    }
+
     /// Reads again every folder shown, the open file and the Git status.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
@@ -767,6 +772,7 @@ impl Render for FilePanel {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
+            .children(self.untrusted_note(cx))
             .child(if self.changes.shown {
                 self.changes_body(cx)
             } else {

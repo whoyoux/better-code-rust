@@ -200,6 +200,9 @@ impl Workspace {
         self.open_menu = None;
         self.connect(cx);
         let chat = &mut self.chats[self.active];
+        if chat.session.is_none() {
+            return;
+        }
         chat.queue.note = None;
         match chat.session.as_ref().map(Session::resume_queue) {
             Some(Err(error)) => chat.queue.note = Some(format!("{error:#}")),

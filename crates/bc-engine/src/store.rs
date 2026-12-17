@@ -289,6 +289,8 @@ pub enum Change {
         root: PathBuf,
         path: String,
     },
+    /// Programs may run in this folder from now on.
+    TrustFolder(PathBuf),
     DefaultModel(ModelPreference),
     ColorMode(ColorMode),
     /// Width of the file panel chosen by the user, in logical pixels.
@@ -381,6 +383,7 @@ pub trait StateStore: Send + Sync {
     fn drafts(&self) -> BoxFuture<'static, Result<Vec<Draft>>>;
     /// Texts that were never saved to their files, the oldest first.
     fn unsaved_files(&self) -> BoxFuture<'static, Result<Vec<UnsavedFile>>>;
+    fn trusted_folders(&self) -> BoxFuture<'static, Result<Vec<PathBuf>>>;
 }
 
 /// In-process store for tests and tools that must not touch the user's database.
@@ -406,6 +409,7 @@ struct Memory {
     labels: std::collections::HashMap<ThreadId, (Option<String>, Option<Millis>)>,
     drafts: Vec<Draft>,
     unsaved: Vec<UnsavedFile>,
+    trusted: BTreeSet<PathBuf>,
     fail: bool,
 }
 
@@ -624,6 +628,9 @@ impl StateStore for MemoryStore {
                             .unsaved
                             .retain(|f| (&f.root, &f.path) != (&root, &path));
                     }
+                    Change::TrustFolder(folder) => {
+                        memory.trusted.insert(folder);
+                    }
                     Change::DefaultModel(model) => memory.default_model = Some(model),
                     Change::ColorMode(mode) => memory.color_mode = mode,
                     Change::FilesWidth(width) => memory.files_width = Some(width),
@@ -834,6 +841,11 @@ impl StateStore for MemoryStore {
     fn color_mode(&self) -> BoxFuture<'static, Result<ColorMode>> {
         let state = self.state.clone();
         Box::pin(async move { Ok(state.lock().unwrap().color_mode) })
+    }
+
+    fn trusted_folders(&self) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
+        let state = self.state.clone();
+        Box::pin(async move { Ok(state.lock().unwrap().trusted.iter().cloned().collect()) })
     }
 
     fn files_width(&self) -> BoxFuture<'static, Result<Option<u32>>> {

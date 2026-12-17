@@ -58,6 +58,9 @@
 //!
 //! `BC_UI_CLOSING` closes the window during work, see `visual/closing.rs`.
 //!
+//! `BC_UI_TRUST` asks about a new folder, see `visual/trust.rs`. Every other
+//! try trusts the folder in `BC_UI_FILES`.
+//!
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
@@ -101,6 +104,7 @@ mod pdf;
 mod search;
 mod suggest;
 mod terminal;
+mod trust;
 
 /// A stalled GUI cannot advance its own timeout. Bound the entire opt-in probe,
 /// including window creation, drawing and shutdown, independently of GPUI.
@@ -420,7 +424,11 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Some(folder) = std::env::var_os("BC_UI_FILES") {
             view.update(cx, |workspace, cx| {
-                workspace.chats[workspace.active].project = Some(PathBuf::from(folder));
+                let folder = PathBuf::from(folder);
+                if std::env::var_os("BC_UI_TRUST").is_none() {
+                    drop(workspace.engine.trust(folder.clone()));
+                }
+                workspace.chats[workspace.active].project = Some(folder);
                 workspace.files_open = true;
                 if let Ok(width) = std::env::var("BC_UI_FILES_WIDTH") {
                     workspace.files_width = width.parse().unwrap_or_else(|e| fail(e));
@@ -453,6 +461,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_CUT") {
             cut::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_TRUST") {
+            trust::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_CLOSING") {

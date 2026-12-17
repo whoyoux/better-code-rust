@@ -190,7 +190,12 @@ impl EngineHandle {
     ) -> BoxFuture<'static, Result<Arc<dyn Terminal>>> {
         let terminals = self.terminals.clone();
         let runtime = self.runtime.clone();
+        let allowed = match &place {
+            Workdir::Project(folder) => self.trusted.check(folder),
+            Workdir::Scratch(_) => Ok(()),
+        };
         Box::pin(async move {
+            allowed?;
             let terminals = terminals.ok_or_else(|| anyhow!(t::no_terminal()))?;
             runtime
                 .spawn_blocking(move || terminals.open(place, size))

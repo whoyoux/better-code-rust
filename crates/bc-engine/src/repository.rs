@@ -4,7 +4,10 @@ use crate::{EngineHandle, GitMark};
 use anyhow::{Result, anyhow};
 use bc_i18n::engine as t;
 use futures::future::BoxFuture;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// What is compared with what.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,7 +135,8 @@ impl EngineHandle {
         self
     }
 
-    fn repository_ops(&self) -> Result<Arc<dyn Repository>> {
+    fn repository_ops(&self, root: &Path) -> Result<Arc<dyn Repository>> {
+        self.trusted.check(root)?;
         self.repository.clone().ok_or_else(|| anyhow!(t::no_git()))
     }
 
@@ -141,7 +145,7 @@ impl EngineHandle {
         root: PathBuf,
         source: ChangeSource,
     ) -> BoxFuture<'static, Result<Option<Changes>>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(async move { git?.changes(root, source).await }))
     }
 
@@ -151,7 +155,7 @@ impl EngineHandle {
         source: ChangeSource,
         file: ChangedFile,
     ) -> BoxFuture<'static, Result<Comparison>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(
             async move { git?.compare(root, source, file).await },
         ))
@@ -164,37 +168,37 @@ impl EngineHandle {
         files: Vec<ChangedFile>,
         message: String,
     ) -> BoxFuture<'static, Result<String>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(
             async move { git?.commit(root, files, message).await },
         ))
     }
 
     pub fn outgoing(&self, root: PathBuf) -> BoxFuture<'static, Result<Publishing>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(async move { git?.outgoing(root).await }))
     }
 
     /// Runs to the end even if the result is not awaited any more.
     pub fn push(&self, root: PathBuf, agreed: Outgoing) -> BoxFuture<'static, Result<()>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(async move { git?.push(root, agreed).await }))
     }
 
     pub fn branches(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<Branches>>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(async move { git?.branches(root).await }))
     }
 
     /// Runs to the end even if the result is not awaited any more.
     pub fn switch_branch(&self, root: PathBuf, branch: Branch) -> BoxFuture<'static, Result<()>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(async move { git?.switch(root, branch).await }))
     }
 
     /// Runs to the end even if the result is not awaited any more.
     pub fn create_branch(&self, root: PathBuf, name: String) -> BoxFuture<'static, Result<()>> {
-        let git = self.repository_ops();
+        let git = self.repository_ops(&root);
         self.on_runtime(Box::pin(
             async move { git?.create_branch(root, name).await },
         ))

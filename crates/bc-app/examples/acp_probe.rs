@@ -98,7 +98,9 @@ fn main() -> Result<()> {
                 }),
                 async {
                     let folder = tempfile::tempdir()?;
-                    let workdir = Workdir::Project(folder.path().canonicalize()?);
+                    let folder = folder.path().canonicalize()?;
+                    engine.trust(folder.clone()).await?;
+                    let workdir = Workdir::Project(folder);
                     if mode.as_deref() == Some("--usage") {
                         usage(&engine, profile, workdir).await
                     } else if live_usage {
@@ -600,6 +602,7 @@ async fn usage_live(
         };
         // Agents find a session by its folder; the first run's was temporary.
         std::fs::create_dir_all(&project)?;
+        engine.trust(project.clone()).await?;
         thread = saved.id;
         plan.workdir = Workdir::Project(project);
         plan.resume = Some(resume);

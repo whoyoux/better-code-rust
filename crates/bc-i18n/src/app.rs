@@ -21,6 +21,7 @@ messages! {
     read_names => { en: "the names of settings", pl: "nazw ustawień" }
     read_color_mode => { en: "the color mode", pl: "trybu kolorów" }
     read_files_width => { en: "the width of the file panel", pl: "szerokości panelu plików" }
+    read_trusted => { en: "the trusted folders", pl: "zaufanych folderów" }
     read_drafts => { en: "text that was not sent or saved", pl: "niewysłanego i niezapisanego tekstu" }
     update_unconfirmed => {
         en: "The update could not be confirmed.",

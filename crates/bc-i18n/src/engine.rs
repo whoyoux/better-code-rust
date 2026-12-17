@@ -11,6 +11,10 @@ messages! {
         en: "This build has no Git support.",
         pl: "Ta kompilacja nie obsługuje Gita.",
     }
+    folder_not_trusted => {
+        en: "You have not marked this folder as trusted, so no program runs in it.",
+        pl: "Ten folder nie jest oznaczony jako zaufany, więc nie działa w nim żaden program.",
+    }
     no_terminal => {
         en: "This build has no terminal.",
         pl: "Ta kompilacja nie ma terminala.",

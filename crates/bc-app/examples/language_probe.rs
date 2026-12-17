@@ -167,6 +167,7 @@ async fn measure(
     let root = PathBuf::from(root);
     let text = std::fs::read_to_string(root.join(file))?;
     let start = Instant::now();
+    engine.trust(root.clone()).await?;
     let code = engine.start_language(ID, root.clone())?;
     let project = Project { root, code };
     let sent = text.clone();
@@ -230,6 +231,7 @@ async fn check(engine: &EngineHandle, folder: &Path) -> Result<()> {
     )?;
     put("node_modules/lodash/index.js", "module.exports = {};\n")?;
 
+    engine.trust(root.clone()).await?;
     let code = engine.start_language(ID, root.clone())?;
     let mut phase = code.phase();
     let project = Project {

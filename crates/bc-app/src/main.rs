@@ -139,6 +139,12 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
         &mut warning,
         t::read_drafts(),
     )?;
+    let trusted = startup_read(
+        runtime.block_on(store.trusted_folders()),
+        trial,
+        &mut warning,
+        t::read_trusted(),
+    )?;
     let disabled_providers = startup_read(
         runtime.block_on(store.disabled_providers()),
         trial,
@@ -231,7 +237,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             }) as bc_ui::SaveMode
         }),
     };
-    let engine = bc_app::engine(&runtime, store);
+    let engine = bc_app::engine(&runtime, store).with_trusted(trusted);
     let shutdown = move || -> anyhow::Result<()> {
         bc_platform::terminal::close_all();
         // GPUI has released the sessions. Join the runtime (including ACP

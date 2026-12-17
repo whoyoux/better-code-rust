@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 21;
+const SCHEMA: i32 = 22;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -262,6 +262,12 @@ CREATE VIRTUAL TABLE run_words USING fts5 (
 "#,
     // GIT-05b.
     "ALTER TABLE checkpoints ADD COLUMN late INTEGER NOT NULL DEFAULT 0;",
+    // Agents have already worked in the folders of older chats.
+    r#"
+CREATE TABLE trusted_folders (path TEXT PRIMARY KEY) STRICT;
+INSERT INTO trusted_folders (path)
+    SELECT DISTINCT project FROM threads WHERE project IS NOT NULL;
+"#,
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -779,6 +785,12 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             tx.execute(
                 "DELETE FROM unsaved_files WHERE root = ?1 AND path = ?2",
                 params![root.to_string_lossy(), path],
+            )?;
+        }
+        Change::TrustFolder(folder) => {
+            tx.execute(
+                "INSERT OR IGNORE INTO trusted_folders (path) VALUES (?1)",
+                [folder.to_string_lossy()],
             )?;
         }
         Change::DefaultModel(model) => {
@@ -1412,6 +1424,14 @@ impl StateStore for SqliteStore {
                 )
                 .optional()?;
             Ok(saved.as_deref().map(ColorMode::parse).unwrap_or_default())
+        })
+    }
+
+    fn trusted_folders(&self) -> BoxFuture<'static, Result<Vec<PathBuf>>> {
+        self.call(|connection| {
+            let mut query = connection.prepare("SELECT path FROM trusted_folders ORDER BY path")?;
+            let rows = query.query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

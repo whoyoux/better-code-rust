@@ -627,6 +627,9 @@ impl FilePanel {
     /// Follows what is open, installed and switched on. Cheap when nothing
     /// changed.
     pub(crate) fn sync_hints(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted() {
+            return;
+        }
         let languages = cx.global::<Languages>();
         let usable = |id: &str| languages.usable(id);
         let stop = self

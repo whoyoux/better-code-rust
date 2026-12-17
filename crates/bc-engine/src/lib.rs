@@ -14,6 +14,7 @@ pub mod secrets;
 pub mod store;
 pub mod terminal;
 mod tools;
+mod trust;
 pub mod updates;
 pub mod usage;
 
@@ -439,6 +440,7 @@ pub struct EngineHandle {
     attachments: Option<Arc<dyn Attachments>>,
     languages: Option<Arc<dyn Languages>>,
     terminals: Option<Arc<dyn Terminals>>,
+    trusted: trust::Trusted,
     /// Set when the application quits: no queue starts another turn.
     closing: Arc<AtomicBool>,
 }
@@ -457,6 +459,7 @@ impl EngineHandle {
             attachments: None,
             languages: None,
             terminals: None,
+            trusted: Default::default(),
             closing: Arc::default(),
         }
     }
@@ -509,7 +512,12 @@ impl EngineHandle {
     pub fn folder(&self, workdir: &Workdir) -> Result<PathBuf> {
         match workdir {
             Workdir::Project(path) => Ok(path.clone()),
-            Workdir::Scratch(thread) => self.file_ops()?.scratch(*thread),
+            Workdir::Scratch(thread) => {
+                let folder = self.file_ops()?.scratch(*thread)?;
+                // Made by the application.
+                self.trusted.add(folder.clone());
+                Ok(folder)
+            }
         }
     }
 
@@ -611,6 +619,9 @@ impl EngineHandle {
     }
 
     pub fn git_changes(&self, root: PathBuf) -> BoxFuture<'static, Result<Option<GitView>>> {
+        if !self.trusted(&root) {
+            return Box::pin(std::future::ready(Ok(None)));
+        }
         let files = self.file_ops();
         self.on_runtime(Box::pin(async move { files?.git(root).await }))
     }
@@ -969,7 +980,15 @@ impl EngineHandle {
             thread = thread.0,
             resumed = plan.resume.is_some()
         );
+        let refused = match &plan.workdir {
+            Workdir::Project(folder) => self.trusted.check(folder).err(),
+            Workdir::Scratch(_) => None,
+        };
         let task = self.runtime.spawn(async move {
+            if let Some(error) = refused {
+                let _ = events.send(Event::Disconnected(error.to_string())).await;
+                return;
+            }
             // A new session for a disabled provider is refused; its history stays.
             match store.disabled_providers().await {
                 Ok(disabled) if disabled.iter().any(|p| p == profile.name) => {
