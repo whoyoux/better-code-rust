@@ -275,6 +275,7 @@ pub fn run(engine: EngineHandle, profiles: &'static [Profile], mut startup: Star
         });
 }
 
+#[derive(Default)]
 struct Turn {
     usage: bc_engine::usage::RunUsage,
     question: String,
@@ -285,8 +286,7 @@ struct Turn {
     tools: Vec<Used>,
     thoughts: Vec<Thought>,
     permissions: Vec<Asked>,
-    /// A function, so that it follows the language.
-    notice: Option<fn() -> &'static str>,
+    notice: Option<TurnNotice>,
     /// First turn of a new agent session in a thread that already has turns.
     fresh_session: bool,
     /// Long outputs and diffs the user opened in full.
@@ -382,34 +382,38 @@ impl Asked {
     }
 }
 
-fn outcome_notice(status: RunStatus, empty: bool) -> Option<fn() -> &'static str> {
-    match status {
-        RunStatus::Finished(AgentOutcome::Completed) if empty => Some(t::finished_without_text),
-        RunStatus::Finished(AgentOutcome::Completed) => None,
-        RunStatus::Finished(AgentOutcome::Cancelled) => Some(t::stopped),
-        RunStatus::Finished(AgentOutcome::Failed) => Some(t::agent_failed),
-        RunStatus::Running | RunStatus::Cancelling | RunStatus::Interrupted => Some(t::interrupted),
+enum TurnNotice {
+    Empty,
+    Message(fn() -> &'static str),
+}
+
+impl TurnNotice {
+    fn text(&self) -> &'static str {
+        match self {
+            Self::Empty => t::finished_without_text(),
+            Self::Message(text) => text(),
+        }
     }
+}
+
+fn outcome_notice(status: RunStatus, empty: bool) -> Option<TurnNotice> {
+    Some(match status {
+        RunStatus::Finished(AgentOutcome::Completed) if empty => TurnNotice::Empty,
+        RunStatus::Finished(AgentOutcome::Completed) => return None,
+        RunStatus::Finished(AgentOutcome::Cancelled) => TurnNotice::Message(t::stopped),
+        RunStatus::Finished(AgentOutcome::Failed) => TurnNotice::Message(t::agent_failed),
+        RunStatus::Running | RunStatus::Cancelling | RunStatus::Interrupted => {
+            TurnNotice::Message(t::interrupted)
+        }
+    })
 }
 
 impl Turn {
     fn new(question: String, cx: &mut App) -> Self {
         Self {
-            usage: Default::default(),
             question,
-            attachments: Vec::new(),
             parts: vec![Part::new(0, "", cx)],
-            plain: String::new(),
-            tools: Vec::new(),
-            thoughts: Vec::new(),
-            permissions: Vec::new(),
-            notice: None,
-            fresh_session: false,
-            shown_whole: HashSet::new(),
-            touched: false,
-            run: None,
-            checkpoint: None,
-            marks: Default::default(),
+            ..Self::default()
         }
     }
 
@@ -491,6 +495,9 @@ impl Turn {
             part.start < start && self.items().any(|(place, _)| place.at == start)
         });
         self.plain.push_str(text);
+        if !self.plain.is_empty() && matches!(self.notice, Some(TurnNotice::Empty)) {
+            self.notice = None;
+        }
         if interrupted {
             self.parts.push(Part::new(start, text, cx));
         } else if let Some(part) = self.parts.last() {
@@ -707,6 +714,16 @@ impl Chat {
         self.session.as_ref().is_some_and(Session::busy)
     }
 
+    /// Closing a chat would also stop work continuing between prompts.
+    fn working(&self) -> bool {
+        self.busy()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(Session::subagents_working)
+            || self.waiting_for_user()
+    }
+
     /// Whether settings can change now: before the session opens (applied when
     /// it does) or between turns of an open one.
     fn settings_editable(&self) -> bool {
@@ -770,7 +787,7 @@ impl Chat {
         }
         if self.waiting_for_user() {
             t::waiting_for_you()
-        } else if self.busy() {
+        } else if self.working() {
             t::answering()
         } else {
             t::connected()
@@ -800,11 +817,7 @@ impl Chat {
     }
 
     fn waiting_for_user(&self) -> bool {
-        self.busy()
-            && self
-                .turns
-                .last()
-                .is_some_and(|turn| turn.permissions.iter().any(Asked::waiting))
+        self.turns.waiting_turns().next().is_some()
     }
 
     fn stop(&mut self, cx: &mut App) {
@@ -813,7 +826,7 @@ impl Chat {
             if !session.busy()
                 && let Some(turn) = self.turns.last_mut()
             {
-                turn.notice = Some(t::stopped_before_sending);
+                turn.notice = Some(TurnNotice::Message(t::stopped_before_sending));
                 self.scroll.update(cx, |s, cx| s.remeasure(cx));
             }
         }
@@ -844,6 +857,11 @@ impl Chat {
     /// Shows a turn that has just been handed over to be sent.
     fn begin(&mut self, text: String, attachments: Vec<bc_engine::Attachment>, cx: &mut App) {
         let mut turn = Turn::new(text, cx);
+        turn.run = self
+            .session
+            .as_ref()
+            .and_then(Session::current)
+            .map(|run| run.id);
         turn.attachments = attachments;
         turn.fresh_session = std::mem::take(&mut self.fresh_on_send);
         self.turns.push(turn);
@@ -953,9 +971,13 @@ impl Chat {
                     return;
                 }
             }
-            Event::Disconnected(reason) if session.current().is_none() => {
-                self.error = Some(reason.clone());
-                return;
+            Event::Disconnected(reason) => {
+                // A subagent could still ask in any turn, and now nobody listens.
+                self.turns.close_requests();
+                if session.current().is_none() {
+                    self.error = Some(reason.clone());
+                    return;
+                }
             }
             _ => {}
         }
@@ -964,19 +986,9 @@ impl Chat {
         if let Event::Checkpoint(checkpoint) = event {
             return self.recorded(checkpoint, current, cx);
         }
-        // A subagent can still be waiting on an earlier turn.
-        let at = match &event {
-            Event::PermissionRequested(run, _)
-            | Event::PermissionResolved(run, ..)
-            | Event::QuestionAsked(run, _)
-            | Event::QuestionResolved(run, ..)
-                if Some(*run) != current =>
-            {
-                self.turns.number(*run)
-            }
-            _ => count.checked_sub(1),
+        let Some(at) = self.turns.event_turn(&event, current) else {
+            return;
         };
-        let Some(at) = at else { return };
         let Some(turn) = self.turns.get_mut(at) else {
             return;
         };
@@ -1006,13 +1018,6 @@ impl Chat {
                     turn.notice = outcome_notice(RunStatus::Interrupted, false);
                 }
                 self.error = Some(reason);
-                for i in 0..count {
-                    if let Some(turn) = self.turns.get_mut(i) {
-                        for asked in &mut turn.permissions {
-                            asked.close();
-                        }
-                    }
-                }
             }
             Event::Finished(_, outcome) => {
                 turn.close_permissions();
@@ -1731,11 +1736,11 @@ impl Workspace {
     /// A chat that works, or has messages it will send, stays in the list.
     fn can_close(&self, index: usize) -> bool {
         let chat = &self.chats[index];
-        !chat.busy() && !chat.queue_live() && (chat.started() || self.chats.len() > 1)
+        !chat.working() && !chat.queue_live() && (chat.started() || self.chats.len() > 1)
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chats[index].busy() || self.chats[index].queue_live() {
+        if !self.can_close(index) {
             return;
         }
         if self.chats[index].started() {
@@ -1821,7 +1826,7 @@ impl Workspace {
         if matches!(event, Event::ChangeFailed(..) | Event::Disconnected(_)) {
             chat.pending_model = None;
         }
-        let news = notices::News::of(&event, chat.busy());
+        let news = notices::News::of(&event, chat.working());
         chat.receive(event, cx);
         if refresh {
             self.options_seen
@@ -1905,7 +1910,7 @@ impl Workspace {
     fn folders_at_work(&self) -> Vec<PathBuf> {
         self.chats
             .iter()
-            .filter(|chat| chat.busy() || chat.queue_live())
+            .filter(|chat| chat.working() || chat.queue_live())
             .filter_map(|chat| self.chat_folder(chat))
             .collect()
     }

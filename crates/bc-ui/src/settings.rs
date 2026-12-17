@@ -515,7 +515,7 @@ impl Workspace {
             self.preview = None;
         }
         for chat in &mut self.chats {
-            if !self.disabled.contains(chat.profile.name) || chat.busy() {
+            if !self.disabled.contains(chat.profile.name) || chat.working() {
                 continue;
             }
             chat.reset_connection();
@@ -1720,7 +1720,7 @@ impl Workspace {
                         }
                         if profile.api_key_env().is_some() {
                             for chat in &mut this.chats {
-                                if chat.profile.id == profile.id && !chat.busy() {
+                                if chat.profile.id == profile.id && !chat.working() {
                                     chat.reset_connection();
                                 }
                             }

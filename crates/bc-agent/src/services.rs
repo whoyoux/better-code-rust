@@ -36,14 +36,13 @@ pub(super) struct Services {
     /// What each session last read or wrote. Agents that work side by side
     /// must not overwrite what they have not seen.
     revisions: Mutex<HashMap<(SessionId, PathBuf), (ContentHash, bool)>>,
-    terminals: Mutex<Open>,
 }
 
 /// Open terminals of one agent, and of it with all its subagents.
 const TERMINALS: usize = 16;
 const ALL_TERMINALS: usize = 64;
 
-type Open = HashMap<TerminalId, (SessionId, Command)>;
+pub(super) type Open = HashMap<TerminalId, (SessionId, Command)>;
 
 /// A terminal belongs to the session that opened it.
 fn own<'a>(terms: &'a Open, session: &SessionId, id: &TerminalId) -> Result<&'a Command> {
@@ -74,21 +73,32 @@ impl Services {
             attached,
             buffers,
             revisions: Mutex::default(),
-            terminals: Mutex::default(),
         }
     }
 
-    fn check(&self, id: &SessionId) -> Result<()> {
-        ensure!(
-            self.sessions.lock().unwrap().may_work(id),
-            t::request_denied()
-        );
-        Ok(())
+    /// Capture the assignment before dispatch to a blocking worker. A later
+    /// announcement must not authorize an earlier file request.
+    pub fn file_access(&self, id: &SessionId) -> Result<sessions::Until> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .asker(id)
+            .map(|asker| asker.until)
+            .ok_or_else(|| anyhow::anyhow!(t::request_denied()))
+    }
+
+    fn terminals(&self, id: &SessionId) -> Result<std::sync::MutexGuard<'_, sessions::Sessions>> {
+        let sessions = self.sessions.lock().unwrap();
+        ensure!(sessions.may_work(id), t::request_denied());
+        Ok(sessions)
     }
 
     /// The project checks below always apply. For children also enforce their
     /// effective roots, without granting access to the parent's external files.
-    fn check_file(&self, session: &SessionId, path: &Path) -> Result<()> {
+    fn check_file(&self, session: &SessionId, path: &Path, access: sessions::Until) -> Result<()> {
+        if let sessions::Until::Work(work) = access {
+            ensure!(!work.is_cancelled(), t::request_denied());
+        }
         let sessions = self.sessions.lock().unwrap();
         ensure!(sessions.may_work(session), t::request_denied());
         if !sessions.is_main(session) {
@@ -118,9 +128,13 @@ impl Services {
         Ok(relative)
     }
 
-    pub fn read(&self, r: ReadTextFileRequest) -> Result<ReadTextFileResponse> {
-        self.check_file(&r.session_id, &r.path)?;
+    pub fn read(
+        &self,
+        r: ReadTextFileRequest,
+        access: sessions::Until,
+    ) -> Result<ReadTextFileResponse> {
         let mut revisions = self.revisions.lock().unwrap();
+        self.check_file(&r.session_id, &r.path, access)?;
         let text = if self.relative(&r.path).is_err()
             && self.attached.lock().unwrap().contains(&r.path)
             && let (Some(folder), Some(name)) = (r.path.parent(), r.path.file_name())
@@ -154,10 +168,14 @@ impl Services {
         ))
     }
 
-    pub fn write(&self, r: WriteTextFileRequest) -> Result<WriteTextFileResponse> {
-        self.check_file(&r.session_id, &r.path)?;
-        let path = self.relative(&r.path)?;
+    pub fn write(
+        &self,
+        r: WriteTextFileRequest,
+        access: sessions::Until,
+    ) -> Result<WriteTextFileResponse> {
         let mut revisions = self.revisions.lock().unwrap();
+        self.check_file(&r.session_id, &r.path, access)?;
+        let path = self.relative(&r.path)?;
         ensure!(self.buffers.get(&r.path).is_none(), t::file_conflict());
         // Without a prior read only create_new is safe.
         let key = (r.session_id, path.to_owned());
@@ -178,11 +196,8 @@ impl Services {
     }
 
     pub fn create(&self, r: CreateTerminalRequest) -> Result<CreateTerminalResponse> {
-        let roots = {
-            let sessions = self.sessions.lock().unwrap();
-            ensure!(sessions.may_work(&r.session_id), t::request_denied());
-            sessions.roots(&r.session_id)
-        };
+        let mut sessions = self.terminals(&r.session_id)?;
+        let roots = sessions.roots(&r.session_id);
         let cwd = r.cwd.as_deref().unwrap_or(&roots[0]);
         ensure!(cwd.is_absolute(), t::request_denied());
         let cwd = cwd.canonicalize()?;
@@ -192,7 +207,7 @@ impl Services {
                     && root.canonicalize().is_ok_and(|base| cwd.starts_with(base))),
             t::request_denied()
         );
-        let mut terms = self.terminals.lock().unwrap();
+        let terms = &mut sessions.terminals;
         let own = terms.values().filter(|(owner, _)| *owner == r.session_id);
         ensure!(
             own.count() < TERMINALS && terms.len() < ALL_TERMINALS,
@@ -219,25 +234,25 @@ impl Services {
     }
 
     pub fn output(&self, r: TerminalOutputRequest) -> Result<TerminalOutputResponse> {
-        self.check(&r.session_id)?;
-        let terms = self.terminals.lock().unwrap();
-        let term = own(&terms, &r.session_id, &r.terminal_id)?;
+        let sessions = self.terminals(&r.session_id)?;
+        let terms = &sessions.terminals;
+        let term = own(terms, &r.session_id, &r.terminal_id)?;
         let exit = term.exit.borrow().map(status);
         let (text, truncated) = term.output();
         Ok(TerminalOutputResponse::new(text, truncated).exit_status(exit))
     }
 
     pub fn kill(&self, r: KillTerminalRequest) -> Result<KillTerminalResponse> {
-        self.check(&r.session_id)?;
-        let terms = self.terminals.lock().unwrap();
-        own(&terms, &r.session_id, &r.terminal_id)?.kill();
+        let sessions = self.terminals(&r.session_id)?;
+        let terms = &sessions.terminals;
+        own(terms, &r.session_id, &r.terminal_id)?.kill();
         Ok(KillTerminalResponse::new())
     }
 
     pub fn release(&self, r: ReleaseTerminalRequest) -> Result<ReleaseTerminalResponse> {
-        self.check(&r.session_id)?;
-        let mut terms = self.terminals.lock().unwrap();
-        own(&terms, &r.session_id, &r.terminal_id)?;
+        let mut sessions = self.terminals(&r.session_id)?;
+        let terms = &mut sessions.terminals;
+        own(terms, &r.session_id, &r.terminal_id)?;
         terms.remove(&r.terminal_id);
         Ok(ReleaseTerminalResponse::new())
     }
@@ -246,9 +261,9 @@ impl Services {
         &self,
         r: WaitForTerminalExitRequest,
     ) -> Result<tokio::sync::watch::Receiver<Option<ExitStatus>>> {
-        self.check(&r.session_id)?;
-        let terms = self.terminals.lock().unwrap();
-        Ok(own(&terms, &r.session_id, &r.terminal_id)?.exit.clone())
+        let sessions = self.terminals(&r.session_id)?;
+        let terms = &sessions.terminals;
+        Ok(own(terms, &r.session_id, &r.terminal_id)?.exit.clone())
     }
 }
 pub(super) async fn waited(

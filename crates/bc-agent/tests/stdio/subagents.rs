@@ -68,6 +68,24 @@ impl TestChat {
         reply
     }
 
+    async fn denied(&mut self, child: &str, path: &std::path::Path) {
+        for (method, params) in [
+            ("fs/read_text_file", json!({"path":path})),
+            (
+                "fs/write_text_file",
+                json!({"path":path,"content":"denied"}),
+            ),
+            ("terminal/create", json!({"command":"node","args":["-v"]})),
+        ] {
+            let reply = self.request_in(child, method, params).await;
+            assert!(reply["error"].is_object(), "{method} {reply}");
+        }
+        ask_permission(self, 96, child).await;
+        assert_eq!(self.outcome(96).await["outcome"], "cancelled");
+        elicit(self, 97, child, one_question()).await;
+        assert_eq!(self.read().await["result"]["action"], "cancel");
+    }
+
     async fn outcome(&mut self, rpc: u64) -> Value {
         let reply = self.read().await;
         assert_eq!(reply["id"], rpc, "{reply}");
@@ -353,6 +371,7 @@ async fn one_subagent_can_be_stopped_during_the_turn() {
     let reply = reply.unwrap();
     assert_eq!(reply["id"], 5);
     assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
     assert!(matches!(chat.event().await, Event::PermissionResolved(_, n, None) if n == of_a.id));
     // Until it confirms, it may not ask or touch anything.
     ask_permission(&mut chat, 7, "a").await;
@@ -379,28 +398,260 @@ async fn one_subagent_can_be_stopped_during_the_turn() {
 }
 
 #[tokio::test]
-async fn stop_ends_the_turn_and_the_requests_of_the_subagents_it_stops() {
+async fn stop_ends_descendant_work_without_adapter_confirmation() {
+    let mut chat = TestChat::project_peer();
+    let first = start_turn(&mut chat).await;
+    chat.started("chat", "background").await;
+    chat.started("chat", "reused").await;
+    chat.ended("chat", "reused", "end_turn").await;
+    finish_turn(&mut chat, &first, "end_turn", AgentOutcome::Completed).await;
+    ask_permission(&mut chat, 4, "background").await;
+    let kept = requested(&mut chat).await;
+
+    chat.session.send("second".into()).unwrap();
+    let prompt = chat.prompted("second").await;
+    chat.started("chat", "reused").await;
+    chat.started("reused", "nested").await;
+    chat.started("background", "independent").await;
+    ask_permission(&mut chat, 5, "reused").await;
+    let stopped = requested(&mut chat).await;
+    elicit(&mut chat, 6, "nested", one_question()).await;
+    let form = question(&mut chat).await;
+    chat.session.stop();
+    let mut frames = [chat.read().await, chat.read().await, chat.read().await];
+    frames.sort_by_key(|frame| frame["id"].as_u64().unwrap_or_default());
+    assert_eq!(frames[0]["method"], "session/cancel");
+    assert_eq!(frames[0]["params"]["sessionId"], "chat");
+    assert_eq!(frames[1]["result"]["outcome"]["outcome"], "cancelled");
+    assert_eq!(frames[2]["result"]["action"], "cancel");
+    let mut children = Vec::new();
+    let mut resolved = Vec::new();
+    for _ in 0..4 {
+        match chat.event().await {
+            Event::Subagent(child) if child.state == SubagentState::Unconfirmed => {
+                children.push(child.id)
+            }
+            Event::PermissionResolved(_, n, None) | Event::QuestionResolved(_, n, None) => {
+                resolved.push(n)
+            }
+            event => panic!("unexpected {event:?}"),
+        }
+    }
+    children.sort();
+    assert_eq!(children, [id("nested"), id("reused")]);
+    assert!(resolved.contains(&stopped.id) && resolved.contains(&form.id));
+    assert!(!stopped.answer("allow") && !form.answer(Reply::Skipped));
+    let path = chat.files.path().join("denied");
+    std::fs::write(&path, "original").unwrap();
+    chat.denied("nested", &path).await;
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    assert!(chat.session.subagents_working());
+    assert!(kept.answer("allow"));
+    assert_eq!(chat.outcome(4).await["optionId"], "allow");
+    assert!(matches!(
+        chat.event().await,
+        Event::PermissionResolved(_, _, Some(_))
+    ));
+    ask_permission(&mut chat, 7, "independent").await;
+    assert!(requested(&mut chat).await.answer("allow"));
+    assert_eq!(chat.outcome(7).await["optionId"], "allow");
+    chat.event().await;
+
+    chat.session.send("third".into()).unwrap();
+    chat.prompted("third").await;
+    chat.report("chat", "reused", json!({"title":"renamed"}))
+        .await;
+    chat.subagent().await;
+    chat.denied("reused", &path).await;
+    chat.denied("nested", &path).await;
+    chat.started("chat", "reused").await;
+    let read = chat
+        .request_in("reused", "fs/read_text_file", json!({"path":path}))
+        .await;
+    assert_eq!(read["result"]["content"], "original");
+}
+
+#[tokio::test]
+async fn every_idle_state_expires_requests_until_explicit_new_work() {
+    let mut chat = TestChat::project_peer();
+    start_turn(&mut chat).await;
+    let path = chat.files.path().join("readable");
+    std::fs::write(&path, "original").unwrap();
+    for state in [
+        json!({"state":"idle","stopReason":"end_turn"}),
+        json!({"state":"idle","stopReason":"error","error":{"code":-32000,"message":"Failed"}}),
+        json!({"state":"idle","stopReason":"cancelled"}),
+        json!({"state":"idle"}),
+    ] {
+        chat.started("chat", "a").await;
+        ask_permission(&mut chat, 5, "a").await;
+        let old = requested(&mut chat).await;
+        elicit(&mut chat, 6, "a", one_question()).await;
+        let form = question(&mut chat).await;
+        chat.report("chat", "a", json!({"state":state})).await;
+        let mut replies = [chat.read().await, chat.read().await];
+        replies.sort_by_key(|r| r["id"].as_u64());
+        assert_eq!(replies[0]["result"]["outcome"]["outcome"], "cancelled");
+        assert_eq!(replies[1]["result"]["action"], "cancel");
+        for _ in 0..3 {
+            match chat.event().await {
+                Event::Subagent(child) => assert!(matches!(child.state, SubagentState::Idle(_))),
+                Event::QuestionResolved(_, _, None) | Event::PermissionResolved(_, _, None) => {}
+                event => panic!("unexpected {event:?}"),
+            }
+        }
+        assert!(!chat.session.subagents_working());
+        assert!(!old.answer("allow") && !form.answer(Reply::Skipped));
+        chat.report("chat", "a", json!({"title":"updated"})).await;
+        chat.subagent().await;
+        chat.denied("a", &path).await;
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_child_releases_its_terminal_and_wakes_its_waiter_only() {
+    let mut chat = TestChat::project_peer();
+    start_turn(&mut chat).await;
+    let command = json!({"command":"node","args":["-e","setTimeout(()=>{},60000)"]});
+    chat.started("chat", "a").await;
+    chat.started("chat", "b").await;
+    let a = chat
+        .request_in("a", "terminal/create", command.clone())
+        .await;
+    let b = chat.request_in("b", "terminal/create", command).await;
+    let a = a["result"]["terminalId"].as_str().unwrap();
+    let b = b["result"]["terminalId"].as_str().unwrap();
+    chat.send(
+        json!({"jsonrpc":"2.0","id":9,"method":"terminal/wait_for_exit",
+        "params":{"sessionId":"a","terminalId":a}}),
+    )
+    .await;
+    // A round trip ensures the waiter has been registered.
+    chat.say("b", "ready").await;
+    chat.activity("b").await;
+    chat.session.stop_subagent(id("a")).unwrap();
+    let mut frames = [chat.read().await, chat.read().await];
+    frames.sort_by_key(|frame| frame.get("method").is_some());
+    assert_eq!(frames[0]["id"], 9);
+    assert!(frames[0]["result"].is_object(), "{}", frames[0]);
+    assert_eq!(frames[1]["params"]["sessionId"], "a");
+    assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
+    assert!(chat.session.subagents_working());
+    chat.ended("chat", "a", "cancelled").await;
+    chat.started("chat", "a").await;
+    let gone = chat
+        .request_in("a", "terminal/output", json!({"terminalId":a}))
+        .await;
+    assert!(gone["error"].is_object());
+    let live = chat
+        .request_in("b", "terminal/output", json!({"terminalId":b}))
+        .await;
+    assert!(live["result"].is_object() && live["result"]["exitStatus"].is_null());
+    chat.request_in("b", "terminal/release", json!({"terminalId":b}))
+        .await;
+}
+
+/// What the agent sent before it took the cancel is not a new assignment.
+#[tokio::test]
+async fn a_working_state_that_crosses_stop_does_not_start_the_child_again() {
+    let mut chat = TestChat::project_peer();
+    let prompt = start_turn(&mut chat).await;
+    let path = chat.files.path().join("file");
+    std::fs::write(&path, "original").unwrap();
+    let running = json!({"state":{"state":"running"}});
+    chat.started("chat", "a").await;
+    chat.session.stop_subagent(id("a")).unwrap();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
+    chat.report("chat", "a", running.clone()).await;
+    chat.denied("a", &path).await;
+    assert!(!chat.session.subagents_working());
+    // `unknown` also answers the cancel, when the agent lost sight of it.
+    chat.report(
+        "chat",
+        "a",
+        json!({"title":"b","state":{"state":"unknown"}}),
+    )
+    .await;
+    assert_eq!(chat.subagent().await.title.as_deref(), Some("b"));
+    chat.denied("a", &path).await;
+    chat.report("chat", "a", running.clone()).await;
+    assert_eq!(chat.subagent().await.state, SubagentState::Running);
+
+    // The same for Stop of the turn, also for a child nobody knew before it.
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
+    chat.report("chat", "a", running.clone()).await;
+    let new = chat.started("chat", "new").await;
+    assert_eq!(new.state, SubagentState::Unconfirmed);
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    chat.report("chat", "a", running.clone()).await;
+    for child in ["a", "new"] {
+        chat.denied(child, &path).await;
+    }
+    assert!(!chat.session.subagents_working());
+    // In the next turn it can only be new work.
+    chat.session.send("second".into()).unwrap();
+    chat.prompted("second").await;
+    chat.report("chat", "a", running).await;
+    assert_eq!(chat.subagent().await.state, SubagentState::Running);
+    let read = json!({"path":path});
+    let reply = chat.request_in("a", "fs/read_text_file", read).await;
+    assert_eq!(reply["result"]["content"], "original");
+}
+
+#[tokio::test]
+async fn new_work_under_an_idle_parent_belongs_to_the_turn_it_begins_in() {
     let mut chat = TestChat::new();
     let prompt = start_turn(&mut chat).await;
-    for name in ["a", "background"] {
-        chat.started("chat", name).await;
-    }
-    ask_permission(&mut chat, 5, "a").await;
-    let stopped = requested(&mut chat).await;
-    ask_permission(&mut chat, 6, "background").await;
-    let kept = requested(&mut chat).await;
+    chat.started("chat", "a").await;
+    chat.started("a", "nested").await;
+    chat.ended("a", "nested", "end_turn").await;
+    chat.ended("chat", "a", "end_turn").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.session.send("second".into()).unwrap();
+    chat.prompted("second").await;
+    // The parent is reported only after it.
+    chat.started("a", "nested").await;
     chat.session.stop();
-    let cancel = chat.read().await;
-    assert_eq!(cancel["method"], "session/cancel");
-    assert_eq!(cancel["params"]["sessionId"], "chat");
-    chat.ended("chat", "a", "cancelled").await;
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    let stopped = chat.subagent().await;
+    assert_eq!(
+        (stopped.id, stopped.state),
+        (id("nested"), SubagentState::Unconfirmed)
+    );
+    ask_permission(&mut chat, 5, "nested").await;
     assert_eq!(chat.outcome(5).await["outcome"], "cancelled");
-    assert!(matches!(chat.event().await, Event::PermissionResolved(_, n, None) if n == stopped.id));
-    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
-    // The agent said nothing about this one, so it still waits.
-    assert!(kept.answer("allow"));
-    assert_eq!(chat.outcome(6).await["optionId"], "allow");
-    assert!(matches!(chat.event().await, Event::PermissionResolved(_, n, Some(_)) if n == kept.id));
+}
+
+#[tokio::test]
+async fn late_additions_are_taken_for_the_last_finished_turn_only() {
+    let mut chat = TestChat::new();
+    let mut prompt = start_turn(&mut chat).await;
+    let first = chat.session.current().unwrap().id;
+    chat.started("chat", "a").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let late = |run| {
+        [
+            Event::Text(run, "late".into()),
+            Event::Thought(run, 0, "late".into()),
+            Event::Tool(run, Default::default()),
+        ]
+    };
+    // The window has begun the next turn, the agent has not heard of it.
+    let second = chat.session.send("second".into()).unwrap();
+    for event in late(first).iter().chain(&late(second)) {
+        assert!(chat.session.apply(event), "{event:?}");
+    }
+    prompt = chat.prompted("second").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.session.send("third".into()).unwrap();
+    for event in late(first) {
+        assert!(!chat.session.apply(&event), "{event:?}");
+    }
+    assert!(late(second).iter().all(|event| chat.session.apply(event)));
+    assert!(!chat.session.apply(&Event::Started(second)));
 }
 
 #[tokio::test]
@@ -413,6 +664,7 @@ async fn work_goes_on_after_the_turn() {
     chat.started("chat", "a").await;
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
 
+    assert!(chat.session.subagents_working());
     chat.say("a", "Still here").await;
     assert_eq!(
         chat.activity("a").await,
@@ -445,6 +697,7 @@ async fn work_goes_on_after_the_turn() {
     // The main agent takes the result up without being asked.
     let second = chat.session.current().unwrap().id;
     chat.ended("chat", "a", "end_turn").await;
+    assert!(!chat.session.subagents_working());
     chat.say("chat", "It is done.").await;
     assert_eq!(text(&mut chat).await, "It is done.");
     chat.update(
@@ -483,6 +736,8 @@ async fn a_subagent_can_be_stopped_after_the_turn() {
     let cancel = chat.read().await;
     assert_eq!(cancel["method"], "session/cancel");
     assert_eq!(cancel["params"]["sessionId"], "a");
+    assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
+    assert!(!chat.session.subagents_working());
     assert_eq!(
         chat.ended("chat", "a", "cancelled").await.state,
         idle(AgentOutcome::Cancelled)
@@ -667,6 +922,62 @@ async fn a_loaded_conversation_names_its_subagents_without_their_old_state() {
     assert_eq!((live.id, live.state), (id("a1"), SubagentState::Running));
     chat.say("a1", "new").await;
     assert_eq!(chat.activity("a1").await, Activity::Text("new".into()));
+}
+
+#[tokio::test]
+async fn after_a_load_a_child_may_do_nothing_until_it_is_reported_again() {
+    let thread = EngineHandle::new_thread_id();
+    let mut chat = TestChat::open_in(
+        MemoryStore::default(),
+        thread,
+        Some("saved"),
+        Picks::default(),
+        |folder| Workdir::Project(folder.to_path_buf()),
+    );
+    let root = chat.files.path().to_path_buf();
+    for folder in ["own", "extra"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("file"), folder).unwrap();
+    }
+    init_with(&mut chat, true).await;
+    let load = chat.read().await;
+    let fields = json!({"title":"a","cwd":root.join("own"),
+        "additionalDirectories":[root.join("extra")],
+        "capabilities":{"cancel":{}},"state":{"state":"running"}});
+    chat.report("saved", "a", fields).await;
+    chat.report("a", "a1", json!({"state":{"state":"running"}}))
+        .await;
+    chat.send(json!({"jsonrpc":"2.0","id":load["id"],"result":{}}))
+        .await;
+    chat.subagent().await;
+    chat.subagent().await;
+    ready(&mut chat).await;
+    let own = root.join("own").join("file");
+    for turn in [false, true] {
+        if turn {
+            chat.session.send("go on".into()).unwrap();
+            chat.prompted("go on").await;
+        }
+        for child in ["a", "a1"] {
+            chat.denied(child, &own).await;
+        }
+    }
+    // A sparse update confirms the child, not more folders than it named.
+    chat.report("a", "a1", json!({"state":{"state":"running"}}))
+        .await;
+    chat.subagent().await;
+    let read = |path: &std::path::Path| json!({"path":path});
+    let reply = chat.request_in("a1", "fs/read_text_file", read(&own)).await;
+    assert_eq!(reply["result"]["content"], "own", "{reply}");
+    std::fs::write(root.join("outside"), "x").unwrap();
+    for path in [root.join("outside"), root.join("extra").join("file")] {
+        let reply = chat
+            .request_in("a1", "fs/read_text_file", read(&path))
+            .await;
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+    // Its parent has still not been heard of.
+    chat.denied("a", &own).await;
 }
 
 #[tokio::test]

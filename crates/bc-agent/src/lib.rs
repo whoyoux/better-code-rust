@@ -451,13 +451,15 @@ impl AgentDriver for AcpDriver {
                 )
                 .on_receive_request(
                     async move |req: acp::v1::schema::ReadTextFileRequest, responder, cx| {
+                        let access = read_service.file_access(&req.session_id);
                         let read_service = read_service.clone();
                         cx.spawn(async move {
                             let service = read_service.clone();
-                            let result = tokio::task::spawn_blocking(move || service.read(req))
-                                .await
-                                .map_err(anyhow::Error::from)
-                                .and_then(|r| r);
+                            let result =
+                                tokio::task::spawn_blocking(move || service.read(req, access?))
+                                    .await
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|r| r);
                             match result {
                                 Ok(value) => responder.respond(value),
                                 Err(e) => responder.respond_with_internal_error(e),
@@ -468,13 +470,15 @@ impl AgentDriver for AcpDriver {
                 )
                 .on_receive_request(
                     async move |req: acp::v1::schema::WriteTextFileRequest, responder, cx| {
+                        let access = write_service.file_access(&req.session_id);
                         let write_service = write_service.clone();
                         cx.spawn(async move {
                             let service = write_service.clone();
-                            let result = tokio::task::spawn_blocking(move || service.write(req))
-                                .await
-                                .map_err(anyhow::Error::from)
-                                .and_then(|r| r);
+                            let result =
+                                tokio::task::spawn_blocking(move || service.write(req, access?))
+                                    .await
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|r| r);
                             match result {
                                 Ok(value) => responder.respond(value),
                                 Err(e) => responder.respond_with_internal_error(e),
@@ -823,18 +827,21 @@ async fn create(
     .await
 }
 
-fn stop_subagent(
+async fn stop_subagent(
     cx: &ConnectionTo<Agent>,
     sessions: &sessions::Shared,
     id: &SubagentId,
+    events: &mpsc::Sender<Event>,
 ) -> Result<()> {
-    let session = sessions.lock().unwrap().stop(id);
-    match session {
-        Some(session) => cx
-            .send_notification(CancelNotification::new(session))
-            .map_err(explain),
-        None => Ok(()),
+    let stopped = sessions.lock().unwrap().stop(id);
+    if let Some((session, event)) = stopped {
+        cx.send_notification(CancelNotification::new(session))
+            .map_err(explain)?;
+        if let Some(event) = event {
+            events.send(event).await?;
+        }
     }
+    Ok(())
 }
 
 async fn conversation(
@@ -908,13 +915,13 @@ async fn conversation(
                 continue;
             }
             Command::StopBackground(_) => {
-                sessions.lock().unwrap().stop_parent();
+                sessions.lock().unwrap().stop_background();
                 cx.send_notification(CancelNotification::new(session.clone()))
                     .map_err(explain)?;
                 continue;
             }
             Command::StopSubagent(id) => {
-                stop_subagent(&cx, &sessions, &id)?;
+                stop_subagent(&cx, &sessions, &id, &events).await?;
                 continue;
             }
         };
@@ -957,7 +964,7 @@ async fn conversation(
         let stops = async {
             while let Some(command) = commands.recv().await {
                 if let Command::StopSubagent(id) = command {
-                    stop_subagent(&cx, &sessions, &id)?;
+                    stop_subagent(&cx, &sessions, &id, &events).await?;
                 }
             }
             std::future::pending::<Result<()>>().await
@@ -968,13 +975,11 @@ async fn conversation(
             lost = stops => return lost,
             _ = idle => bail!(t::agent_idle()),
             _ = prompt.cancel => {
-                sessions.lock().unwrap().stop_parent();
-                active.send_modify(|turn| {
-                    if let Some(turn) = turn {
-                        turn.cancelled = true;
-                    }
-                });
+                let stopped = sessions.lock().unwrap().stop_turn(id);
                 cx.send_notification(CancelNotification::new(session.clone())).map_err(explain)?;
+                for event in stopped {
+                    events.send(event).await?;
+                }
                 timeout(Duration::from_secs(10), response).await
                     .context(t::stop_unconfirmed())?
             }

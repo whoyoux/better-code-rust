@@ -1131,6 +1131,8 @@ impl EngineHandle {
                 closed: false,
                 switching: false,
                 delegates: false,
+                working_children: Default::default(),
+                last_finished: None,
             },
             receiver,
         )
@@ -1166,6 +1168,9 @@ pub struct Session {
     switching: bool,
     /// The agent has subagents, so it can also work between turns.
     delegates: bool,
+    working_children: std::collections::HashSet<SubagentId>,
+    /// The driver can have sent an addition before receiving the next prompt.
+    last_finished: Option<RunId>,
 }
 
 impl Session {
@@ -1178,6 +1183,12 @@ impl Session {
             Some(RunStatus::Running | RunStatus::Cancelling)
         )
     }
+    /// Work that closing the session would interrupt, independent of whether
+    /// the main agent is free to take another prompt.
+    pub fn subagents_working(&self) -> bool {
+        !self.working_children.is_empty()
+    }
+
     pub fn ready(&self) -> bool {
         self.ready
     }
@@ -1287,8 +1298,8 @@ impl Session {
             }
             // Also after the end of the turn, when a subagent reports back.
             Event::Text(id, _) | Event::Thought(id, ..) | Event::Tool(id, _) => {
-                return (self.delegates || self.busy())
-                    && self.run.is_some_and(|run| run.id == *id);
+                return self.busy() && self.run.is_some_and(|run| run.id == *id)
+                    || self.delegates && self.last_finished == Some(*id);
             }
             // A request of a subagent waits for the user even when the next
             // turn has begun.
@@ -1298,7 +1309,14 @@ impl Session {
             | Event::QuestionResolved(id, ..) => {
                 return self.delegates || self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
-            Event::Subagent(_) => self.delegates = true,
+            Event::Subagent(child) => {
+                self.delegates = true;
+                if child.state.working() {
+                    self.working_children.insert(child.id.clone());
+                } else {
+                    self.working_children.remove(&child.id);
+                }
+            }
             Event::SubagentActivity(..) => {}
             Event::Finished(id, outcome) => {
                 let Some(next) = self
@@ -1307,6 +1325,7 @@ impl Session {
                 else {
                     return false;
                 };
+                self.last_finished = Some(*id);
                 self.run = Some(next);
                 self.cancel = None;
             }
@@ -1336,6 +1355,7 @@ impl Session {
             Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;
+                self.working_children.clear();
                 self.ready = false;
                 self.switching = false;
                 self.cancel = None;

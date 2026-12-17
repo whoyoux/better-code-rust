@@ -230,56 +230,56 @@ impl Workspace {
     pub(crate) fn ready_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat = &mut self.chats[self.active];
         let key = chat.key;
-        let Some(at) = chat.turns.len().checked_sub(1) else {
-            return;
-        };
-        let Some(turn) = chat.turns.get_mut(at) else {
-            return;
-        };
-        let mut made = false;
-        for (card, asked) in turn.permissions.iter_mut().enumerate() {
-            let Some(form) = asked.form.as_mut().filter(|form| !form.ready) else {
+        let waiting: Vec<_> = chat.turns.waiting_turns().collect();
+        for at in waiting {
+            let Some(turn) = chat.turns.get_mut(at) else {
                 continue;
             };
-            form.ready = true;
-            for (field, entry) in form.question.fields.iter().zip(&mut form.entries) {
-                if !has_input(field) {
+            let mut made = false;
+            for (card, asked) in turn.permissions.iter_mut().enumerate() {
+                let Some(form) = asked.form.as_mut().filter(|form| !form.ready) else {
                     continue;
-                }
-                let hint = match field.kind {
-                    FieldKind::Choice { .. } => t::own_answer(),
-                    _ => t::your_answer(),
                 };
-                let input = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .auto_grow(1, 6)
-                        .submit_on_enter(true)
-                        .placeholder(hint)
-                });
-                let text = typed_default(field);
-                input.update(cx, |s, cx| s.set_value(text, window, cx));
-                entry._typed = Some(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, _, event: &InputEvent, window, cx| match event {
-                        InputEvent::PressEnter { .. } => {
-                            this.reply((key, at, card), false, window, cx)
-                        }
-                        InputEvent::Change => {
-                            if let Some(chat) = this.chats.iter().find(|c| c.key == key) {
-                                chat.remeasure(at, cx);
+                form.ready = true;
+                for (field, entry) in form.question.fields.iter().zip(&mut form.entries) {
+                    if !has_input(field) {
+                        continue;
+                    }
+                    let hint = match field.kind {
+                        FieldKind::Choice { .. } => t::own_answer(),
+                        _ => t::your_answer(),
+                    };
+                    let input = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(1, 6)
+                            .submit_on_enter(true)
+                            .placeholder(hint)
+                    });
+                    let text = typed_default(field);
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                    entry._typed = Some(cx.subscribe_in(
+                        &input,
+                        window,
+                        move |this, _, event: &InputEvent, window, cx| match event {
+                            InputEvent::PressEnter { .. } => {
+                                this.reply((key, at, card), false, window, cx)
                             }
-                            cx.notify();
-                        }
-                        _ => {}
-                    },
-                ));
-                entry.input = Some(input);
+                            InputEvent::Change => {
+                                if let Some(chat) = this.chats.iter().find(|c| c.key == key) {
+                                    chat.remeasure(at, cx);
+                                }
+                                cx.notify();
+                            }
+                            _ => {}
+                        },
+                    ));
+                    entry.input = Some(input);
+                }
+                made = true;
             }
-            made = true;
-        }
-        if made {
-            chat.remeasure(at, cx);
+            if made {
+                chat.remeasure(at, cx);
+            }
         }
     }
 }
