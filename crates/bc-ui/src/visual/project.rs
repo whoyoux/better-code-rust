@@ -62,7 +62,10 @@ pub(super) fn drive(
                         ws.chats[chat].picks.effort = Some("medium".into());
                         ws.keep_for_project(cx);
                     });
-                    until(&|ws| source(ws) == Layer::UserForProject, cx).await;
+                    // The folder may have had a value of the user's before.
+                    let kept =
+                        |ws: &Workspace| !ws.defaults.saving && source(ws) == Layer::UserForProject;
+                    until(&kept, cx).await;
                 }
                 if step == "reset" {
                     view.update(cx, |ws, cx| ws.forget_all(cx));
