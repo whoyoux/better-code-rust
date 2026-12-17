@@ -18,7 +18,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | AGT-26 · nagrane próbki protokołu | Częściowo | [testy](../crates/bc-agent/tests/stdio.rs) na ręcznie pisanych wiadomościach | Oczyszczone nagrania trzech agentów: AGT-26b. |
 | AGT-30 · pliki i terminal dla agenta | Częściowo | Zgody w [bc-agent](../crates/bc-agent/src/lib.rs) | `fs/*` i `terminal/*`: AGT-30b. Nie deklarujemy ich, więc agenci robią to sami. |
 | AGT-31, PRV-05, PRV-06 · logowanie | Gotowe | [auth.rs](../crates/bc-agent/src/auth.rs) | |
-| THR-01 · otwarcie projektu | Częściowo | [bc-ui](../crates/bc-ui/src/lib.rs), kolumna `threads.project` w [bc-store](../crates/bc-store/src/lib.rs) | Zaufanie do folderu: THR-01b. |
+| THR-01 · otwarcie projektu | Gotowe | [bc-ui](../crates/bc-ui/src/lib.rs), kolumna `threads.project` w [bc-store](../crates/bc-store/src/lib.rs) | Zaufanie do folderu: [trust.rs](../crates/bc-engine/src/trust.rs). |
 | TML-01 · długie rozmowy | Gotowe | [timeline.rs](../crates/bc-ui/src/timeline.rs) | |
 | TML-02 · scalanie tekstu | Gotowe | [bc-ui](../crates/bc-ui/src/lib.rs) | Okno bierze naraz wszystko, co czeka, bez stałych 16 ms. Zapis do bazy co 500 ms. |
 | TML-03, TML-04 · Markdown i kod | Gotowe | [code.rs](../crates/bc-ui/src/code.rs) | |
@@ -41,7 +41,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | SET-13 · język | Gotowe | [bc-i18n](../crates/bc-i18n/src/lib.rs) | |
 | DSK-03 · aktualizacje | Gotowe | [bc-update](../crates/bc-update/src/lib.rs), [updates](../crates/bc-platform/src/updates/mod.rs) | |
 | DSK-05 · wykrywanie agentów | Gotowe | [node.rs](../crates/bc-platform/src/node.rs) | Claude i Kilo Code nie potrzebują Node.js. Dla Codex ścieżkę wybiera aplikacja, bez czytania plików powłoki. |
-| DSK-10 · zamykanie i procesy | Częściowo | [providers.rs](../crates/bc-platform/src/providers.rs), [main.rs](../crates/bc-app/src/main.rs) | Pytanie przy zamykaniu w trakcie tury: DSK-10b. |
+| DSK-10 · zamykanie i procesy | Gotowe | [providers.rs](../crates/bc-platform/src/providers.rs), [main.rs](../crates/bc-app/src/main.rs) | Pytanie w trakcie pracy: [closing.rs](../crates/bc-ui/src/closing.rs). |
 | DIA-01 · logi | Gotowe | [logs.rs](../crates/bc-app/src/logs.rs) | |
 | DIA-04 · migracje | Gotowe | [bc-store](../crates/bc-store/src/lib.rs) | |
 | PRV-01, PRV-02, PRV-03, PRV-04 · dostawcy | Gotowe | [settings.rs](../crates/bc-ui/src/settings.rs), [providers.rs](../crates/bc-engine/src/providers.rs) | |
