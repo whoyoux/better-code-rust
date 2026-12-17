@@ -245,6 +245,16 @@ impl Process {
 struct Connection(Arc<Shared>);
 
 impl Link for Connection {
+    #[cfg(feature = "visual-test")]
+    fn helper_pid(&self) -> Option<i32> {
+        *lock(&self.0.process.pid)
+    }
+
+    #[cfg(feature = "visual-test")]
+    fn crash_helper(&self) {
+        self.0.process.kill();
+    }
+
     fn send(&self, input: Input) {
         self.0.write(encode(input));
     }
@@ -302,8 +312,12 @@ pub fn connect(program: &Path, developer: &Path, udid: &str) -> io::Result<Sessi
         return Err(io::Error::from_raw_os_error(error));
     }
     // SAFETY: `bc_spawn` opened them for us and nothing else closes them.
-    let (mut input, mut output) =
-        unsafe { (File::from_raw_fd(child.input), File::from_raw_fd(child.output)) };
+    let (mut input, mut output) = unsafe {
+        (
+            File::from_raw_fd(child.input),
+            File::from_raw_fd(child.output),
+        )
+    };
     let process = Arc::new(Process {
         pid: Mutex::new(Some(child.pid)),
         ended: Condvar::new(),

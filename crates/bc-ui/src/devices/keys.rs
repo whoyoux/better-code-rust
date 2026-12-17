@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn finds_the_keys_of_the_american_layout() {
-        let keys = |text: &str| usages(&Keystroke::parse(text).unwrap());
+        let keys = |text: &'static str| usages(&Keystroke::parse(text).unwrap());
         assert_eq!(keys("a"), [0x04]);
         assert_eq!(keys("shift-z"), [SHIFT, 0x1D]);
         assert_eq!(keys("1"), [0x1E]);
@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(keys("tab"), [0x2B]);
         assert_eq!(keys("up"), [0x52]);
         assert_eq!(keys("f12"), [0x45]);
-        assert_eq!(keys("f13"), []);
+        assert!(keys("f13").is_empty());
         // macOS gives the sign and drops Shift.
         let sign = |name: &str| {
             usages(&Keystroke {
@@ -119,6 +119,6 @@ mod tests {
         assert_eq!(sign("-"), [0x2D]);
         assert_eq!(sign(":"), [SHIFT, 0x33]);
         assert_eq!(sign("?"), [SHIFT, 0x38]);
-        assert_eq!(sign("ö"), []);
+        assert!(sign("ö").is_empty());
     }
 }

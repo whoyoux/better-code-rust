@@ -83,12 +83,22 @@ impl Orientation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
     /// `x` and `y` are parts of the picture, 0–1 from its top left corner.
-    Touch { phase: Phase, x: f64, y: f64 },
+    Touch {
+        phase: Phase,
+        x: f64,
+        y: f64,
+    },
     /// A key by its usage on the USB keyboard page.
-    Key { usage: u16, down: bool },
+    Key {
+        usage: u16,
+        down: bool,
+    },
     Rotate(Orientation),
     /// Send pictures not larger than this, in pixels.
-    Show { width: u32, height: u32 },
+    Show {
+        width: u32,
+        height: u32,
+    },
     /// Stop reading the screen and let go of everything held.
     Hide,
 }
@@ -141,6 +151,14 @@ pub trait Link: Send + Sync {
     fn send(&self, input: Input);
     /// The newest picture, once.
     fn frame(&self) -> Option<Frame>;
+
+    #[cfg(feature = "visual-test")]
+    fn helper_pid(&self) -> Option<i32> {
+        None
+    }
+
+    #[cfg(feature = "visual-test")]
+    fn crash_helper(&self) {}
 }
 
 /// The devices of this computer. Everything here may take seconds.

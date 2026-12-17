@@ -1175,8 +1175,8 @@ messages! {
         pl: "Połączenie z symulatorem przestało działać. Symulator i Better Code działają dalej.",
     }
     device_changed => {
-        en: "This version of Xcode works differently than Better Code expects. Use the Simulator app for now and update Better Code.",
-        pl: "Ta wersja Xcode działa inaczej, niż oczekuje Better Code. Na razie użyj programu Simulator i zaktualizuj Better Code.",
+        en: "This version of Xcode works differently than Better Code expects. For now open the simulator from Xcode, and update Better Code.",
+        pl: "Ta wersja Xcode działa inaczej, niż oczekuje Better Code. Na razie otwórz symulator z Xcode i zaktualizuj Better Code.",
     }
     device_gone => {
         en: "The simulator is no longer running.",

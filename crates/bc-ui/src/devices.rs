@@ -89,6 +89,11 @@ impl DevicePanel {
         }
     }
 
+    #[cfg(feature = "visual-test")]
+    pub(crate) fn backend(&self) -> Arc<dyn Devices> {
+        self.devices.clone()
+    }
+
     /// Called whenever the window is drawn.
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
@@ -128,6 +133,14 @@ impl DevicePanel {
             Ok(devices) => List::Ready(devices),
             Err(problem) => List::Missing(problem),
         };
+        // Whoever starts it again, it is not this window's any more.
+        if let List::Ready(all) = &self.list {
+            let off = |id: &str| {
+                all.iter()
+                    .any(|one| one.id == id && one.power == Power::Off)
+            };
+            self.own.retain(|id| self.busy.contains_key(id) || !off(id));
+        }
         let changing = matches!(&self.list, List::Ready(all) if all
             .iter()
             .any(|one| matches!(self.power(one), Power::Starting | Power::Stopping)));
@@ -179,7 +192,7 @@ impl DevicePanel {
         cx.notify();
     }
 
-    fn start(&mut self, device: Device, cx: &mut Context<Self>) {
+    pub(crate) fn start(&mut self, device: Device, cx: &mut Context<Self>) {
         self.notice = None;
         self.busy.insert(device.id.clone(), Power::Starting);
         let id = device.id.clone();
@@ -201,7 +214,7 @@ impl DevicePanel {
     }
 
     /// Shuts the device down, or first asks when something else started it.
-    fn stop(&mut self, device: Device, cx: &mut Context<Self>) {
+    pub(crate) fn stop(&mut self, device: Device, cx: &mut Context<Self>) {
         if !self.own.contains(&device.id) {
             self.asking = Some(device);
             return cx.notify();
@@ -209,7 +222,7 @@ impl DevicePanel {
         self.shut_down(device.id, cx);
     }
 
-    fn shut_down(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn shut_down(&mut self, id: String, cx: &mut Context<Self>) {
         self.asking = None;
         self.notice = None;
         self.busy.insert(id.clone(), Power::Stopping);
@@ -240,14 +253,14 @@ impl DevicePanel {
         cx.notify();
     }
 
-    fn home(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn home(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
             let id = live.device.id.clone();
             self.ask(move |devices| devices.home(&id), |_, _, _| (), cx);
         }
     }
 
-    fn screenshot(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn screenshot(&mut self, cx: &mut Context<Self>) {
         let Some(live) = &self.live else { return };
         let id = live.device.id.clone();
         self.ask(
@@ -314,13 +327,8 @@ impl DevicePanel {
                     .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
             )
             .child(
-                icon_button("device-rotate", Glyph::RotateCcwSquare, t::device_rotate()).on_click(
-                    cx.listener(|this, _, _, _| {
-                        if let Some(live) = &mut this.live {
-                            live.rotate();
-                        }
-                    }),
-                ),
+                icon_button("device-rotate", Glyph::RotateCcwSquare, t::device_rotate())
+                    .on_click(cx.listener(|this, _, _, _| this.rotate())),
             )
             .child(
                 icon_button("device-screenshot", Glyph::Camera, t::device_screenshot())
@@ -555,18 +563,50 @@ impl Render for DevicePanel {
             .bg(p.sidebar)
             .child(self.header(cx))
             .children(self.question(cx))
-            .when_some(self.notice.as_ref(), |s, notice| {
-                let color = if notice.error {
-                    p.error_foreground
-                } else {
-                    p.success_foreground
-                };
-                s.child(strip(&p).text_color(color).child(notice.text.clone()))
-            })
-            .child(match &self.live {
-                Some(live) => self.live_body(live, cx),
-                None => self.rows(cx),
-            })
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(match &self.live {
+                        Some(live) => self.live_body(live, cx),
+                        None => self.rows(cx),
+                    })
+                    // Over the rest, which must not move under the mouse.
+                    .when_some(self.notice.as_ref(), |s, notice| {
+                        let color = if notice.error {
+                            p.error_foreground
+                        } else {
+                            p.success_foreground
+                        };
+                        let text = h_flex()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(notice.text.clone()))
+                            .child(
+                                Button::new("device-notice")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(Glyph::X))
+                                    .tooltip(t::close())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.notice = None;
+                                        cx.notify();
+                                    })),
+                            );
+                        s.child(
+                            strip(&p)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .occlude()
+                                .bg(p.sidebar)
+                                .text_color(color)
+                                .child(text),
+                        )
+                    }),
+            )
     }
 }
 

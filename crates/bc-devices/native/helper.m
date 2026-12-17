@@ -79,6 +79,14 @@ static NSMutableIndexSet *held;
 // The screen in the picture, and whether CoreDevice took over the input.
 static uint32_t screen_number = 1;
 static bool modern;
+// Keys pressed before that is known. The old channel would lose them.
+#define EARLY 256
+static bool settled;
+static struct {
+    uint32_t usage;
+    bool down;
+} early[EARLY];
+static size_t early_count;
 
 static void *(*mouse)(CGPoint *, CGPoint *, uint32_t, int32_t, CGSize, uint32_t);
 static void *(*keyboard)(uint32_t, uint32_t);
@@ -447,6 +455,14 @@ static void touch(uint32_t phase, double x, double y) {
 
 static void key(uint32_t usage, bool down) {
     if (usage > 0xFFFF) return;
+    if (!settled) {
+        // Too many at once: later ones are lost, never only the release.
+        if (early_count < (down ? EARLY / 2 : EARLY)) {
+            early[early_count].usage = usage;
+            early[early_count++].down = down;
+        }
+        return;
+    }
     if (down)
         [held addIndex:usage];
     else
@@ -458,6 +474,7 @@ static void key(uint32_t usage, bool down) {
 }
 
 static void let_go(void) {
+    early_count = 0;
     if (touching) press(finger, 2);
     [held.copy enumerateIndexesUsingBlock:^(NSUInteger usage, __unused BOOL *stop) {
         key((uint32_t)usage, false);
@@ -536,6 +553,9 @@ static void connect_input(bool try_modern, NSString *udid) {
                                                         freeWhenDone:completionQueue:completion:)])
         hid = [[client alloc] initWithDevice:device error:NULL];
     void (^report)(void) = ^{
+        settled = true;
+        for (size_t i = 0; i < early_count; i++) key(early[i].usage, early[i].down);
+        early_count = 0;
         if (!modern && (!hid || !mouse)) say(BC_NO_INPUT, 1);
         // The old channel accepts keys and loses them since Xcode 27.
         if (!modern) say(BC_NO_INPUT, 2);
@@ -549,7 +569,8 @@ static void connect_input(bool try_modern, NSString *udid) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         bool open = bc_core_device_open(udid.UTF8String);
         dispatch_async(queue, ^{
-            let_go();
+            // The finger went down in the old channel and goes up there.
+            if (touching) press(finger, 2);
             modern = open;
             report();
         });

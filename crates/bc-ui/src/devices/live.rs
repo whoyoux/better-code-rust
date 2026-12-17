@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 const UNSEEN: Duration = Duration::from_secs(1);
 /// The finger of the wheel goes up after this pause.
 const WHEEL: Duration = Duration::from_millis(120);
+/// How many times in that pause the device hears that the finger stays.
+const STILL: u32 = 4;
+/// It hears only of a finger that moved, so this one trembles by a pixel.
+const PIXEL: f64 = 0.0005;
 /// A wheel starts away from the edges, where a swipe belongs to the system.
 const INSIDE: (f64, f64) = (0.06, 0.94);
 
@@ -40,6 +44,9 @@ pub(super) struct Live {
     place: Bounds<Pixels>,
     finger: bool,
     wheel: Option<Point<f64>>,
+    /// How many pictures were drawn, and the usual age of one then.
+    #[cfg(feature = "visual-test")]
+    drawn: (usize, Duration),
     _lift: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
@@ -62,7 +69,7 @@ impl Live {
         }
     }
 
-    pub(super) fn rotate(&mut self) {
+    fn rotate(&mut self) {
         self.orientation = self.orientation.turned();
         self.send(Input::Rotate(self.orientation));
     }
@@ -73,6 +80,27 @@ impl Live {
             x: at.x,
             y: at.y,
         });
+    }
+
+    /// The newest picture, if there is one since the last time.
+    fn take(&mut self) {
+        if let Some(frame) = self.link.as_ref().and_then(|link| link.frame()) {
+            if self.frame.is_none() {
+                self.orientation = frame.orientation;
+            }
+            #[cfg(feature = "visual-test")]
+            {
+                let (count, usual) = self.drawn;
+                let age = frame.taken.elapsed();
+                let usual = if count == 0 {
+                    age
+                } else {
+                    (usual * 15 + age) / 16
+                };
+                self.drawn = (count + 1, usual);
+            }
+            self.frame = Some(frame);
+        }
     }
 
     /// The panel in this frame: asks for pictures of its size and takes the
@@ -87,12 +115,7 @@ impl Live {
                 height: most.1,
             });
         }
-        if let Some(frame) = self.link.as_ref().and_then(|link| link.frame()) {
-            if self.frame.is_none() {
-                self.orientation = frame.orientation;
-            }
-            self.frame = Some(frame);
-        }
+        self.take();
         self.waiting = None;
         if let Some(frame) = &self.frame {
             self.place = place((frame.width, frame.height), bounds, scale);
@@ -129,8 +152,14 @@ fn spot(place: Bounds<Pixels>, at: Point<Pixels>) -> Point<f64> {
 }
 
 impl DevicePanel {
+    pub(crate) fn rotate(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.rotate();
+        }
+    }
+
     /// Shows a running device.
-    pub(super) fn open(&mut self, device: Device, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, device: Device, cx: &mut Context<Self>) {
         let devices = self.devices.clone();
         let id = device.id.clone();
         let session = cx.background_spawn(async move { devices.connect(&id) });
@@ -150,6 +179,8 @@ impl DevicePanel {
             place: Bounds::default(),
             finger: false,
             wheel: None,
+            #[cfg(feature = "visual-test")]
+            drawn: Default::default(),
             _lift: None,
             _tasks: vec![connecting],
         });
@@ -193,9 +224,19 @@ impl DevicePanel {
     /// draw, and then the device need not be read either.
     fn picture(&mut self, cx: &mut Context<Self>) {
         let Some(live) = &mut self.live else { return };
+        // An in-flight notification may arrive just after Hide.
+        if live.asked.is_none() {
+            if let Some(link) = &live.link {
+                drop(link.frame());
+            }
+            return;
+        }
         let since = *live.waiting.get_or_insert_with(Instant::now);
-        if since.elapsed() > UNSEEN && live.asked.is_some() {
+        if since.elapsed() > UNSEEN {
             live.hide();
+        } else if live.frame.is_none() {
+            // It takes the place of a message.
+            live.take();
         }
         cx.notify();
     }
@@ -242,7 +283,11 @@ impl DevicePanel {
 
     /// The wheel drags a finger that stays under the pointer.
     fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let Some(live) = self.live.as_mut().filter(|l| l.frame.is_some() && !l.finger) else {
+        let Some(live) = self
+            .live
+            .as_mut()
+            .filter(|l| l.frame.is_some() && !l.finger)
+        else {
             return;
         };
         let delta = event.delta.pixel_delta(px(20.));
@@ -271,7 +316,19 @@ impl DevicePanel {
             live.wheel = None;
         }
         live._lift = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(WHEEL).await;
+            // The finger stands still before it goes up. Without this iOS goes
+            // on scrolling, and a trackpad has already sent its own momentum.
+            for i in 0..STILL {
+                cx.background_executor().timer(WHEEL / STILL).await;
+                let _ = this.update(cx, |this, _| {
+                    if let Some(live) = &this.live
+                        && let Some(at) = live.wheel
+                    {
+                        let aside = if i % 2 == 0 { PIXEL } else { 0. };
+                        live.touch(Phase::Move, point(at.x, at.y + aside));
+                    }
+                });
+            }
             let _ = this.update(cx, |this, _| {
                 if let Some(live) = &mut this.live
                     && let Some(at) = live.wheel.take()
@@ -394,7 +451,9 @@ fn paint(panel: &Entity<DevicePanel>, window: &mut Window, cx: &mut App) {
         window.paint_surface(live.place, frame.buffer());
     }
     // A finger goes on outside the picture until the button is up.
-    if live.finger {
+    // Register before the press. On a still screen even the release may
+    // arrive before the next paint. drag() ignores events without a finger.
+    {
         let moved = panel.downgrade();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture {
@@ -415,9 +474,37 @@ fn paint(panel: &Entity<DevicePanel>, window: &mut Window, cx: &mut App) {
     }
 }
 
+#[cfg(feature = "visual-test")]
+impl DevicePanel {
+    pub(crate) fn connection(&self) -> Option<&dyn Link> {
+        self.live.as_ref()?.link.as_deref()
+    }
+
+    /// The list was read.
+    pub(crate) fn ready(&self) -> bool {
+        !matches!(self.list, super::List::Loading)
+    }
+
+    pub(crate) fn device(&self, id: &str) -> Option<Device> {
+        match &self.list {
+            super::List::Ready(all) => all.iter().find(|one| one.id == id).cloned(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn place(&self) -> Bounds<Pixels> {
+        self.live.as_ref().map(|one| one.place).unwrap_or_default()
+    }
+
+    pub(crate) fn drawn(&self) -> (usize, Duration) {
+        self.live.as_ref().map(|one| one.drawn).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{place, spot};
+    use gpui_kit::{Bounds, Pixels, point, px, size};
 
     fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds {

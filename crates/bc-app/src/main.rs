@@ -20,7 +20,10 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let mut arguments = std::env::args_os().skip(1);
-        if arguments.next().is_some_and(|one| one == bc_devices::HELPER) {
+        if arguments
+            .next()
+            .is_some_and(|one| one == bc_devices::HELPER)
+        {
             bc_devices::run_helper(arguments);
         }
     }

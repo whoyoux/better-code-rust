@@ -135,11 +135,7 @@ pub(crate) struct EdgeDrag {
 }
 
 /// The panel on the right with the edge that changes its width.
-pub(crate) fn resizable(
-    panel: AnyElement,
-    width: f32,
-    cx: &Context<Workspace>,
-) -> AnyElement {
+pub(crate) fn resizable(panel: AnyElement, width: f32, cx: &Context<Workspace>) -> AnyElement {
     let accent = palette(cx).accent;
     let view = cx.weak_entity();
     let mut edge = resize_handle::<Edge, Edge>("files-edge", Axis::Horizontal)

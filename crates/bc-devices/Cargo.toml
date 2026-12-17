@@ -4,6 +4,9 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+visual-test = []
+
 [dependencies]
 futures.workspace = true
 

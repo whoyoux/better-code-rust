@@ -70,11 +70,14 @@ impl Devices for Simulators {
     }
 
     fn screenshot(&self, id: &str) -> Result<Vec<u8>, String> {
-        let png = self.simctl(&["io", id, "screenshot", "--type=png", "-"], SOON)?;
-        if !png.starts_with(b"\x89PNG") {
-            return Err(t::screenshot_failed().into());
-        }
-        Ok(png)
+        // Its help offers the standard output, and then it writes a file "-".
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let file = folder.path().join("screen.png");
+        let path = file
+            .to_str()
+            .ok_or_else(|| t::screenshot_failed().to_owned())?;
+        self.simctl(&["io", id, "screenshot", "--type=png", path], SOON)?;
+        std::fs::read(&file).map_err(|_| t::screenshot_failed().to_owned())
     }
 }
 
@@ -111,7 +114,11 @@ fn output(mut command: Command, patience: Duration) -> Result<Vec<u8>, String> {
     let needed = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR"];
     let mut child = command
         .env_clear()
-        .envs(needed.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+        .envs(
+            needed
+                .iter()
+                .filter_map(|name| Some((name, std::env::var_os(name)?))),
+        )
         .envs(kept)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

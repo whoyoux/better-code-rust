@@ -109,8 +109,8 @@ bool bc_receive(mach_port_t port, BcPicture *picture) {
             CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &buffer);
         CFRelease(surface);
         if (!buffer) return false;
-        static mach_timebase_info_data_t base;
-        if (!base.denom) mach_timebase_info(&base);
+        mach_timebase_info_data_t base;
+        mach_timebase_info(&base);
         uint64_t now = mach_absolute_time();
         *picture = (BcPicture){
             buffer, frame->number, frame->width, frame->height, frame->turn,

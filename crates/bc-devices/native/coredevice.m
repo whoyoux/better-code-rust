@@ -174,17 +174,19 @@ static bool open_capability(const char *metadata, const char *witness, Existenti
     about[0] = (int32_t)((intptr_t)ptrauth_strip(look_up, ptrauth_key_function_pointer) -
                          (intptr_t)about);
     about[1] = 64;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 80; i++) {
         if (i) usleep(250000); // a device that has just started
         lookup.result = result;
         lookup.error = NULL;
         lookup.callee = calloc(1, (size_t)implementation_about[1] + 64);
+        if (!lookup.callee) return false;
         lookup.done = dispatch_semaphore_create(0);
         // 0x1000: run it now. One word is before the type's own address.
         void *task = create_task(0x1000, NULL, nothing + 1, about, NULL);
         // It belongs to a call that can still be running: no other is made.
         if (dispatch_semaphore_wait(lookup.done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
             return false;
+        free(lookup.callee);
         release(task);
         if (!lookup.error) return result->metadata && result->witness;
         release_error(lookup.error);
@@ -324,7 +326,7 @@ bool bc_core_device_open(const char *udid) {
     // input away from the old channel.
     if (!complete || !find_digitizer() || !find_keyboard() || !create_manager()) return false;
     for (int i = 0; !(is_initialized(manager) && find_remote(udid)); i++) {
-        if (i == 50) return false;
+        if (i == 300) return false; // it also waits for one that has just started
         usleep(100000);
     }
     return open_capability("$s10CoreDevice29UniversalHIDServiceCapabilityVN",

@@ -2,7 +2,13 @@ fn main() {
     // Only a Mac has the frameworks, and only a Mac builds for one.
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        for file in ["protocol.h", "coredevice.h", "host.m", "helper.m", "coredevice.m"] {
+        for file in [
+            "protocol.h",
+            "coredevice.h",
+            "host.m",
+            "helper.m",
+            "coredevice.m",
+        ] {
             println!("cargo:rerun-if-changed=native/{file}");
         }
         let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {

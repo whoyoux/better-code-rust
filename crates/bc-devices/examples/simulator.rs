@@ -4,7 +4,8 @@
 //! with the steps `show`, `hide`, `wait:<ms>`, `tap:<x>,<y>`,
 //! `drag:<x>,<y>,<x>,<y>`, `key:<usage>[+<usage>…]`, `turn:<n>`,
 //! `count:<seconds>` (pictures in a second and their age) and
-//! `save:<file.pgm>`.
+//! `save:<file.pgm>`. `latency:<seconds>` is like `count` and taps the center
+//! of the PNL-12a fixture every 750 ms until the background changes.
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
@@ -39,6 +40,7 @@ mod macos {
         let wait = |ms| sleep(Duration::from_millis(ms));
         let touch = |phase, x, y| link.send(Input::Touch { phase, x, y });
         let mut last = None;
+        let mut gap = 30;
         for step in arguments {
             let step = step.into_string().unwrap();
             let (name, rest) = step.split_once(':').unwrap_or((&step, ""));
@@ -50,15 +52,15 @@ mod macos {
                 }),
                 "hide" => link.send(Input::Hide),
                 "wait" => wait(numbers[0] as u64),
+                "gap" => gap = numbers[0] as u64,
                 "tap" => {
                     touch(Phase::Down, numbers[0], numbers[1]);
                     wait(60);
                     touch(Phase::Up, numbers[0], numbers[1]);
                 }
                 "drag" => {
-                    let at = |i: usize, part: f64| {
-                        numbers[i] + (numbers[i + 2] - numbers[i]) * part
-                    };
+                    let at =
+                        |i: usize, part: f64| numbers[i] + (numbers[i + 2] - numbers[i]) * part;
                     touch(Phase::Down, at(0, 0.), at(1, 0.));
                     for i in 1..=20 {
                         wait(16);
@@ -67,12 +69,13 @@ mod macos {
                     touch(Phase::Up, at(0, 1.), at(1, 1.));
                 }
                 "key" => {
+                    assert!(!numbers.is_empty(), "a decimal usage");
                     let key = |usage: f64, down| {
                         link.send(Input::Key {
                             usage: usage as u16,
                             down,
                         });
-                        wait(30);
+                        wait(gap);
                     };
                     numbers.iter().for_each(|&one| key(one, true));
                     numbers.iter().rev().for_each(|&one| key(one, false));
@@ -83,16 +86,42 @@ mod macos {
                     2 => Orientation::UpsideDown,
                     _ => Orientation::Right,
                 })),
-                "count" => {
+                "count" | "latency" => {
+                    let mut next = Instant::now();
+                    let mut pending = None;
+                    let mut samples = Vec::new();
                     let (mut frames, mut age) = (0, vec![]);
                     let end = Instant::now() + Duration::from_secs_f64(numbers[0]);
                     while Instant::now() < end {
                         if let Some(frame) = link.frame() {
                             frames += 1;
                             age.push(frame.taken.elapsed().as_secs_f64() * 1000.);
+                            if name == "latency" {
+                                let white = center_is_white(&frame);
+                                let now = Instant::now();
+                                if let Some((sent, previous)) = pending {
+                                    if white != previous {
+                                        samples
+                                            .push(now.duration_since(sent).as_secs_f64() * 1000.);
+                                        pending = None;
+                                    }
+                                } else if now >= next && now + Duration::from_millis(250) < end {
+                                    pending = Some((now, white));
+                                    next = now + Duration::from_millis(750);
+                                    touch(Phase::Down, 0.5, 0.5);
+                                    touch(Phase::Up, 0.5, 0.5);
+                                }
+                            }
                             last = Some(frame);
                         }
                         sleep(Duration::from_micros(500));
+                    }
+                    if name == "latency" {
+                        println!("tap to changed picture (ms): {samples:.2?}");
+                        assert!(
+                            pending.is_none() && !samples.is_empty(),
+                            "missing tap response"
+                        );
                     }
                     age.sort_by(f64::total_cmp);
                     let middle = age.get(age.len() / 2).copied().unwrap_or(0.);
@@ -112,22 +141,39 @@ mod macos {
         ExitCode::SUCCESS
     }
 
+    fn center_is_white(frame: &Frame) -> bool {
+        with_luma(frame, |width, height, bytes, stride| {
+            bytes[height / 2 * stride + width / 2] >= 128
+        })
+    }
+
     /// The brightness only; the colors are checked in the window.
     fn save(frame: &Frame, file: &str) {
+        let out = with_luma(frame, |width, height, bytes, stride| {
+            let mut out = format!("P5 {width} {height} 255\n").into_bytes();
+            for y in 0..height {
+                out.extend_from_slice(&bytes[y * stride..][..width]);
+            }
+            out
+        });
+        std::fs::write(file, out).unwrap();
+    }
+
+    fn with_luma<T>(frame: &Frame, read: impl FnOnce(usize, usize, &[u8], usize) -> T) -> T {
         use objc2_core_video::*;
         let buffer = frame.buffer();
         let (width, height) = (frame.width as usize, frame.height as usize);
-        let mut out = format!("P5 {width} {height} 255\n").into_bytes();
-        // SAFETY: the plane is locked while it is read, row by row.
+        // SAFETY: the NV12 luma plane is locked and borrowed only for this call.
         unsafe {
-            CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
+            let flags = CVPixelBufferLockFlags::ReadOnly;
+            assert_eq!(CVPixelBufferLockBaseAddress(&buffer, flags), 0);
             let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, 0).cast::<u8>();
-            let row = CVPixelBufferGetBytesPerRowOfPlane(&buffer, 0);
-            for y in 0..height {
-                out.extend(std::slice::from_raw_parts(base.add(y * row), width));
-            }
-            CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, 0);
+            assert!(!base.is_null() && stride >= width);
+            let bytes = std::slice::from_raw_parts(base, stride * height);
+            let value = read(width, height, bytes, stride);
+            CVPixelBufferUnlockBaseAddress(&buffer, flags);
+            value
         }
-        std::fs::write(file, out).unwrap();
     }
 }
