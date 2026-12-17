@@ -2,7 +2,7 @@
 
 Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c10`, 16 grudnia 2026 r. (zadanie M1). To przegląd kodu i testów. Próby na urządzeniach opisują raporty w [testy/](testy/).
 
-**Wynik z 16 grudnia.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem. Po aktualizacji tabeli 17 grudnia pozostały trzy częściowe pozycje (AGT-26, CMP-06 i SET-01).
+**Wynik z 16 grudnia.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem. Po aktualizacji tabeli 17 grudnia pozostały dwie częściowe pozycje (AGT-26 i CMP-06).
 
 | Pozycja | Stan | Kod | Brakuje |
 |---|---|---|---|
@@ -33,7 +33,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | GIT-01 · stan Git | Gotowe | [git](../crates/bc-platform/src/git/mod.rs), [changes.rs](../crates/bc-ui/src/changes.rs) | Odświeżanie co pewien czas i po turze zamiast obserwatora plików. |
 | GIT-11 · edytor plików | Gotowe | [editor.rs](../crates/bc-ui/src/editor.rs) | |
 | PNL-01, PNL-05 · panel i pliki | Gotowe | [files.rs](../crates/bc-ui/src/files.rs) | Układ M1: pliki i zmiany obok rozmowy, terminal pod nią. |
-| SET-01 · warstwy ustawień | Częściowo | [themes.rs](../crates/bc-app/src/themes.rs) | Ustawienia projektu: SET-01b. |
+| SET-01 · warstwy ustawień | Gotowe | [project.rs](../crates/bc-app/src/project.rs), [defaults.rs](../crates/bc-engine/src/defaults.rs) | – |
 | SET-02 · schemat ustawień | Gotowe | [settings.rs](../crates/bc-app/src/settings.rs) | |
 | SET-03 · przeładowanie na żywo | Gotowe | [live.rs](../crates/bc-ui/src/live.rs) | |
 | SET-08, SET-14, SET-15, SET-16, SET-19 · motywy | Gotowe | [bc-theme](../crates/bc-theme/src/lib.rs), [theme.rs](../crates/bc-ui/src/theme.rs) | |
