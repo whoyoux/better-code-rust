@@ -46,7 +46,7 @@ impl Workspace {
         let chats = self.chats.iter().chain(self.preview.as_ref());
         Work {
             chats: chats
-                .filter(|chat| chat.busy() || chat.queue_live())
+                .filter(|chat| chat.working() || chat.queue_live())
                 .map(Chat::title)
                 .collect(),
             terminals: self.busy_terminals(cx),

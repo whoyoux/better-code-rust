@@ -22,6 +22,9 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "stdio/subagents.rs"]
+mod subagents;
+
 struct LocalPeer(Mutex<Option<DuplexStream>>);
 
 impl Launcher for LocalPeer {
@@ -40,6 +43,7 @@ impl Launcher for LocalPeer {
 }
 
 struct TestChat {
+    profile: Profile,
     engine: EngineHandle,
     store: MemoryStore,
     thread: bc_core::ThreadId,
@@ -81,6 +85,21 @@ impl TestChat {
         picks: Picks,
         workdir: impl FnOnce(&std::path::Path) -> Workdir,
     ) -> Self {
+        Self::open_with(PROFILES[0], store, thread, resume, picks, workdir)
+    }
+
+    fn open_with(
+        profile: Profile,
+        store: MemoryStore,
+        thread: bc_core::ThreadId,
+        resume: Option<&str>,
+        picks: Picks,
+        workdir: impl FnOnce(&std::path::Path) -> Workdir,
+    ) -> Self {
+        let profile = Profile {
+            model_env: "BC_TEST_UNSET_MODEL",
+            ..profile
+        };
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
         let files = tempfile::tempdir().unwrap();
@@ -99,10 +118,7 @@ impl TestChat {
         }
         let (session, events) = engine.connect(
             thread,
-            Profile {
-                model_env: "BC_TEST_UNSET_MODEL",
-                ..PROFILES[0]
-            },
+            profile,
             SessionPlan {
                 workdir,
                 resume: resume.map(str::to_owned),
@@ -110,6 +126,7 @@ impl TestChat {
             },
         );
         Self {
+            profile,
             engine,
             store,
             thread,
@@ -169,6 +186,8 @@ impl TestChat {
         assert_eq!(caps["fs"]["writeTextFile"], true);
         assert_eq!(caps["terminal"], true);
         assert_eq!(caps["elicitation"], json!({"form": {}}));
+        let reports = matches!(self.profile.id, "claude" | "codex");
+        assert_eq!(caps.get("subagents"), reports.then_some(&json!({})));
         self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":capabilities}})).await;
         let new = self.read().await;
         assert_eq!(new["method"], "session/new");
@@ -1456,6 +1475,90 @@ async fn tool_calls_split_the_answer_and_keep_their_place() {
     assert_eq!(run.permissions[0].place, Place { at, order: 1 });
 }
 
+/// Also without subagents: a command can end after the turn that started it.
+#[tokio::test]
+async fn a_late_tool_result_belongs_to_the_turn_that_started_the_tool() {
+    let mut chat = TestChat::new();
+    let call = |id: &str, title: &str| {
+        update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"title":title,
+            "kind":"execute","status":"in_progress"}),
+        )
+    };
+    let done = |id: &str| {
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"}))
+    };
+    let prompt = start_turn(&mut chat).await;
+    let first = chat.session.current().unwrap().id;
+    for (id, title) in [("late", "Build"), ("reused", "Old"), ("asked", "Deploy")] {
+        chat.send(call(id, title)).await;
+        tool(&mut chat).await;
+    }
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let second = chat.session.send("second".into()).unwrap();
+    let prompt = chat.read().await["id"].clone();
+    assert!(matches!(chat.event().await, Event::Started(_)));
+    let of = async |chat: &mut TestChat| match chat.event().await {
+        Event::Tool(run, call) => (run, call.title, call.status),
+        other => panic!("expected a tool call, got {other:?}"),
+    };
+    chat.send(chunk("One ")).await;
+    text(&mut chat).await;
+    chat.send(done("late")).await;
+    assert_eq!(
+        of(&mut chat).await,
+        (first, "Build".into(), ToolStatus::Done)
+    );
+    // It does not break the text of this turn.
+    chat.send(chunk("two")).await;
+    assert_eq!(text(&mut chat).await, "two");
+    // The same id in a new call.
+    chat.send(call("reused", "New")).await;
+    assert_eq!(
+        of(&mut chat).await,
+        (second, "New".into(), ToolStatus::Running)
+    );
+    chat.send(done("reused")).await;
+    assert_eq!(
+        of(&mut chat).await,
+        (second, "New".into(), ToolStatus::Done)
+    );
+    // What a request adds to the old call stays with it too.
+    chat.send(
+        json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{
+            "sessionId":"chat","toolCall":{"toolCallId":"asked","title":"Deploy now"},
+            "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}),
+    )
+    .await;
+    assert_eq!(
+        of(&mut chat).await,
+        (first, "Deploy now".into(), ToolStatus::Running)
+    );
+    assert!(requested(&mut chat).await.answer("allow"));
+    assert_eq!(chat.read().await["id"], 7);
+    chat.event().await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let stored = async |chat: &TestChat, run| {
+        let tools = chat.stored_run(run).await.tools;
+        let tools = tools.into_iter().map(|t| (t.call.title, t.call.status));
+        tools.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        stored(&chat, first).await,
+        [
+            ("Build".into(), ToolStatus::Done),
+            ("Old".into(), ToolStatus::Running),
+            ("Deploy now".into(), ToolStatus::Running)
+        ]
+    );
+    assert_eq!(
+        stored(&chat, second).await,
+        [("New".into(), ToolStatus::Done)]
+    );
+}
+
 /// Kilo reports a written file with a patch beside the content and names the
 /// tool by its path, outside a repository without the leading slash.
 #[tokio::test]
@@ -1591,6 +1694,23 @@ async fn a_silent_command_does_not_trip_the_idle_watchdog() {
     .await;
     assert_eq!(tool(&mut chat).await.status, ToolStatus::Done);
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_of_the_turn_before_does_not_keep_a_silent_one_alive() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    chat.send(update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"cargo build",
+        "kind":"execute","status":"in_progress"}),
+    ))
+    .await;
+    tool(&mut chat).await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    chat.session.send("second".into()).unwrap();
+    chat.prompted("second").await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    assert!(matches!(chat.event().await, Event::Disconnected(_)));
 }
 
 #[tokio::test(start_paused = true)]

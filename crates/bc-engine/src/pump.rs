@@ -2,10 +2,13 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches. It also
 //! starts the thread's queued messages, one after each completed turn.
+//! What an agent with subagents adds after a turn is stored with that turn,
+//! and at once: a chat with no turn in progress can be closed at any time.
 use crate::{
     Attachment, Attachments, Checkpoints, Command, Content, Event, PauseReason, PermissionRequest,
-    Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, ToolCall,
+    Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, SubagentId, ToolCall,
     checkpoints::Saved,
+    question::AgentQuestion,
     queue::Control,
     store::{Change, ModelCatalog, StateStore, ThreadInfo, now},
     usage::Meter,
@@ -13,7 +16,7 @@ use crate::{
 use bc_core::{AgentOutcome, RunId, RunStatus, ThreadId};
 use bc_i18n::engine as t;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -151,6 +154,26 @@ fn title(prompt: &str, attachments: &[Attachment]) -> String {
     line.trim().chars().take(80).collect()
 }
 
+/// What an agent added to its last turn while the next one was beginning.
+fn addition(event: &Event) -> Option<Change> {
+    Some(match event {
+        Event::Text(run, text) => Change::AppendText {
+            run: *run,
+            text: text.clone(),
+        },
+        Event::Thought(run, id, text) => Change::Thought {
+            run: *run,
+            id: *id,
+            text: text.clone(),
+        },
+        Event::Tool(run, call) => Change::Tool {
+            run: *run,
+            call: call.clone(),
+        },
+        _ => return None,
+    })
+}
+
 /// Resolves when the held prompt is stopped (or its session is gone).
 async fn stopped(held: &mut Option<Prompt>) {
     match held {
@@ -198,6 +221,24 @@ impl Pump {
             run = run.0,
             queued
         );
+    }
+
+    /// Stores what still waits for a flush before another turn begins.
+    async fn settle(
+        &self,
+        run: Option<RunId>,
+        said: &mut Said,
+        tools: &mut Tools,
+    ) -> Result<(), String> {
+        let Some(run) = run else { return Ok(()) };
+        let mut changes = tools.flush(run);
+        changes.extend(said.flush(run));
+        said.block = None;
+        tools.known.clear();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.commit(changes).await
     }
 
     fn finish(
@@ -250,11 +291,14 @@ impl Pump {
         // A stored prompt waiting for the agent to finish connecting.
         let mut held: Option<Prompt> = None;
         let mut active: Option<RunId> = None;
+        // The turn before it: an agent whose subagents still work can add to it.
+        let mut last: Option<RunId> = None;
+        let mut stops: VecDeque<SubagentId> = VecDeque::new();
         let mut before: Option<Before> = None;
         let mut said = Said::default();
         let mut tools = Tools::default();
-        let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
-        let mut questions: HashMap<u64, crate::question::AgentQuestion> = HashMap::new();
+        let mut asked: HashMap<u64, (RunId, PermissionRequest)> = HashMap::new();
+        let mut questions: HashMap<u64, (RunId, AgentQuestion)> = HashMap::new();
         // Thread settings to remember (agent session, mode, model, effort);
         // repeated with every stored prompt because a new thread only exists
         // from then on, and is gone again if its only prompt is withdrawn.
@@ -296,7 +340,16 @@ impl Pump {
                                 .await?;
                         }
                     }
+                    Control::StopSubagent(id) => stops.push_back(id),
                 },
+                // The driver takes these during a turn too.
+                place = self.to_driver.reserve(), if !stops.is_empty() => {
+                    match (place, stops.pop_front()) {
+                        (Ok(place), Some(id)) => place.send(Command::StopSubagent(id)),
+                        // The driver's last event says what happened.
+                        _ => stops.clear(),
+                    }
+                }
                 command = commands.recv(), if active.is_none() => {
                     let prompt = match command {
                         None => return Ok(()),
@@ -317,7 +370,17 @@ impl Pump {
                             }
                             continue;
                         }
+                        Some(Command::StopBackground(run)) => {
+                            // A queued turn can have started already. Never stop it by mistake.
+                            if last == Some(run) {
+                                self.send(Command::StopBackground(run)).await?;
+                            }
+                            continue;
+                        }
+                        // Subagent stops come through `controls`.
+                        Some(Command::StopSubagent(_)) => continue,
                     };
+                    self.settle(last, &mut said, &mut tools).await?;
                     let mut changes = vec![Change::StartRun {
                         thread: Box::new(ThreadInfo {
                             id: self.thread,
@@ -376,6 +439,7 @@ impl Pump {
                             continue;
                         }
                     };
+                    self.settle(last, &mut said, &mut tools).await?;
                     let (message, queue) = self
                         .store
                         .start_queued(self.thread, next)
@@ -421,7 +485,7 @@ impl Pump {
                     self.show_queue().await?;
                 }
                 _ = flush.tick(), if !said.is_empty() || !tools.changed.is_empty() => {
-                    if let Some(run) = active {
+                    if let Some(run) = active.or(last) {
                         let mut changes = tools.flush(run);
                         changes.extend(said.flush(run));
                         self.commit(changes).await?;
@@ -432,7 +496,12 @@ impl Pump {
                         return Err(t::connection_lost().into());
                     };
                     let current = |run: &RunId| active == Some(*run);
+                    // The turn that `said` and `tools` belong to.
+                    let open = active.or(last);
+                    let goes_on = |run: &RunId| open == Some(*run);
+                    let recent = |run: &RunId| current(run) || last == Some(*run);
                     let mut paused = false;
+                    let late = active.is_none();
                     match &mut event {
                         Event::Ready(info) => {
                             info!(
@@ -511,10 +580,18 @@ impl Pump {
                             }
                             update.run = meter.run.clone();
                         }
-                        Event::Text(run, chunk) if current(run) => said.text.push_str(chunk),
-                        Event::Thought(run, id, chunk) if current(run) => {
+                        Event::Text(run, chunk) if goes_on(run) => {
+                            said.text.push_str(chunk);
+                            if late {
+                                self.commit(said.flush(*run)).await?;
+                            }
+                        }
+                        Event::Thought(run, id, chunk) if goes_on(run) => {
                             if said.block == Some(*id) {
                                 said.thought.push_str(chunk);
+                                if late {
+                                    self.commit(said.flush(*run)).await?;
+                                }
                             } else {
                                 // Its place is after the text streamed so far.
                                 let mut changes = said.flush(*run);
@@ -527,7 +604,7 @@ impl Pump {
                                 self.commit(changes).await?;
                             }
                         }
-                        Event::Tool(run, call) if current(run) => {
+                        Event::Tool(run, call) if goes_on(run) => {
                             if tools.known.insert(call.id.clone()) {
                                 // Its place is after the text streamed so far.
                                 let mut changes = said.flush(*run);
@@ -540,23 +617,30 @@ impl Pump {
                                 // Output can stream; keep only the latest
                                 // snapshot until the next flush.
                                 tools.changed.insert(call.id.clone(), call.clone());
-                                if call.status.finished() {
+                                if late || call.status.finished() {
                                     self.commit(tools.flush(*run)).await?;
                                 }
                             }
                         }
-                        Event::PermissionRequested(run, request) if current(run) => {
-                            let mut changes = said.flush(*run);
+                        Event::Text(run, _) | Event::Thought(run, ..) | Event::Tool(run, _)
+                            if recent(run) =>
+                        {
+                            // The next turn has already begun.
+                            self.commit(addition(&event).into_iter().collect()).await?;
+                        }
+                        Event::Subagent(_) | Event::SubagentActivity(..) => {}
+                        Event::PermissionRequested(run, request) if recent(run) => {
+                            let mut changes = open.map_or_else(Vec::new, |run| said.flush(run));
                             changes.push(Change::PermissionAsked {
                                 run: *run,
                                 id: request.id,
                                 title: request.title.clone(),
                             });
                             self.commit(changes).await?;
-                            asked.insert(request.id, request.clone());
+                            asked.insert(request.id, (*run, request.clone()));
                         }
-                        Event::PermissionResolved(run, id, option) if current(run) => {
-                            let choice = asked.remove(id).and_then(|request| {
+                        Event::PermissionResolved(run, id, option) if asked.contains_key(id) => {
+                            let choice = asked.remove(id).and_then(|(_, request)| {
                                 let option = option.as_deref()?;
                                 let option = request.options.iter().find(|o| o.id == option)?;
                                 Some((option.label.clone(), option.kind.allows()))
@@ -568,18 +652,18 @@ impl Pump {
                             }])
                             .await?;
                         }
-                        Event::QuestionAsked(run, question) if current(run) => {
-                            let mut changes = said.flush(*run);
+                        Event::QuestionAsked(run, question) if recent(run) => {
+                            let mut changes = open.map_or_else(Vec::new, |run| said.flush(run));
                             changes.push(Change::QuestionAsked {
                                 run: *run,
                                 id: question.id,
                                 message: question.message.clone(),
                             });
                             self.commit(changes).await?;
-                            questions.insert(question.id, question.clone());
+                            questions.insert(question.id, (*run, question.clone()));
                         }
-                        Event::QuestionResolved(run, id, reply) if current(run) => {
-                            let question = questions.remove(id);
+                        Event::QuestionResolved(run, id, reply) if questions.contains_key(id) => {
+                            let question = questions.remove(id).map(|(_, question)| question);
                             let choice = question.zip(reply.as_ref());
                             self.commit(vec![Change::PermissionAnswered {
                                 run: *run,
@@ -602,10 +686,15 @@ impl Pump {
                             self.commit(changes).await?;
                             paused = reason.is_some();
                             check = !paused;
-                            active = None;
+                            last = active.take();
                             cancel_queued = None;
-                            asked.clear();
-                            questions.clear();
+                            // A subagent may still wait for its answer.
+                            asked.retain(|_, (of, request)| {
+                                last != Some(*of) || request.subagent.is_some()
+                            });
+                            questions.retain(|_, (of, question)| {
+                                last != Some(*of) || question.subagent.is_some()
+                            });
                         }
                         Event::Disconnected(_) => {
                             if let Some(run) = active {
@@ -614,6 +703,8 @@ impl Pump {
                                 let _ = self
                                     .commit(self.finish(run, &mut said, &mut tools, status, &mut meter))
                                     .await;
+                            } else {
+                                let _ = self.settle(last, &mut said, &mut tools).await;
                             }
                             self.disconnect_queue().await;
                             self.after(before.take()).await;

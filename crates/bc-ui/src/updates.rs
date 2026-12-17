@@ -172,8 +172,8 @@ impl Workspace {
         let chats = self.chats.iter().chain(self.preview.as_ref());
         let mut activity = Activity::default();
         for chat in chats {
-            activity.active_turns += usize::from(chat.busy());
-            activity.live_queues += usize::from(!chat.busy() && chat.queue_live());
+            activity.active_turns += usize::from(chat.working());
+            activity.live_queues += usize::from(!chat.working() && chat.queue_live());
             activity.pending_approvals += chat
                 .turns
                 .iter()

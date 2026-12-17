@@ -51,6 +51,12 @@ impl Profile {
         self.id == "claude"
     }
 
+    /// The reviewed adapters that report subagents as sessions of their own.
+    /// Kilo shows them as a tool call.
+    pub fn reports_subagents(self) -> bool {
+        matches!(self.id, "claude" | "codex")
+    }
+
     /// Kilo's child-process credential filtering is specific to the reviewed CLI.
     /// Recheck shell and MCP environments before allowing another version.
     pub fn supports_api_key_version(self, version: Option<&str>) -> bool {

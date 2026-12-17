@@ -84,6 +84,7 @@ impl<T> Timeline<T> {
         self.turns.get_mut(number)?.as_mut()
     }
 
+    #[cfg(any(test, feature = "visual-test"))]
     pub(crate) fn last(&self) -> Option<&T> {
         self.turns.last()?.as_ref()
     }
@@ -181,6 +182,45 @@ impl<T> Timeline<T> {
 }
 
 impl Timeline {
+    /// Only turns begun here can have open requests. An older one may
+    /// still wait for the user when they return from another conversation.
+    pub(crate) fn waiting_turns(&self) -> impl Iterator<Item = usize> + '_ {
+        (self.saved..self.len()).filter(|&at| {
+            self.get(at)
+                .is_some_and(|turn| turn.permissions.iter().any(Asked::waiting))
+        })
+    }
+
+    /// The agent is gone: nothing in this conversation waits any more.
+    pub(crate) fn close_requests(&mut self) {
+        for turn in self.turns[self.saved..].iter_mut().flatten() {
+            turn.permissions.iter_mut().for_each(Asked::close);
+        }
+    }
+
+    /// The next prompt may already be visible when an addition to the last
+    /// one arrives. Never fall back to the newest turn for a different run.
+    pub(crate) fn event_turn(
+        &self,
+        event: &Event,
+        current: Option<bc_core::RunId>,
+    ) -> Option<usize> {
+        match event {
+            Event::Text(run, _)
+            | Event::Thought(run, ..)
+            | Event::Tool(run, _)
+            | Event::PermissionRequested(run, _)
+            | Event::PermissionResolved(run, ..)
+            | Event::QuestionAsked(run, _)
+            | Event::QuestionResolved(run, ..)
+                if Some(*run) != current =>
+            {
+                self.number(*run)
+            }
+            _ => self.len().checked_sub(1),
+        }
+    }
+
     /// The number of the turn with this run, if it is in memory.
     pub(crate) fn number(&self, run: bc_core::RunId) -> Option<usize> {
         let found = |turn: &Option<Turn>| turn.as_ref().is_some_and(|turn| turn.run == Some(run));
@@ -365,7 +405,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{AHEAD, KEEP, PAGE, Timeline};
+    use super::{AHEAD, Asked, Event, KEEP, PAGE, Timeline, Turn};
+    use bc_core::RunId;
+    use bc_engine::{SubagentId, question::AgentQuestion};
 
     /// A saved thread of `total` turns, each holding its own number.
     fn opened(total: usize) -> Timeline<usize> {
@@ -385,6 +427,69 @@ mod tests {
 
     fn in_memory(turns: &Timeline<usize>) -> usize {
         turns.iter().count()
+    }
+
+    fn turn(run: u128) -> Turn {
+        Turn {
+            run: Some(RunId(run)),
+            ..Turn::default()
+        }
+    }
+
+    /// Question `id`, by a subagent if it has a name.
+    fn asks(turn: &mut Turn, id: u64, subagent: Option<&str>) {
+        let (question, _) = AgentQuestion::new(id, "Which one?".into(), Vec::new(), false);
+        let question = question.from_subagent(subagent.map(|id| SubagentId(id.into())));
+        let place = turn.here();
+        turn.permissions.push(Asked::question(question, place));
+    }
+
+    #[test]
+    fn requests_of_subagents_wait_also_in_earlier_turns() {
+        let mut turns = Timeline::default();
+        turns.open(0, vec![turn(1)], Vec::new());
+        for run in 2..=4 {
+            turns.push(turn(run));
+        }
+        let first = turns.get_mut(1).unwrap();
+        asks(first, 1, None);
+        asks(first, 2, Some("a"));
+        asks(turns.get_mut(3).unwrap(), 3, Some("b"));
+        turns.get_mut(1).unwrap().close_permissions();
+        let first = &turns.get(1).unwrap().permissions;
+        assert!(!first[0].waiting() && first[1].waiting());
+        assert_eq!(turns.waiting_turns().collect::<Vec<_>>(), [1, 3]);
+        turns.get_mut(3).unwrap().permissions[0].close();
+        assert_eq!(turns.waiting_turns().collect::<Vec<_>>(), [1]);
+        turns.close_requests();
+        assert_eq!(turns.waiting_turns().count(), 0);
+    }
+
+    #[test]
+    fn late_events_go_to_the_turn_they_belong_to() {
+        let mut turns = Timeline::default();
+        turns.push(turn(1));
+        turns.push(turn(2));
+        let current = Some(RunId(2));
+        let late = |run| {
+            let run = RunId(run);
+            [
+                Event::Text(run, "late".into()),
+                Event::Thought(run, 0, "late".into()),
+                Event::Tool(run, Default::default()),
+                Event::PermissionResolved(run, 1, None),
+                Event::QuestionResolved(run, 1, None),
+            ]
+        };
+        for (run, at) in [(1, Some(0)), (2, Some(1)), (3, None)] {
+            for event in late(run) {
+                assert_eq!(turns.event_turn(&event, current), at, "{event:?}");
+            }
+        }
+        // The turn just sent may not know its run yet.
+        turns.get_mut(1).unwrap().run = None;
+        assert_eq!(turns.event_turn(&late(2)[0], current), Some(1));
+        assert_eq!(turns.event_turn(&late(1)[0], current), Some(0));
     }
 
     #[test]
