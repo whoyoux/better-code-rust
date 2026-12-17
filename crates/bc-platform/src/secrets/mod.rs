@@ -180,6 +180,15 @@ impl AdapterKey {
                 .env(self.variable, config);
             return;
         }
+        if self.variable == "ANTHROPIC_API_KEY" {
+            // Let Claude load project instructions, but keep routing under
+            // host control and credentials out of MCP and tool subprocesses.
+            command
+                .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
+                .env("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")
+                .env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+                .env_remove("ANTHROPIC_AUTH_TOKEN");
+        }
         if self.variable == "CODEX_API_KEY" {
             command
                 .env("CODEX_CONFIG", CODEX_CONFIG)
