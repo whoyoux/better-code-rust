@@ -144,17 +144,32 @@ impl AdapterKey {
         Ok(store.read(profile.id)?.map(|key| Self { variable, key }))
     }
 
-    fn apply(&self, command: &mut tokio::process::Command) {
+    /// The protection of this key also keeps `AGENTS.md` from the agent.
+    pub(crate) fn hides_project_instructions(&self) -> bool {
+        self.variable == "KILO_CONFIG_CONTENT"
+    }
+
+    fn apply(&self, command: &mut tokio::process::Command, instructions: Option<&std::path::Path>) {
         if self.variable == "KILO_CONFIG_CONTENT" {
             // Kilo 7.8.32 strips inline config from shells and local MCP
             // servers, but passes KILO_API_KEY through to both. Pin the
             // endpoint and exclude project-defined providers and plugins.
-            // Kilo expands {env:...} and {file:...} before parsing JSON.
+            // KILO_DISABLE_PROJECT_CONFIG also hides AGENTS.md. Only point
+            // Kilo at the sanitized snapshot, never at the project file.
+            // Escape braces in both values before Kilo expands {env:...}
+            // and {file:...} in the raw JSON.
             let key = serde_json::to_string(self.key.expose())
                 .expect("strings serialize to JSON")
                 .replace('{', "\\u007b");
+            let files: Vec<_> = instructions
+                .into_iter()
+                .filter_map(std::path::Path::to_str)
+                .collect();
+            let files = serde_json::to_string(&files)
+                .expect("strings serialize to JSON")
+                .replace('{', "\\u007b");
             let config = format!(
-                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}}}}"#
+                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}},"instructions":{files}}}"#
             );
             command
                 .env_remove("KILO_BIN_PATH")
@@ -189,6 +204,7 @@ pub(crate) async fn adapter_key(profile: Profile) -> Result<Option<AdapterKey>, 
 pub(crate) fn spawn_adapter(
     mut command: CommandWrap,
     key: Option<&AdapterKey>,
+    instructions: Option<&std::path::Path>,
 ) -> anyhow::Result<Box<dyn ChildWrapper>> {
     // getKiloUrlFromToken accepts URL-prefixed credentials that override
     // baseURL. Only ordinary keys for the official gateway are supported.
@@ -201,7 +217,7 @@ pub(crate) fn spawn_adapter(
     command
         .spawn_with(|cmd| {
             if let Some(key) = key {
-                key.apply(cmd);
+                key.apply(cmd, instructions);
             }
             cmd.spawn()
         })

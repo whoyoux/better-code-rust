@@ -70,6 +70,10 @@ fn adapter_child() {
             let options = &config["provider"]["kilo"]["options"];
             assert!(options["apiKey"] == KILO_FAKE);
             assert_eq!(options["baseURL"], "https://api.kilo.ai/api/openrouter");
+            let files = config["instructions"].as_array().unwrap();
+            assert_eq!(files.len(), 1);
+            let text = std::fs::read_to_string(files[0].as_str().unwrap()).unwrap();
+            assert!(text.contains("Rules. { env:KILO_CONFIG_CONTENT}"));
         }
         "codex" => {
             assert!(codex.as_deref() == Some(FAKE) && claude.is_none());
@@ -103,7 +107,7 @@ fn kilo_keys_require_a_reviewed_adapter_and_cannot_redirect_the_gateway() {
             .unwrap();
         let key = AdapterKey::read(&store, KILO).unwrap().unwrap();
         let command = CommandWrap::with_new("missing-better-code-adapter-test", |_| {});
-        let error = spawn_adapter(command, Some(&key)).unwrap_err();
+        let error = spawn_adapter(command, Some(&key), None).unwrap_err();
         assert!(error.to_string().contains("without a server address"));
         assert!(!format!("{error:?}").contains(url));
     }
@@ -121,6 +125,15 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
             .write(id, &ApiKey::new(value.into()).unwrap())
             .unwrap();
     }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("AGENTS.md"),
+        "Rules. {env:KILO_CONFIG_CONTENT}",
+    )
+    .unwrap();
+    let instructions = crate::instructions::snapshot(project.path())
+        .unwrap()
+        .unwrap();
     let kilo = Profile {
         id: "kilo",
         ..CODEX
@@ -153,6 +166,11 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
         ),
     ] {
         let key = AdapterKey::read(&store, profile).unwrap();
+        assert_eq!(
+            key.as_ref()
+                .is_some_and(AdapterKey::hides_project_instructions),
+            expected == "kilo"
+        );
         let command = CommandWrap::with_new(std::env::current_exe().unwrap(), |cmd| {
             cmd.env_clear()
                 .env("BC_TEST_ADAPTER", expected)
@@ -166,7 +184,7 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
             }
         });
         assert!(!format!("{profile:?} {command:?} {key:?}").contains("fake-"));
-        let mut child = spawn_adapter(command, key.as_ref()).unwrap();
+        let mut child = spawn_adapter(command, key.as_ref(), Some(&instructions)).unwrap();
         assert!(child.wait().await.unwrap().success());
     }
     store.delete("codex").unwrap();
@@ -182,7 +200,7 @@ async fn spawn_failures_and_acp_echoes_never_include_the_key() {
         .unwrap();
     let key = AdapterKey::read(&store, CODEX).unwrap();
     let command = CommandWrap::with_new("missing-better-code-adapter-test", |_| {});
-    let err = spawn_adapter(command, key.as_ref()).unwrap_err();
+    let err = spawn_adapter(command, key.as_ref(), None).unwrap_err();
     assert!(!format!("{err:#} {err:?}").contains(FAKE));
     let echo = b"{\"error\":{\"message\":\"fake-api-key-123\"}}\n{\"params\":[\"\\u0066ake-api-key-123\"]}\n";
     let mut output = protect_output(echo.as_slice(), key);

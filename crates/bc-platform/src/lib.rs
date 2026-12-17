@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod desktop_shortcut;
 pub mod files;
 pub mod git;
+mod instructions;
 pub mod lsp;
 mod native;
 mod node;
@@ -123,7 +124,7 @@ fn working_directory(workdir: &Workdir) -> Result<std::path::PathBuf> {
 
 impl Launcher for LocalLauncher {
     fn launch(&self, profile: Profile, workdir: &Workdir) -> Result<Process> {
-        Self::launch_adapter(profile, workdir, None)
+        Self::launch_adapter(profile, workdir, None, None)
     }
 
     fn launch_session(
@@ -136,7 +137,24 @@ impl Launcher for LocalLauncher {
             // A missing or locked store must not block a subscription
             // sign-in: start without a key and let the adapter report it.
             let key = secrets::adapter_key(profile).await.unwrap_or(None);
-            Self::launch_adapter(profile, &workdir, key)
+            let instructions = match &workdir {
+                Workdir::Project(path)
+                    if key
+                        .as_ref()
+                        .is_some_and(secrets::AdapterKey::hides_project_instructions) =>
+                {
+                    let path = path.clone();
+                    match tokio::task::spawn_blocking(move || instructions::snapshot(&path)).await {
+                        Ok(Ok(snapshot)) => snapshot,
+                        _ => {
+                            tracing::warn!(event = "agent.instructions_failed");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            Self::launch_adapter(profile, &workdir, key, instructions)
         })
     }
 }
@@ -146,6 +164,7 @@ impl LocalLauncher {
         profile: Profile,
         workdir: &Workdir,
         key: Option<secrets::AdapterKey>,
+        instructions: Option<tempfile::TempPath>,
     ) -> Result<Process> {
         let directory = working_directory(workdir)?;
         let runtime = providers::runtime(profile)?;
@@ -179,7 +198,11 @@ impl LocalLauncher {
         });
         providers::hidden(&mut command);
 
-        let mut child = ChildGuard(secrets::spawn_adapter(command, key.as_ref())?);
+        let mut child = ChildGuard(secrets::spawn_adapter(
+            command,
+            key.as_ref(),
+            instructions.as_deref(),
+        )?);
         let input = child.0.stdin().take().context(t::no_stdin())?;
         let output = child.0.stdout().take().context(t::no_stdout())?;
         let mut errors = child.0.stderr().take().context(t::no_stderr())?;
@@ -191,7 +214,11 @@ impl LocalLauncher {
             directory,
             input: Box::new(input),
             output: secrets::protect_output(output, key),
-            exit: Box::pin(async move { child.0.wait().await }),
+            exit: Box::pin(async move {
+                let status = child.0.wait().await;
+                drop(instructions);
+                status
+            }),
         })
     }
 }
