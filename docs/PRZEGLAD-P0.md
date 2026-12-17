@@ -35,8 +35,8 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | PNL-01, PNL-05 · panel i pliki | Gotowe | [files.rs](../crates/bc-ui/src/files.rs) | Układ M1: pliki i zmiany obok rozmowy, terminal pod nią. |
 | SET-01 · warstwy ustawień | Częściowo | [themes.rs](../crates/bc-app/src/themes.rs) | Ustawienia projektu: SET-01b. |
 | SET-02 · schemat ustawień | Gotowe | [settings.rs](../crates/bc-app/src/settings.rs) | |
-| SET-03 · przeładowanie na żywo | Częściowo | Przycisk „Wczytaj ponownie” w [settings.rs](../crates/bc-ui/src/settings.rs) | Obserwator plików: SET-03c. |
-| SET-08, SET-14, SET-15, SET-16, SET-19 · motywy | Gotowe | [bc-theme](../crates/bc-theme/src/lib.rs), [theme.rs](../crates/bc-ui/src/theme.rs) | Przeładowanie na żywo razem z SET-03c. |
+| SET-03 · przeładowanie na żywo | Gotowe | [live.rs](../crates/bc-ui/src/live.rs) | |
+| SET-08, SET-14, SET-15, SET-16, SET-19 · motywy | Gotowe | [bc-theme](../crates/bc-theme/src/lib.rs), [theme.rs](../crates/bc-ui/src/theme.rs) | |
 | SET-17 · schemat motywu i błędy | Gotowe | [schema.rs](../crates/bc-theme/src/schema.rs), [store.rs](../crates/bc-theme/src/store.rs) | |
 | SET-13 · język | Gotowe | [bc-i18n](../crates/bc-i18n/src/lib.rs) | |
 | DSK-03 · aktualizacje | Gotowe | [bc-update](../crates/bc-update/src/lib.rs), [updates](../crates/bc-platform/src/updates/mod.rs) | |
