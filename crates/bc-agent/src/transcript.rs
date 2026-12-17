@@ -10,6 +10,7 @@ use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, MessageId, Meta, ToolCall as AcpToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
 };
+use bc_core::RunId;
 use bc_engine::{ToolCall, ToolContent, ToolKind, ToolStatus};
 use serde_json::Value;
 
@@ -29,6 +30,8 @@ const ARGUMENT_LINE: usize = 1_000;
 #[derive(Default)]
 struct Entry {
     call: ToolCall,
+    /// The turn it was started in.
+    run: Option<RunId>,
     /// Output streamed beside the content; only its end is kept.
     output: String,
 }
@@ -47,6 +50,8 @@ impl Entry {
 pub(crate) struct Transcript {
     /// The agent's working folder, to show paths relative to it.
     folders: Vec<PathBuf>,
+    /// The latest turn; `None` for a subagent, whose turns are not told apart.
+    run: Option<RunId>,
     said: String,
     /// Something happened after the last text, so the next starts a paragraph.
     interrupted: bool,
@@ -71,11 +76,30 @@ impl Transcript {
         }
     }
 
-    pub(crate) fn next_turn(&mut self) {
+    /// A call that has not finished stays, because its result can come later
+    /// and belongs to the turn that started it.
+    pub(crate) fn next_turn(&mut self, run: RunId) {
+        let mut calls = std::mem::take(&mut self.calls);
+        calls.retain(|_, entry| !entry.call.status.finished());
+        if calls.len() > CALLS {
+            calls.retain(|_, entry| entry.run == self.run);
+        }
         *self = Self {
             folders: std::mem::take(&mut self.folders),
+            run: Some(run),
+            calls,
             ..Self::default()
         };
+    }
+
+    /// The turn that a known tool call belongs to.
+    pub(crate) fn run_of(&self, call: &str) -> Option<RunId> {
+        self.calls.get(call)?.run
+    }
+
+    /// The calls of the latest turn.
+    fn current(&self) -> impl Iterator<Item = &Entry> {
+        self.calls.values().filter(|entry| entry.run == self.run)
     }
 
     /// An empty one for another agent in the same folder.
@@ -111,9 +135,7 @@ impl Transcript {
 
     /// A tool call of this turn has started and not yet finished.
     pub(crate) fn tool_running(&self) -> bool {
-        self.calls
-            .values()
-            .any(|entry| !entry.call.status.finished())
+        self.current().any(|entry| !entry.call.status.finished())
     }
 
     /// The text of this turn so far.
@@ -192,11 +214,15 @@ impl Transcript {
     }
 
     /// A tool call, or the whole of one sent again. `None` if nothing changed.
+    /// An id from an earlier turn now names a new call.
     pub(crate) fn start(&mut self, call: AcpToolCall) -> Option<ToolCall> {
         let id = call.tool_call_id.0.to_string();
         let content = self.content(call.content);
         let kind = kind(call.kind);
         let title = self.title(&call.title, kind);
+        if self.calls.get(&id).is_some_and(|old| old.run != self.run) {
+            self.calls.remove(&id);
+        }
         self.change(id, true, |entry| {
             entry.call.title = title;
             entry.call.kind = kind;
@@ -272,10 +298,14 @@ impl Transcript {
         change: impl FnOnce(&mut Entry),
     ) -> Option<ToolCall> {
         let before = self.calls.get(&id).map(Entry::snapshot);
-        if before.is_none() && (!create || self.calls.len() >= CALLS) {
+        if before.is_none() && (!create || self.current().count() >= CALLS) {
             return None;
         }
-        let entry = self.calls.entry(id.clone()).or_default();
+        let run = self.run;
+        let entry = self.calls.entry(id.clone()).or_insert_with(|| Entry {
+            run,
+            ..Entry::default()
+        });
         entry.call.id = id;
         change(entry);
         let after = entry.snapshot();

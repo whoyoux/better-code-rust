@@ -402,7 +402,8 @@ pub enum Event {
     /// Between turns only the session's context and spend can change.
     Usage(Option<RunId>, usage::UsageUpdate),
     Quota(usage::QuotaSource, Vec<usage::QuotaWindow>),
-    /// A tool call started or changed.
+    /// A tool call started or changed. Of the turn that started it, which can
+    /// be the one before when its result comes late.
     Tool(RunId, ToolCall),
     PermissionRequested(RunId, PermissionRequest),
     /// The agent got an answer for this request id: the chosen option id, or
@@ -1296,10 +1297,12 @@ impl Session {
             Event::Started(id) | Event::Usage(Some(id), _) => {
                 return self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
-            // Also after the end of the turn, when a subagent reports back.
+            // Also after the end of the turn, when a subagent reports back or
+            // a command started in it ends.
             Event::Text(id, _) | Event::Thought(id, ..) | Event::Tool(id, _) => {
+                let late = self.delegates || matches!(event, Event::Tool(..));
                 return self.busy() && self.run.is_some_and(|run| run.id == *id)
-                    || self.delegates && self.last_finished == Some(*id);
+                    || late && self.last_finished == Some(*id);
             }
             // A request of a subagent waits for the user even when the next
             // turn has begun.

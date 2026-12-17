@@ -2,6 +2,7 @@
 use super::{sessions, t};
 use agent_client_protocol::v1::schema::*;
 use anyhow::{Result, bail, ensure};
+use bc_core::RunId;
 use bc_platform::{
     files::{ContentHash, DocumentRead, DocumentService, DocumentWrite},
     terminal::command::Command,
@@ -42,13 +43,31 @@ pub(super) struct Services {
 const TERMINALS: usize = 16;
 const ALL_TERMINALS: usize = 64;
 
-pub(super) type Open = HashMap<TerminalId, (SessionId, Command)>;
+pub(super) struct Terminal {
+    /// Only the session that opened it may use it.
+    pub owner: SessionId,
+    /// The turn in which it was opened, `None` between turns.
+    pub run: Option<RunId>,
+    command: Command,
+}
 
-/// A terminal belongs to the session that opened it.
+pub(super) type Open = HashMap<TerminalId, Terminal>;
+
+/// Ends these commands and forgets them. Who waits for one gets its exit.
+pub(super) fn close(terms: &mut Open, which: impl Fn(&Terminal) -> bool) {
+    terms.retain(|_, term| {
+        let closed = which(term);
+        if closed {
+            term.command.kill();
+        }
+        !closed
+    });
+}
+
 fn own<'a>(terms: &'a Open, session: &SessionId, id: &TerminalId) -> Result<&'a Command> {
-    let term = terms.get(id).filter(|(owner, _)| owner == session);
-    let (_, command) = term.ok_or_else(|| anyhow::anyhow!(t::request_denied()))?;
-    Ok(command)
+    let term = terms.get(id).filter(|term| term.owner == *session);
+    let term = term.ok_or_else(|| anyhow::anyhow!(t::request_denied()))?;
+    Ok(&term.command)
 }
 
 fn status(s: ExitStatus) -> TerminalExitStatus {
@@ -76,8 +95,8 @@ impl Services {
         }
     }
 
-    /// Capture the assignment before dispatch to a blocking worker. A later
-    /// announcement must not authorize an earlier file request.
+    /// Capture the turn or assignment before dispatch to a blocking worker. A
+    /// later one must not authorize an earlier file request.
     pub fn file_access(&self, id: &SessionId) -> Result<sessions::Until> {
         self.sessions
             .lock()
@@ -93,14 +112,14 @@ impl Services {
         Ok(sessions)
     }
 
+    /// Call with the revisions locked, because waiting for them can outlast the
+    /// turn. Stop takes the same lock of the sessions as this check.
+    ///
     /// The project checks below always apply. For children also enforce their
     /// effective roots, without granting access to the parent's external files.
-    fn check_file(&self, session: &SessionId, path: &Path, access: sessions::Until) -> Result<()> {
-        if let sessions::Until::Work(work) = access {
-            ensure!(!work.is_cancelled(), t::request_denied());
-        }
+    fn check_file(&self, session: &SessionId, path: &Path, access: &sessions::Until) -> Result<()> {
         let sessions = self.sessions.lock().unwrap();
-        ensure!(sessions.may_work(session), t::request_denied());
+        ensure!(sessions.allows(access), t::request_denied());
         if !sessions.is_main(session) {
             self.relative(path)?;
             let roots = sessions.roots(session);
@@ -134,7 +153,7 @@ impl Services {
         access: sessions::Until,
     ) -> Result<ReadTextFileResponse> {
         let mut revisions = self.revisions.lock().unwrap();
-        self.check_file(&r.session_id, &r.path, access)?;
+        self.check_file(&r.session_id, &r.path, &access)?;
         let text = if self.relative(&r.path).is_err()
             && self.attached.lock().unwrap().contains(&r.path)
             && let (Some(folder), Some(name)) = (r.path.parent(), r.path.file_name())
@@ -174,7 +193,7 @@ impl Services {
         access: sessions::Until,
     ) -> Result<WriteTextFileResponse> {
         let mut revisions = self.revisions.lock().unwrap();
-        self.check_file(&r.session_id, &r.path, access)?;
+        self.check_file(&r.session_id, &r.path, &access)?;
         let path = self.relative(&r.path)?;
         ensure!(self.buffers.get(&r.path).is_none(), t::file_conflict());
         // Without a prior read only create_new is safe.
@@ -207,8 +226,9 @@ impl Services {
                     && root.canonicalize().is_ok_and(|base| cwd.starts_with(base))),
             t::request_denied()
         );
+        let run = sessions.turn();
         let terms = &mut sessions.terminals;
-        let own = terms.values().filter(|(owner, _)| *owner == r.session_id);
+        let own = terms.values().filter(|term| term.owner == r.session_id);
         ensure!(
             own.count() < TERMINALS && terms.len() < ALL_TERMINALS,
             t::request_denied()
@@ -229,7 +249,12 @@ impl Services {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 .to_string(),
         );
-        terms.insert(id.clone(), (r.session_id, command));
+        let term = Terminal {
+            owner: r.session_id,
+            run,
+            command,
+        };
+        terms.insert(id.clone(), term);
         Ok(CreateTerminalResponse::new(id))
     }
 
@@ -271,4 +296,65 @@ pub(super) async fn waited(
 ) -> Result<WaitForTerminalExitResponse> {
     let result = exit.wait_for(Option::is_some).await?;
     Ok(WaitForTerminalExitResponse::new(status(result.unwrap())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Active, Turn};
+
+    fn turn(services: &Services, active: &Active, run: u128) {
+        let run = RunId(run);
+        services.sessions.lock().unwrap().begin(run);
+        active.send_replace(Some(Turn {
+            session: SessionId::new("chat"),
+            run,
+            cancelled: false,
+        }));
+    }
+
+    /// The requests of the first turn wait for the revisions until the second
+    /// one has begun.
+    #[test]
+    fn a_file_request_that_waited_is_judged_by_its_own_turn() {
+        for stopped in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().to_path_buf();
+            let (old, new) = (root.join("old"), root.join("new"));
+            std::fs::write(&old, "original").unwrap();
+            let active = Active::new(None);
+            let mut sessions = sessions::Sessions::new(&root, active.clone(), true);
+            sessions.opened(SessionId::new("chat"));
+            let services = Services::new(
+                Arc::new(Mutex::new(sessions)),
+                root,
+                Attached::default(),
+                Default::default(),
+            );
+            let chat = SessionId::new("chat");
+            let read = || ReadTextFileRequest::new(chat.clone(), old.clone());
+            let write = || WriteTextFileRequest::new(chat.clone(), new.clone(), "late");
+            turn(&services, &active, 1);
+            let reading = services.file_access(&chat).unwrap();
+            let writing = services.file_access(&chat).unwrap();
+            std::thread::scope(|scope| {
+                let busy = services.revisions.lock().unwrap();
+                let reading = scope.spawn(|| services.read(read(), reading));
+                let writing = scope.spawn(|| services.write(write(), writing));
+                if stopped {
+                    services.sessions.lock().unwrap().stop_turn(RunId(1));
+                }
+                active.send_replace(None);
+                turn(&services, &active, 2);
+                drop(busy);
+                assert!(reading.join().unwrap().is_err());
+                assert!(writing.join().unwrap().is_err());
+            });
+            assert!(!new.exists());
+            let access = || services.file_access(&chat).unwrap();
+            assert_eq!(services.read(read(), access()).unwrap().content, "original");
+            services.write(write(), access()).unwrap();
+            assert_eq!(std::fs::read_to_string(&new).unwrap(), "late");
+        }
+    }
 }

@@ -22,7 +22,7 @@ use bc_engine::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Active, options, readable,
+    Active, options, readable, services,
     transcript::{Transcript, keep_start},
 };
 
@@ -57,6 +57,9 @@ struct Child {
     messages: HashMap<MessageId, Message>,
     /// The current assignment can be newer than the original announcement.
     work_run: Option<RunId>,
+    /// It may work, but the agent has not said that it does since the load.
+    /// What it begins belongs to the turn of that time, not to this update.
+    unclaimed: bool,
     work: Work,
 }
 
@@ -72,20 +75,18 @@ enum Work {
 }
 
 impl Child {
-    fn end_work(&mut self, terminals: &mut crate::services::Open) {
+    fn live(&self) -> bool {
+        matches!(self.work, Work::Live(_))
+    }
+
+    fn end_work(&mut self, terminals: &mut services::Open) {
         if let Work::Live(token) = std::mem::replace(&mut self.work, Work::Inactive) {
             token.cancel();
-            terminals.retain(|_, (owner, command)| {
-                if owner.0 == self.info.id.0 {
-                    command.kill();
-                    return false;
-                }
-                true
-            });
+            services::close(terminals, |term| term.owner.0 == self.info.id.0);
         }
     }
 
-    fn stop(&mut self, terminals: &mut crate::services::Open) -> Option<Event> {
+    fn stop(&mut self, terminals: &mut services::Open) -> Option<Event> {
         self.end_work(terminals);
         self.work = Work::Stopped;
         // No result until the adapter confirms one. Do not keep the chat
@@ -100,8 +101,8 @@ impl Child {
 
 /// When nobody waits for the answer to a request any more.
 pub(crate) enum Until {
-    /// The turn ends or is stopped.
-    Turn,
+    /// This turn ends or is stopped.
+    Turn(RunId),
     /// Stop for this session, independent of the lifetime of a prompt.
     Work(CancellationToken),
 }
@@ -125,14 +126,15 @@ pub(crate) struct Sessions {
     /// The agent has used subagents since the session was opened, so it can
     /// work between turns.
     delegated: bool,
-    /// Parent requests made when no prompt was pending.
+    /// What the main agent does when no prompt is pending. Cancelled by every
+    /// Stop until the next turn begins.
     background: CancellationToken,
     /// The latest turn.
     run: Option<RunId>,
     transcript: Transcript,
     children: HashMap<SessionId, Child>,
     /// The same lock guards access checks, command creation and revocation.
-    pub(crate) terminals: crate::services::Open,
+    pub(crate) terminals: services::Open,
     /// Updates of sessions nobody has announced yet, oldest first.
     held: Vec<(SessionNotification, usize)>,
     held_bytes: usize,
@@ -298,7 +300,7 @@ impl Sessions {
         if self.background.is_cancelled() {
             self.background = CancellationToken::new();
         }
-        self.transcript.next_turn();
+        self.transcript.next_turn(run);
         for child in self.children.values_mut() {
             if !child.info.state.working() {
                 child.transcript.forget();
@@ -314,15 +316,25 @@ impl Sessions {
         self.transcript.interrupt();
     }
 
-    /// Between prompts, Stop concerns only the parent's background requests.
+    /// Between prompts, Stop concerns only what the parent began there.
     pub(crate) fn stop_background(&mut self) {
         self.background.cancel();
+        self.close_own(None);
+    }
+
+    /// Ends the commands the main agent started in this turn, or between turns.
+    fn close_own(&mut self, run: Option<RunId>) {
+        let main = self.main.as_ref();
+        services::close(&mut self.terminals, |term| {
+            main == Some(&term.owner) && term.run == run
+        });
     }
 
     /// During a prompt, Stop revokes every assignment of this turn, including
     /// nested sessions. Work still running from another turn is independent.
     pub(crate) fn stop_turn(&mut self, run: RunId) -> Vec<Event> {
         self.stop_background();
+        self.close_own(Some(run));
         self.active.send_modify(|turn| {
             if let Some(turn) = turn {
                 turn.cancelled = true;
@@ -330,7 +342,7 @@ impl Sessions {
         });
         self.children
             .values_mut()
-            .filter(|child| child.work_run == Some(run) && matches!(child.work, Work::Live(_)))
+            .filter(|child| child.live() && (child.unclaimed || child.work_run == Some(run)))
             .filter_map(|child| child.stop(&mut self.terminals))
             .collect()
     }
@@ -350,7 +362,8 @@ impl Sessions {
         self.main.as_ref().is_none_or(|main| main == session)
     }
 
-    fn turn(&self) -> Option<RunId> {
+    /// The turn in progress.
+    pub(crate) fn turn(&self) -> Option<RunId> {
         self.active.borrow().as_ref().map(|turn| turn.run)
     }
 
@@ -401,7 +414,10 @@ impl Sessions {
             events.extend(done.and_then(|done| match done {
                 SubagentActivity::Text(text) => Some(Event::Text(run, text)),
                 SubagentActivity::Thought(block, text) => Some(Event::Thought(run, block, text)),
-                SubagentActivity::Tool(call) => Some(Event::Tool(run, call)),
+                SubagentActivity::Tool(call) => {
+                    let run = self.transcript.run_of(&call.id).unwrap_or(run);
+                    Some(Event::Tool(run, call))
+                }
                 SubagentActivity::Message(_) => None,
             }));
         } else {
@@ -465,23 +481,16 @@ impl Sessions {
         }
         self.delegated |= !self.replaying;
         let known = self.children.contains_key(&id);
-        // An older subagent can delegate while the user is on a new turn.
-        let of_parent = |child: &Child| {
-            child
-                .work_run
-                .filter(|_| matches!(child.work, Work::Live(_)))
+        // An older subagent can delegate while the user is on a new turn, and
+        // after a Stop that did not concern it.
+        let by = self.children.get(&parent).filter(|child| child.live());
+        let turn = match by {
+            Some(parent) if !parent.unclaimed => parent.work_run,
+            _ => self.run,
         };
-        let turn = self
-            .children
-            .get(&parent)
-            .and_then(of_parent)
-            .or(self.run)
-            .filter(|_| !self.replaying);
-        let stopping = self
-            .active
-            .borrow()
-            .as_ref()
-            .is_some_and(|active| active.cancelled && Some(active.run) == turn);
+        // What Stop ended cannot give out work, also once the agent confirmed
+        // it: an update sent before that can still be on its way.
+        let stopping = by.is_none() && self.background.is_cancelled();
         if !known {
             if self.children.len() >= SUBAGENTS {
                 return None;
@@ -491,7 +500,7 @@ impl Sessions {
                 info: Subagent {
                     id: subagent_id(&id),
                     parent: (!of_main).then(|| subagent_id(&parent)),
-                    run: turn,
+                    run: turn.or(self.run),
                     tool: link.filter(|(from, _)| *from == parent).map(|(_, t)| t),
                     title: None,
                     description: None,
@@ -508,6 +517,7 @@ impl Sessions {
                 transcript: self.transcript.beside(),
                 messages: HashMap::new(),
                 work_run: turn,
+                unclaimed: false,
                 work: Work::Replay,
             };
             self.children.insert(id.clone(), child);
@@ -552,13 +562,18 @@ impl Sessions {
             if matches!(child.info.state, SubagentState::Idle(_)) {
                 child.end_work(&mut self.terminals);
                 child.work = Work::Inactive;
-            } else if !matches!(child.work, Work::Live(_)) {
-                if stopping || matches!(child.work, Work::Stopped) {
-                    child.stop(&mut self.terminals);
-                } else if resumes || matches!(child.work, Work::Replay) {
+            } else if child.live() {
+                if resumes && child.unclaimed {
                     child.work_run = turn;
-                    child.work = Work::Live(CancellationToken::new());
+                    child.unclaimed = false;
                 }
+            } else if stopping || matches!(child.work, Work::Stopped) {
+                child.stop(&mut self.terminals);
+            } else if resumes || matches!(child.work, Work::Replay) {
+                child.work_run = turn;
+                // One first named in a turn was started by it.
+                child.unclaimed = !resumes && (known || turn.is_none());
+                child.work = Work::Live(CancellationToken::new());
             }
         }
         let changed = !known || child.info != before;
@@ -648,7 +663,7 @@ impl Sessions {
         if self.main.as_ref()? == session {
             let until = match self.active.borrow().as_ref() {
                 Some(turn) if turn.cancelled => return None,
-                Some(_) => Until::Turn,
+                Some(turn) => Until::Turn(turn.run),
                 None if self.background.is_cancelled() => return None,
                 None => Until::Work(self.background.clone()),
             };
@@ -667,6 +682,18 @@ impl Sessions {
             subagent: Some(child.info.id.clone()),
             until: Until::Work(work.clone()),
         })
+    }
+
+    /// Whether what was allowed then still is. A later turn of the same session
+    /// does not count.
+    pub(crate) fn allows(&self, until: &Until) -> bool {
+        match until {
+            Until::Turn(run) => {
+                let turn = self.active.borrow();
+                turn.as_ref().is_some_and(|turn| turn.goes_on(*run))
+            }
+            Until::Work(work) => !work.is_cancelled(),
+        }
     }
 
     /// The tool calls of a session that [`asker`](Self::asker) knows.
@@ -715,7 +742,7 @@ impl Sessions {
     pub(crate) fn stop(&mut self, id: &SubagentId) -> Option<(SessionId, Option<Event>)> {
         let session = SessionId::new(id.0.clone());
         let child = self.children.get_mut(&session)?;
-        if !child.info.can_stop || !matches!(child.work, Work::Live(_)) {
+        if !child.info.can_stop || !child.live() {
             return None;
         }
         Some((session, child.stop(&mut self.terminals)))

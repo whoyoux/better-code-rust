@@ -133,6 +133,13 @@ struct Turn {
     cancelled: bool,
 }
 
+impl Turn {
+    /// It is this one, and the user has not stopped it.
+    fn goes_on(&self, run: RunId) -> bool {
+        self.run == run && !self.cancelled
+    }
+}
+
 type Active = watch::Sender<Option<Turn>>;
 fn current(active: &Active, session: &SessionId) -> Option<RunId> {
     active
@@ -189,15 +196,14 @@ fn permission_options(request: &RequestPermissionRequest) -> Vec<PermissionOptio
 async fn decide<T>(
     answer: oneshot::Receiver<T>,
     mut turn: watch::Receiver<Option<Turn>>,
-    run: RunId,
     until: Until,
     withdrawn: acp::RequestCancellation,
 ) -> Option<T> {
     let over = async {
         match until {
-            Until::Turn => {
-                let of_run = |turn: &Turn| turn.run == run && !turn.cancelled;
-                let _ = turn.wait_for(|t| !t.as_ref().is_some_and(of_run)).await;
+            Until::Turn(run) => {
+                let goes_on = |turn: &Turn| turn.goes_on(run);
+                let _ = turn.wait_for(|t| !t.as_ref().is_some_and(goes_on)).await;
             }
             Until::Work(work) => work.cancelled().await,
         }
@@ -356,9 +362,13 @@ impl AgentDriver for AcpDriver {
                         let options = permission_options(&req);
                         let mut tool_call = req.tool_call;
                         let input = tool_call.fields.raw_input.take();
-                        let (title, content, row) = {
+                        let (title, content, row, of) = {
                             let mut sessions = asked.lock().unwrap();
-                            sessions.transcript(&req.session_id).asked(tool_call)
+                            let transcript = sessions.transcript(&req.session_id);
+                            let (title, content, row) = transcript.asked(tool_call);
+                            // The call can be of an earlier turn than the request.
+                            let of = row.as_ref().and_then(|row| transcript.run_of(&row.id));
+                            (title, content, row, of)
                         };
                         let (run, until) = (asker.run, asker.until);
                         let title = title.unwrap_or_else(|| t::tool_use().to_owned());
@@ -373,7 +383,7 @@ impl AgentDriver for AcpDriver {
                             .from_subagent(asker.subagent.clone());
                         if let Some(row) = row {
                             let row = match asker.subagent {
-                                None => Event::Tool(run, row),
+                                None => Event::Tool(of.unwrap_or(run), row),
                                 Some(id) => {
                                     Event::SubagentActivity(id, SubagentActivity::Tool(row))
                                 }
@@ -391,7 +401,7 @@ impl AgentDriver for AcpDriver {
                         cx.spawn(async move {
                             let turn = permissions.active.subscribe();
                             let withdrawn = responder.cancellation();
-                            let chosen = decide(answer, turn, run, until, withdrawn).await;
+                            let chosen = decide(answer, turn, until, withdrawn).await;
                             let outcome = match chosen.clone() {
                                 Some(option) => RequestPermissionOutcome::Selected(
                                     SelectedPermissionOutcome::new(option),
@@ -436,7 +446,7 @@ impl AgentDriver for AcpDriver {
                         cx.spawn(async move {
                             let turn = questions.active.subscribe();
                             let withdrawn = responder.cancellation();
-                            let reply = decide(answer, turn, run, until, withdrawn).await;
+                            let reply = decide(answer, turn, until, withdrawn).await;
                             let response = question::response(&fields, reply.as_ref());
                             let _ = questions
                                 .events

@@ -2,7 +2,8 @@
 //! every turn durable: the prompt is stored before the agent sees it, the
 //! result before the UI does, and streamed text in short batches. It also
 //! starts the thread's queued messages, one after each completed turn.
-//! What an agent with subagents adds after a turn is stored with that turn.
+//! What an agent with subagents adds after a turn is stored with that turn,
+//! and at once: a chat with no turn in progress can be closed at any time.
 use crate::{
     Attachment, Attachments, Checkpoints, Command, Content, Event, PauseReason, PermissionRequest,
     Picks, Prompt, Queue, QueueChange, SessionOptions, Setting, SubagentId, ToolCall,
@@ -500,6 +501,7 @@ impl Pump {
                     let goes_on = |run: &RunId| open == Some(*run);
                     let recent = |run: &RunId| current(run) || last == Some(*run);
                     let mut paused = false;
+                    let late = active.is_none();
                     match &mut event {
                         Event::Ready(info) => {
                             info!(
@@ -578,10 +580,18 @@ impl Pump {
                             }
                             update.run = meter.run.clone();
                         }
-                        Event::Text(run, chunk) if goes_on(run) => said.text.push_str(chunk),
+                        Event::Text(run, chunk) if goes_on(run) => {
+                            said.text.push_str(chunk);
+                            if late {
+                                self.commit(said.flush(*run)).await?;
+                            }
+                        }
                         Event::Thought(run, id, chunk) if goes_on(run) => {
                             if said.block == Some(*id) {
                                 said.thought.push_str(chunk);
+                                if late {
+                                    self.commit(said.flush(*run)).await?;
+                                }
                             } else {
                                 // Its place is after the text streamed so far.
                                 let mut changes = said.flush(*run);
@@ -607,7 +617,7 @@ impl Pump {
                                 // Output can stream; keep only the latest
                                 // snapshot until the next flush.
                                 tools.changed.insert(call.id.clone(), call.clone());
-                                if call.status.finished() {
+                                if late || call.status.finished() {
                                     self.commit(tools.flush(*run)).await?;
                                 }
                             }

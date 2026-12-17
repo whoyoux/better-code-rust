@@ -1135,3 +1135,217 @@ async fn a_long_chain_of_early_announcements_is_delivered_parent_first() {
     }
     assert_eq!(chat.activity("255").await, Activity::Text("last".into()));
 }
+
+#[tokio::test]
+async fn a_child_announced_after_a_confirmed_stop_waits_for_the_next_turn() {
+    let mut chat = TestChat::project_peer();
+    let prompt = start_turn(&mut chat).await;
+    let path = chat.files.path().join("file");
+    std::fs::write(&path, "original").unwrap();
+    let read = json!({"path":path});
+    chat.started("chat", "older").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    chat.session.send("second".into()).unwrap();
+    let prompt = chat.prompted("second").await;
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    // Sent by the stopped turn, and only now heard of.
+    let late = chat.started("chat", "late").await;
+    assert_eq!(late.state, SubagentState::Unconfirmed);
+    let nested = chat.started("late", "nested").await;
+    assert_eq!(nested.state, SubagentState::Unconfirmed);
+    for child in ["late", "nested"] {
+        chat.denied(child, &path).await;
+    }
+    // Older work goes on, with what it starts.
+    let helper = chat.started("older", "helper").await;
+    assert_eq!(helper.state, SubagentState::Running);
+    for child in ["older", "helper"] {
+        let reply = chat
+            .request_in(child, "fs/read_text_file", read.clone())
+            .await;
+        assert_eq!(reply["result"]["content"], "original", "{child} {reply}");
+    }
+    chat.ended("older", "helper", "end_turn").await;
+    chat.ended("chat", "older", "end_turn").await;
+    assert!(!chat.session.subagents_working());
+
+    chat.session.send("third".into()).unwrap();
+    let prompt = chat.prompted("third").await;
+    let again = chat.started("chat", "late").await;
+    assert_eq!(again.state, SubagentState::Running);
+    let reply = chat
+        .request_in("late", "fs/read_text_file", read.clone())
+        .await;
+    assert_eq!(reply["result"]["content"], "original", "{reply}");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    // The same for what the main agent does between turns.
+    chat.session.stop();
+    assert_eq!(chat.read().await["method"], "session/cancel");
+    let new = chat.started("chat", "new").await;
+    assert_eq!(new.state, SubagentState::Unconfirmed);
+    chat.denied("new", &path).await;
+    let reply = chat.request_in("late", "fs/read_text_file", read).await;
+    assert_eq!(reply["result"]["content"], "original", "{reply}");
+}
+
+impl TestChat {
+    /// A command of the main agent that runs until it is stopped.
+    async fn command(&mut self) -> Value {
+        let command = json!({"command":"node","args":["-e","setInterval(()=>{},1000)"]});
+        let made = self.request("terminal/create", command).await;
+        assert!(made["result"]["terminalId"].is_string(), "{made}");
+        json!({"terminalId":made["result"]["terminalId"]})
+    }
+
+    /// Stops the main agent, which waits for this command.
+    async fn stop_waiting(&mut self, terminal: &Value) {
+        let mut params = terminal.clone();
+        params["sessionId"] = json!("chat");
+        self.send(
+            json!({"jsonrpc":"2.0","id":9,"method":"terminal/wait_for_exit",
+            "params":params}),
+        )
+        .await;
+        // A round trip ensures the waiter has been registered.
+        self.request("terminal/output", terminal.clone()).await;
+        self.session.stop();
+        let mut frames = [self.read().await, self.read().await];
+        frames.sort_by_key(|frame| frame.get("method").is_some());
+        assert_eq!(frames[0]["id"], 9);
+        assert!(frames[0]["result"].is_object(), "{}", frames[0]);
+        assert_eq!(frames[1]["method"], "session/cancel");
+    }
+}
+
+#[tokio::test]
+async fn stop_ends_the_commands_of_the_stopped_work_only() {
+    let mut chat = TestChat::project_peer();
+    let prompt = start_turn(&mut chat).await;
+    let older = chat.command().await;
+    chat.started("chat", "a").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    chat.session.send("second".into()).unwrap();
+    let prompt = chat.prompted("second").await;
+    let stopped = chat.command().await;
+    chat.stop_waiting(&stopped).await;
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+
+    chat.session.send("third".into()).unwrap();
+    let prompt = chat.prompted("third").await;
+    let gone = chat.request("terminal/output", stopped).await;
+    assert!(gone["error"].is_object(), "{gone}");
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    // Opened without a prompt, by an agent whose subagents still work.
+    let background = chat.command().await;
+    chat.stop_waiting(&background).await;
+    chat.session.send("fourth".into()).unwrap();
+    chat.prompted("fourth").await;
+    let gone = chat.request("terminal/output", background).await;
+    assert!(gone["error"].is_object(), "{gone}");
+    let live = chat.request("terminal/output", older.clone()).await;
+    assert!(live["result"].is_object(), "{live}");
+    assert!(live["result"]["exitStatus"].is_null(), "{live}");
+    chat.request("terminal/release", older).await;
+}
+
+/// A loaded child is named again before it is said to work. Stop of the turn
+/// in which it begins must reach it, and only that one.
+#[tokio::test]
+async fn the_first_work_after_a_load_belongs_to_the_turn_it_begins_in() {
+    let mut chat = TestChat::resuming(Some("chat"));
+    init_with(&mut chat, true).await;
+    let load = chat.read().await;
+    for child in ["first", "second", "before"] {
+        chat.report("chat", child, json!({"title":"old"})).await;
+    }
+    chat.send(json!({"jsonrpc":"2.0","id":load["id"],"result":{}}))
+        .await;
+    for _ in 0..3 {
+        chat.subagent().await;
+    }
+    ready(&mut chat).await;
+    chat.report("chat", "first", json!({"title":"new"})).await;
+    chat.subagent().await;
+    chat.started("chat", "before").await;
+    for (turn, child) in ["first", "second"].into_iter().enumerate() {
+        chat.session.send(child.into()).unwrap();
+        let prompt = chat.prompted(child).await;
+        if turn == 0 {
+            // Not known to work, so Stop says nothing about it below.
+            chat.report("chat", "second", json!({"title":"new"})).await;
+            chat.subagent().await;
+            chat.started("chat", "first").await;
+        } else {
+            // Work from before the first prompt is not taken over by a turn.
+            for state in ["requires_action", "running"] {
+                chat.report("chat", "before", json!({"state":{"state":state}}))
+                    .await;
+                chat.subagent().await;
+            }
+            chat.started("chat", "second").await;
+        }
+        ask_permission(&mut chat, 5, child).await;
+        let request = requested(&mut chat).await;
+        chat.session.stop();
+        let mut frames = [chat.read().await, chat.read().await];
+        frames.sort_by_key(|frame| frame.get("method").is_some());
+        assert_eq!(frames[0]["result"]["outcome"]["outcome"], "cancelled");
+        assert_eq!(frames[1]["method"], "session/cancel");
+        let stopped = chat.subagent().await;
+        assert_eq!(
+            (stopped.id, stopped.state),
+            (id(child), SubagentState::Unconfirmed)
+        );
+        assert!(matches!(chat.event().await,
+            Event::PermissionResolved(_, n, None) if n == request.id));
+        finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+        ask_permission(&mut chat, 6, "before").await;
+        assert!(requested(&mut chat).await.answer("allow"));
+        assert_eq!(chat.outcome(6).await["optionId"], "allow");
+        chat.event().await;
+    }
+}
+
+/// A chat without a turn in progress can be closed at any time. Time is
+/// paused, so nothing here waits for the periodic write.
+#[tokio::test(start_paused = true)]
+async fn what_is_added_after_the_turn_is_stored_before_it_is_shown() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let run = chat.session.current().unwrap().id;
+    chat.started("chat", "a").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let mut answer = String::new();
+    for part in ["It ", "is done."] {
+        chat.say("chat", part).await;
+        answer += &text(&mut chat).await;
+        assert_eq!(chat.stored_run(run).await.answer, answer);
+    }
+    let mut reasoning = String::new();
+    for part in ["Now ", "the rest"] {
+        chat.send(thought(part)).await;
+        reasoning += &thinking(&mut chat).await.1;
+        assert_eq!(chat.stored_run(run).await.thoughts[0].text, reasoning);
+    }
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Build",
+        "kind":"execute","status":"in_progress"});
+    chat.update("chat", call).await;
+    tool(&mut chat).await;
+    let output = json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
+        "content":[{"type":"content","content":{"type":"text","text":"half"}}]});
+    chat.update("chat", output).await;
+    let shown = tool(&mut chat).await;
+    assert_eq!(shown.content, [ToolContent::Text("half".into())]);
+    assert_eq!(chat.stored_run(run).await.tools[0].call, shown);
+    chat.say("chat", " Bye.").await;
+    answer += &text(&mut chat).await;
+    let (store, thread) = (chat.store.clone(), chat.thread);
+    drop(chat);
+    assert_eq!(store.history(thread).await.unwrap()[0].answer, answer);
+}
