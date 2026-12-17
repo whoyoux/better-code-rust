@@ -1,4 +1,4 @@
-//! Attached files and the application's copies of images, named by SHA-256
+//! Attached files and the application's copies of images and long texts, named by SHA-256
 //! under `data/attachments`.
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bc_engine::{
@@ -222,6 +222,21 @@ impl Attachments for LocalAttachments {
         })
     }
 
+    fn add_text(&self, text: String) -> BoxFuture<'static, Result<Attachment>> {
+        let dir = self.dir.clone();
+        blocking(move || {
+            let name = format!("{}.txt", t::pasted_text());
+            // The agent opens it by this path, like any other file.
+            let path = std::path::absolute(dir.join(format!("{}.txt", hash(text.as_bytes()))))?;
+            save(&path, text.as_bytes()).with_context(t::text_not_saved)?;
+            Ok(Attachment {
+                name,
+                size: text.len() as u64,
+                source: Source::File(path),
+            })
+        })
+    }
+
     fn thumbnail(&self, sha256: &str) -> PathBuf {
         self.small(sha256)
     }
@@ -381,15 +396,32 @@ mod tests {
             .add_image(sample(4, image::ImageFormat::Gif))
             .await
             .unwrap();
+        let text = store.add_text("zażółć\n".into()).await.unwrap();
+        let unused = store.add_text("unused".into()).await.unwrap();
+        let path = |text: &Attachment| match &text.source {
+            Source::File(path) => path.clone(),
+            Source::Image { .. } => panic!("expected a file"),
+        };
+        assert_eq!((&*text.name, text.size), ("Pasted text.txt", 11));
+        assert_eq!(std::fs::read_to_string(path(&text)).unwrap(), "zażółć\n");
+        let hash = path(&text)
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
         std::fs::write(store.dir.join("notes.txt"), "not ours").unwrap();
         std::fs::write(store.dir.join("half.tmp"), "stopped write").unwrap();
         let Source::Image { sha256, .. } = &kept.source else {
             panic!("expected an image");
         };
-        store.retain(&HashSet::from([sha256.clone()])).unwrap();
+        store
+            .retain(&HashSet::from([sha256.clone(), hash]))
+            .unwrap();
+        assert!(path(&text).is_file() && !path(&unused).exists());
         assert!(store.load(kept.clone()).await.is_ok());
         assert!(store.load(dropped).await.is_err());
-        // The image, its thumbnail and the foreign file.
-        assert_eq!(std::fs::read_dir(&store.dir).unwrap().count(), 3);
+        // The image, its thumbnail, the text and the foreign file.
+        assert_eq!(std::fs::read_dir(&store.dir).unwrap().count(), 4);
     }
 }

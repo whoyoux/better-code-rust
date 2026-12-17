@@ -293,6 +293,12 @@ impl Workspace {
         if (text.is_empty() && edit.attachments.is_empty()) || !chat.queue.has(id) {
             return;
         }
+        if let Some(count) = bc_engine::attachments::too_long(&text) {
+            let max = bc_engine::attachments::MAX_MESSAGE_CHARS;
+            chat.queue.note = Some(t::message_too_long(count, max));
+            cx.notify();
+            return;
+        }
         if edit.unchanged(cx) {
             chat.queue.edit = None;
             cx.notify();

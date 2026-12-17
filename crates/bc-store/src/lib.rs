@@ -447,13 +447,23 @@ impl SqliteStore {
         })
     }
 
-    /// SHA-256 of every image some message refers to.
-    pub fn images_in_use(&self) -> Result<std::collections::HashSet<String>> {
+    /// SHA-256 of every copy of an image or a long text some message refers to.
+    pub fn copies_in_use(&self) -> Result<std::collections::HashSet<String>> {
         futures::executor::block_on(self.call(|connection| {
-            Ok(connection
-                .prepare("SELECT sha256 FROM attachments WHERE sha256 IS NOT NULL")?
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut used = std::collections::HashSet::new();
+            let mut rows = connection.prepare("SELECT sha256, path FROM attachments")?;
+            let mut rows = rows.query([])?;
+            while let Some(row) = rows.next()? {
+                used.extend(row.get::<_, Option<String>>(0)?);
+                // A text is a file named like an image.
+                let path = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                let stem = std::path::Path::new(&path).file_stem();
+                let stem = stem.and_then(|stem| stem.to_str()).unwrap_or_default();
+                if stem.len() == 64 {
+                    used.insert(stem.to_owned());
+                }
+            }
+            Ok(used)
         }))
     }
 

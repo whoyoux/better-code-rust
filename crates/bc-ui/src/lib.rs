@@ -2077,6 +2077,7 @@ impl Workspace {
             || !self.provider_enabled(chat.profile.name)
             || (text.is_empty() && chat.tray.list.is_empty())
             || chat.tray.adding > 0
+            || bc_engine::attachments::too_long(&text).is_some()
             || !matches!(chat.history, History::Ready)
         {
             return;

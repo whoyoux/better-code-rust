@@ -20,7 +20,8 @@
 //! `BC_UI_PASTE` (a path list) pasted into the composer: `draft` before
 //! sending, `sent` in the history, `queue` in a waiting message, `edit` with
 //! that message open, `refused` an agent without images (`BC_MOCK_NO_IMAGES=1`)
-//! and `missing` after the first file was DELETED. `restored` and `resumed`
+//! and `missing` after the first file was DELETED. `long` shows a message over
+//! the limit (CMP-01b) and `long-sent` sends it as a file; both without files. `restored` and `resumed`
 //! need `BC_UI_HISTORY=1` and the data directory of a `queue` run.
 //!
 //! `BC_UI_THOUGHTS` shows reasoning (TML-06) from the same fixture:
@@ -747,7 +748,35 @@ fn drive_attachments(
                 theme::apply(!light, cx);
             });
             let count = files.len();
-            if matches!(step.as_str(), "restored" | "resumed") {
+            if step.starts_with("long") {
+                let text = "Größe 漢字 ✓.\n".repeat(11_000);
+                let long = text.clone();
+                act!(|ws, window, cx| {
+                    let kilo = ws.profiles.iter().find(|p| p.name == "Kilo Code");
+                    let chat = ws.active;
+                    ws.chats[chat].profile = *kilo.expect("the Kilo Code profile");
+                    ws.chats[chat].picks = Picks::default();
+                    ws.input.update(cx, |s, cx| s.set_value(long, window, cx));
+                    ws.send(window, cx);
+                    assert!(!active(ws).started() && active(ws).session.is_none());
+                    assert!(ws.input.read(cx).value().len() > 120_000);
+                });
+                if step != "long" {
+                    act!(|ws, window, cx| ws.attach_draft(window, cx));
+                    wait!(|ws, _| active(ws).tray.adding == 0);
+                    act!(|ws, window, cx| {
+                        assert!(ws.input.read(cx).value().is_empty());
+                        let bc_engine::Source::File(path) = &active(ws).tray.list[0].source else {
+                            fail("expected a file");
+                        };
+                        assert_eq!(std::fs::read_to_string(path).ok(), Some(text));
+                        ws.input
+                            .update(cx, |s, cx| s.set_value("Translate it.", window, cx));
+                        ws.send(window, cx);
+                    });
+                    wait!(|ws, _| active(ws).started() && !active(ws).busy());
+                }
+            } else if matches!(step.as_str(), "restored" | "resumed") {
                 wait!(|ws, _| matches!(active(ws).history, History::Ready));
                 act!(|ws, _, _| {
                     let waiting = &active(ws).queue.known.messages;

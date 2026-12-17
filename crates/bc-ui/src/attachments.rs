@@ -7,7 +7,7 @@ use bc_i18n::ui as t;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
-        Icon, Sizable as _,
+        Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         tooltip::Tooltip,
@@ -223,6 +223,80 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The whole text of the composer becomes a file of the same message.
+    pub(super) fn attach_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        let request = self.engine.attach_text(text.clone());
+        let tray = &mut self.chats[self.active].tray;
+        tray.adding += 1;
+        tray.note = None;
+        let id = tray.id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some((_, tray)) = this.tray(id) else {
+                    return;
+                };
+                tray.adding -= 1;
+                let added = result
+                    .map_err(|error| format!("{error:#}"))
+                    .and_then(|file| tray.add(file));
+                // The text stays until the file has it, also one changed since.
+                match added {
+                    Err(error) => tray.note = Some(error),
+                    Ok(()) if this.chats[this.active].tray.id == id => {
+                        if this.input.read(cx).value().as_ref() == text {
+                            this.input.update(cx, |s, cx| {
+                                s.set_value("", window, cx);
+                                s.focus(window, cx);
+                            });
+                        }
+                    }
+                    Ok(()) => {
+                        if let Some(chat) = this.chats.iter_mut().find(|c| c.tray.id == id)
+                            && chat.draft == text
+                        {
+                            chat.draft.clear();
+                        }
+                    }
+                }
+                this.draft_changed(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Says why a long message cannot be sent, and offers a way out.
+    pub(super) fn too_long_view(&self, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let count = attachments::too_long(&self.input.read(cx).value())?;
+        Some(
+            h_flex()
+                .w_full()
+                .px_3()
+                .pt_3()
+                .gap_2()
+                .text_xs()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(p.warning_foreground)
+                        .child(t::message_too_long(count, attachments::MAX_MESSAGE_CHARS)),
+                )
+                .child(
+                    Button::new("attach-text")
+                        .outline()
+                        .xsmall()
+                        .label(t::attach_as_file())
+                        .disabled(self.chats[self.active].tray.adding > 0)
+                        .on_click(cx.listener(|this, _, window, cx| this.attach_draft(window, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Puts a message that could not be sent in front of the chat's draft.

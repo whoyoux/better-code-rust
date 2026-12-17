@@ -56,6 +56,8 @@ messages! {
         en: "The saved copy of {name} is missing or damaged. Attach it again.",
         pl: "Brakuje zapisanej kopii {name} lub jest uszkodzona. Dołącz ten obraz ponownie.",
     }
+    pasted_text => { en: "Pasted text", pl: "Wklejony tekst" }
+    text_not_saved => { en: "The text was not saved as a file.", pl: "Nie udało się zapisać tekstu jako pliku." }
     pasted_image => { en: "Pasted image", pl: "Wklejony obraz" }
 
     // git/mod.rs

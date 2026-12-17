@@ -525,6 +525,12 @@ impl EngineHandle {
         self.on_runtime(Box::pin(async move { ops?.add_image(bytes).await }))
     }
 
+    /// Keeps a long text as a file for a message.
+    pub fn attach_text(&self, text: String) -> BoxFuture<'static, Result<Attachment>> {
+        let ops = self.attachment_ops();
+        self.on_runtime(Box::pin(async move { ops?.add_text(text).await }))
+    }
+
     /// The small image to show for an attachment; `None` for other files.
     pub fn thumbnail(&self, attachment: &Attachment) -> Option<PathBuf> {
         let Source::Image { sha256, .. } = &attachment.source else {

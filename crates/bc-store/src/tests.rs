@@ -1208,7 +1208,15 @@ fn attachments_go_from_the_queue_to_the_history_and_survive_restarts() {
     let runs = block(store.history(ThreadId(1))).unwrap();
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|run| run.attachments == attachments()));
-    assert_eq!(store.images_in_use().unwrap().len(), 1);
+    assert_eq!(store.copies_in_use().unwrap().len(), 1);
+    let text = Attachment {
+        name: "Pasted text.txt".into(),
+        size: 1,
+        source: Source::File(format!("/data/attachments/{}.txt", "cd".repeat(32)).into()),
+    };
+    queue_op(&store, QueueChange::Add(with(23, "", vec![text])));
+    assert!(store.copies_in_use().unwrap().contains(&"cd".repeat(32)));
+    queue_op(&store, QueueChange::Remove(RunId(23)));
     let rows: i64 = block(store.call(|connection| {
         Ok(connection.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))?)
     }))
@@ -1463,7 +1471,7 @@ fn version_17_keeps_its_turns_and_takes_drafts_and_unsaved_files() {
     drop(store);
     let store = SqliteStore::open(dir.path()).unwrap();
     assert_eq!(block(store.drafts()).unwrap(), drafts);
-    assert_eq!(store.images_in_use().unwrap().len(), 1);
+    assert_eq!(store.copies_in_use().unwrap().len(), 1);
     assert_eq!(
         block(store.unsaved_files()).unwrap(),
         [file.clone(), gone.clone()]
@@ -1487,7 +1495,7 @@ fn sending_forgets_the_draft_it_was_but_not_the_next_one() {
     block(store.commit(vec![start(1, 10, "Hello", 5)])).unwrap();
     assert!(drafts().is_empty());
     // Its attachments went with it.
-    assert!(store.images_in_use().unwrap().is_empty());
+    assert!(store.copies_in_use().unwrap().is_empty());
 
     keep(draft(1, "Next", Vec::new()));
     block(store.commit(vec![start(1, 11, "Sent before", 6)])).unwrap();

@@ -521,7 +521,9 @@ impl Workspace {
         let has_text = !self.input.read(cx).value().trim().is_empty();
         let has_content = (has_text || !chat.tray.list.is_empty()) && chat.tray.adding == 0;
         let queues = chat.queues();
-        let sendable = has_content && self.provider_enabled(chat.profile.name);
+        let too_long = bc_engine::attachments::too_long(&self.input.read(cx).value());
+        let sendable =
+            has_content && too_long.is_none() && self.provider_enabled(chat.profile.name);
         let enabled = busy || (sendable && (queues || chat.settings_editable()));
         let folder = h_flex()
             .id("folder")
@@ -570,6 +572,10 @@ impl Workspace {
                 p.text_muted
             })
             .when(enabled, |s| s.cursor_pointer().hover(|s| s.opacity(0.9)))
+            .when_some(too_long.filter(|_| !busy), |s, count| {
+                let hint = t::message_too_long(count, bc_engine::attachments::MAX_MESSAGE_CHARS);
+                s.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            })
             .child(if busy {
                 Icon::new(Glyph::Square).xsmall()
             } else {
@@ -621,6 +627,7 @@ impl Workspace {
                 .bg(p.card)
                 .when(!p.dark, |s| s.shadow_sm())
                 .children(self.tray_view(&p, cx))
+                .children(self.too_long_view(&p, cx))
                 .child(
                     // The textarea adds 10px / 8px of its own: 16px to the text.
                     div().px_1p5().pt_1().child({

@@ -173,7 +173,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
     // Copies left by discarded drafts. A trial database may yet be dropped.
     if !trial
         && let Some(sqlite) = &sqlite
-        && let (Ok(used), Ok(attachments)) = (sqlite.images_in_use(), bc_app::attachments())
+        && let (Ok(used), Ok(attachments)) = (sqlite.copies_in_use(), bc_app::attachments())
     {
         let _ = attachments.retain(&used);
     }

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub const MAX_ATTACHMENTS: usize = 100;
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_ALL_IMAGES_BYTES: u64 = 80 * 1024 * 1024;
+/// Characters in one message. A longer text goes as a file.
+pub const MAX_MESSAGE_CHARS: usize = 120_000;
 /// Only the link is sent.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -115,10 +117,22 @@ pub trait Attachments: Send + Sync {
     fn add_file(&self, path: PathBuf) -> BoxFuture<'static, Result<Attachment>>;
     /// Keeps a pasted image; other formats become PNG.
     fn add_image(&self, bytes: Vec<u8>) -> BoxFuture<'static, Result<Attachment>>;
+    /// Keeps a text that is too long for a message as a file.
+    fn add_text(&self, text: String) -> BoxFuture<'static, Result<Attachment>>;
     /// A small PNG made when the image was added, to show it.
     fn thumbnail(&self, sha256: &str) -> PathBuf;
     /// Fails when the file is gone or the copy is damaged.
     fn load(&self, attachment: Attachment) -> BoxFuture<'static, Result<Content>>;
+}
+
+/// How long a message is, when that is too much.
+pub fn too_long(text: &str) -> Option<usize> {
+    let text = text.trim();
+    // No text has more characters than bytes.
+    if text.len() <= MAX_MESSAGE_CHARS {
+        return None;
+    }
+    Some(text.chars().count()).filter(|count| *count > MAX_MESSAGE_CHARS)
 }
 
 /// The limits of one message.
@@ -165,6 +179,14 @@ mod tests {
             source: Source::File("/big".into()),
         };
         assert!(check(&vec![file; MAX_ATTACHMENTS]).is_ok());
+    }
+
+    #[test]
+    fn the_length_of_a_message_is_counted_in_characters() {
+        let most = "ż".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(too_long(&most), None);
+        assert_eq!(too_long(&format!("\n{most}  ")), None);
+        assert_eq!(too_long(&format!("{most}a")), Some(MAX_MESSAGE_CHARS + 1));
     }
 
     #[test]

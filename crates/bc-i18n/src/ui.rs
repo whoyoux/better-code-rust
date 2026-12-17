@@ -630,6 +630,11 @@ messages! {
 
     // attachments.rs
     attach => { en: "Attach files", pl: "Dołącz pliki" }
+    attach_as_file => { en: "Attach as a file", pl: "Dołącz jako plik" }
+    message_too_long(count, max) => {
+        en: "The message has {count} characters and can have up to {max}. Shorten it or attach the text as a file.",
+        pl: "Długość wiadomości: {count} znaków, najwyżej {max}. Skróć ją albo dołącz tekst jako plik.",
+    }
     remove_attachment => { en: "Remove the attachment", pl: "Usuń załącznik" }
     attaching(count) => { en: "Adding: {count}", pl: "Dodawanie: {count}" }
     no_images(agent) => {
