@@ -12,7 +12,7 @@
 
 ## Wyniki
 
-Wszystkie próby z tabeli przeszły na kodzie z poprawkami opisanymi niżej. Każdy zrzut obejrzano.
+Wszystkie próby z tabeli przeszły. Próby, których dotyczyły poprawki opisane niżej, powtórzono po nich; pozostałych nie powtarzano po każdej zmianie. Zrzuty obejrzano.
 
 | Próba | Wynik |
 |---|---|
@@ -39,7 +39,7 @@ Wszystkie próby z tabeli przeszły na kodzie z poprawkami opisanymi niżej. Ka�
 | `BC_UI_SETTINGS` `general`, `appearance`, dostawcy | przeszły |
 | `BC_UI_DESKTOP` `ask`, `keys`, `fail` | przeszły na atrapie skrótu; na pulpicie nic nie powstało |
 
-Na zrzutach skróty mają postać „Ctrl+…”, czcionki i kolory są poprawne. W trakcie prób osobny program co kilka milisekund spisywał nowe okna: aplikacja, Git, serwer TypeScript i adapter nie pokazały okna konsoli. Po próbach nie został żaden proces uruchomiony przez aplikację.
+Na zrzutach skróty mają postać „Ctrl+…”, czcionki i kolory są poprawne. W trakcie większości prób osobny program co kilka milisekund spisywał nowe okna: aplikacja, Git, serwer TypeScript i adapter nie pokazały okna konsoli. Bez niego przebiegły `EDIT` (poza `steps`), `CUT`, `NAMES`, `DRAFTS=conflict` oraz `CHANGES` `branches` i `large`. Po próbach nie został żaden proces uruchomiony przez aplikację.
 
 Zrzuty: [terminal](windows-okno/terminal.png), [pytanie przed zamknięciem](windows-okno/zamykanie-pl.png), [cofnięta tura](windows-okno/cofanie-tury-pl.png), [podpowiedzi](windows-okno/podpowiedzi-pl.png), [PDF](windows-okno/pdf.png), [One Dark Pro](windows-okno/motyw-one-dark-pro.png).
 
@@ -72,6 +72,10 @@ Próby też wymagały zmian, bo część działała tylko na macOS: `TERMINAL` i
 - `EDIT`, `CHANGES`, `HINTS` i `PDF` uruchamiano z `BC_UI_WINDOW=1440x900 BC_UI_FILES_WIDTH=700`.
 - `TERMINAL` wymaga procesu nadrzędnego z włączoną obsługą Ctrl+C. Niektóre narzędzia (np. agent uruchamiający polecenia) ją wyłączają, a procesy potomne to dziedziczą i próba staje na Ctrl+C.
 - `TERMINAL` i `CLOSING` dopisują po jednym wierszu do historii PowerShella użytkownika. Po tych próbach wiersze usunięto.
+
+## Sprawdzenie kodu
+
+Na tym komputerze przeszły `cargo fmt`, Clippy dla `bc-ui` i `bc-app` oraz 83 testy `bc-ui`. Testów całego projektu nie uruchomiono. Gałąź powstała z `4209cc5`; scala się z późniejszym `main` (`6f7e2de`) bez konfliktów, ale wyniku scalenia nie zbudowano.
 
 ## Nie sprawdzono
 
