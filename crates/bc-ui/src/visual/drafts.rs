@@ -60,9 +60,11 @@ pub(super) fn drive(
             if step == "write" {
                 pause(cx, 1_500).await;
                 let pid = std::process::id().to_string();
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &pid])
-                    .status();
+                let _ = if cfg!(windows) {
+                    quiet("taskkill").args(["/F", "/PID", &pid]).status()
+                } else {
+                    quiet("kill").args(["-9", &pid]).status()
+                };
             }
         })
         .detach();

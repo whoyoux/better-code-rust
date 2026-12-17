@@ -1,9 +1,90 @@
 //! `BC_UI_TERMINAL` opens the terminal with its key, types commands, answers
 //! one, copies and pastes, hides and shows it, and ends the shell. The picture
 //! has colors, wide characters and a frame. Give it a `SHELL` and a `ZDOTDIR`
-//! of its own.
+//! of its own. On Windows it talks to PowerShell, and its first command keeps
+//! the rest out of the history of the user.
 use super::edit::{key, write};
 use super::*;
+
+/// What the try says to the shell of this system.
+struct Script {
+    prompt: &'static str,
+    first: &'static str,
+    ask: &'static str,
+    /// PowerShell drops what is typed before the question is there.
+    asked: &'static str,
+    /// Put into the clipboard; its answer is `pasted-42`.
+    paste: &'static str,
+    colors: &'static str,
+    /// Draws the frame, then works until Ctrl+C.
+    frame: &'static str,
+    size: &'static str,
+    again: &'static str,
+}
+
+const SCRIPT: Script = if cfg!(windows) {
+    Script {
+        prompt: ">",
+        first: "Set-PSReadLineOption -HistorySaveStyle SaveNothing",
+        ask: "$name = Read-Host Who; \"[$name]\"",
+        asked: "Who:",
+        paste: "\"pasted-$(6*7)\"",
+        colors: "$e = [char]27; 0..15 | % { Write-Host -NoNewline \"$e[48;5;${_}m  $e[0m$e[38;5;${_}mab$e[0m \" }; ''",
+        frame: "\"┌──────┬────┐`n│ 漢字 │ ok │`n└──────┴────┘\"; ping -n 60 127.0.0.1 > $null",
+        size: "\"$([Console]::WindowHeight) $([Console]::WindowWidth)\"",
+        again: "\"$name again\"",
+    }
+} else {
+    Script {
+        prompt: "%",
+        first: "",
+        ask: "read name; print \"[$name]\"",
+        asked: "",
+        paste: "print pasted-$((6*7))",
+        colors: "for i in {0..15}; print -nP \"%K{$i}  %k%F{$i}ab%f \"; print",
+        frame: "print '┌──────┬────┐\\n│ 漢字 │ ok │\\n└──────┴────┘'; sleep 60",
+        size: "stty size",
+        again: "print $name again",
+    }
+};
+
+/// Windows has no key that selects everything: drags over the whole panel.
+fn sweep(window: &mut Window, cx: &mut App) {
+    let size = window.viewport_size();
+    let button = MouseButton::Left;
+    let modifiers = Modifiers::default();
+    let position = point(size.width - px(20.), size.height - px(12.));
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    // The next frame follows the mouse.
+    long::draw(window, cx);
+    let position = point(px(view::SIDEBAR + 12.), size.height - px(225.));
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(button),
+            modifiers,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+}
 
 pub(super) fn drive(
     view: Entity<Workspace>,
@@ -42,16 +123,26 @@ pub(super) fn drive(
                 fail(format!("no {what:?} in\n{}", shown(cx)));
             };
             step("main-j", cx);
-            wait("%", cx).await;
-            typed("read name; print \"[$name]\"", cx);
+            wait(SCRIPT.prompt, cx).await;
+            if !SCRIPT.first.is_empty() {
+                typed(SCRIPT.first, cx);
+                step("enter", cx);
+            }
+            typed(SCRIPT.ask, cx);
             step("enter", cx);
+            wait(SCRIPT.asked, cx).await;
             typed("Grüße 漢字", cx);
             step("enter", cx);
             wait("[Grüße 漢字]", cx).await;
             // Copies the whole screen; the last line of it runs as a comment.
             let kept = cx.update(|_, cx| cx.read_from_clipboard()).ok().flatten();
-            step("main-a", cx);
-            step("main-c", cx);
+            if cfg!(target_os = "macos") {
+                step("main-a", cx);
+                step("main-c", cx);
+            } else {
+                let _ = cx.update(sweep);
+                step("ctrl-shift-c", cx);
+            }
             let copied = cx
                 .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
                 .ok()
@@ -59,33 +150,67 @@ pub(super) fn drive(
                 .unwrap_or_default();
             assert!(copied.contains("[Grüße 漢字]"), "{copied}");
             let _ = cx.update(|_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string("print pasted-$((6*7))".into()));
+                cx.write_to_clipboard(ClipboardItem::new_string(SCRIPT.paste.into()));
             });
-            step("main-v", cx);
+            step(
+                if cfg!(target_os = "linux") {
+                    "ctrl-shift-v"
+                } else {
+                    "main-v"
+                },
+                cx,
+            );
             if let Some(kept) = kept {
                 let _ = cx.update(|_, cx| cx.write_to_clipboard(kept));
             }
             step("enter", cx);
             wait("pasted-42", cx).await;
-            typed(
-                "for i in {0..15}; print -nP \"%K{$i}  %k%F{$i}ab%f \"; print",
-                cx,
-            );
+            typed(SCRIPT.colors, cx);
             step("enter", cx);
-            typed(
-                "print '┌──────┬────┐\\n│ 漢字 │ ok │\\n└──────┴────┘'; sleep 60",
-                cx,
-            );
+            typed(SCRIPT.frame, cx);
             step("enter", cx);
-            wait("└──────┴────┘", cx).await;
+            // The frame itself, not the command that draws it.
+            let drawn = |line: &str| line.trim_end() == "└──────┴────┘";
+            while !shown(cx).lines().any(drawn) {
+                pause(cx).await;
+            }
+            // Ctrl+C is for the program that waits, so it has to run by now.
+            while view.read_with(cx, |ws, cx| ws.busy_terminals(cx)) == 0 {
+                pause(cx).await;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
             step("ctrl-c", cx);
-            typed("stty size", cx);
+            while view.read_with(cx, |ws, cx| ws.busy_terminals(cx)) > 0 {
+                pause(cx).await;
+            }
+            if cfg!(windows) {
+                // PowerShell drops what is typed before its prompt is back.
+                let back = |text: &str| {
+                    let last = text.lines().rev().find(|line| !line.trim().is_empty());
+                    last.is_some_and(|line| line.trim_end().ends_with('>'))
+                };
+                while !back(&shown(cx)) {
+                    pause(cx).await;
+                }
+            }
+            typed(SCRIPT.size, cx);
             step("enter", cx);
             pause(cx).await;
             // Hidden and shown, it is the same shell.
             step("main-j", cx);
             step("main-j", cx);
-            typed("print $name again", cx);
+            // Tab is for the shell, not for the next button of the window.
+            if cfg!(windows) {
+                typed("Get-Chi", cx);
+                step("tab", cx);
+                wait("> Get-ChildItem", cx).await;
+                step("escape", cx);
+            } else {
+                step("tab", cx);
+            }
+            typed(SCRIPT.again, cx);
             step("enter", cx);
             wait("Grüße 漢字 again", cx).await;
             pause(cx).await;

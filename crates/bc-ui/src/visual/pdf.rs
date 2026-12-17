@@ -45,6 +45,8 @@ pub(super) fn drive(
                 }};
             }
             let pdf = |cx: &App| open(&view, cx).unwrap_or_else(|| fail("no PDF is open"));
+            // The first frame makes the panel.
+            act!(draw);
             act!(|_, cx| panel(&view, cx).update(cx, |p, cx| p.reveal("report.pdf", cx)));
             wait!("opened", |p: &PdfPreview| p.settled()
                 && p.state().count == 400);

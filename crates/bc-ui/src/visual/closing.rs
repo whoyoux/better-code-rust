@@ -1,7 +1,8 @@
 //! `BC_UI_CLOSING` closes the window while the agent works and a program runs
 //! in the terminal (DSK-10b), with `scripts/tests/mock-acp.cjs` as the Claude
 //! adapter: the first question is cancelled, the second one agreed to. With
-//! `idle` nothing runs but the shell, and the window closes at once.
+//! `idle` nothing runs but the shell, and the window closes at once. Windows
+//! has no keys for this, so there the system asks the window to close.
 use super::edit::{key, write};
 use super::*;
 use gpui_kit::component::WindowExt as _;
@@ -28,6 +29,16 @@ pub(super) fn drive(
             let press = |name: &str, cx: &mut AsyncWindowContext| {
                 let _ = cx.update(|window, cx| key(name, window, cx));
             };
+            let close = async |name: &str, cx: &mut AsyncWindowContext| {
+                if cfg!(windows) {
+                    // Without /F it sends WM_CLOSE, as the button of the window does.
+                    let pid = std::process::id().to_string();
+                    let _ = quiet("taskkill").args(["/PID", &pid]).spawn();
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                } else {
+                    press(name, cx);
+                }
+            };
             let asked = |cx: &mut AsyncWindowContext| {
                 cx.update(|window, cx| window.has_active_dialog(cx))
                     .unwrap_or_else(|e| fail(e))
@@ -38,7 +49,7 @@ pub(super) fn drive(
                 let text = view.update(cx, |ws, cx| {
                     ws.terminal_panel(cx).map(|panel| panel.read(cx).text())
                 });
-                if text.is_some_and(|text| text.contains('%')) {
+                if text.is_some_and(|text| text.contains(if cfg!(windows) { '>' } else { '%' })) {
                     break;
                 }
             }
@@ -50,7 +61,13 @@ pub(super) fn drive(
             assert_eq!(working(cx), (false, 0));
             if step != "idle" {
                 let _ = cx.update(|window, cx| {
-                    write("sleep 984", window, cx);
+                    // `sleep` belongs to PowerShell itself.
+                    let long = if cfg!(windows) {
+                        "ping -n 984 127.0.0.1"
+                    } else {
+                        "sleep 984"
+                    };
+                    write(long, window, cx);
                     key("enter", window, cx);
                     view.update(cx, |ws, cx| {
                         let message = "Hold one";
@@ -62,7 +79,7 @@ pub(super) fn drive(
                 while working(cx) != (true, 1) {
                     pause(cx).await;
                 }
-                press("main-w", cx);
+                close("main-w", cx).await;
                 pause(cx).await;
                 assert!(asked(cx));
                 let _ = cx.update(|window, _| {
@@ -74,13 +91,13 @@ pub(super) fn drive(
                 assert!(!asked(cx));
                 assert_eq!(working(cx), (true, 1));
                 eprintln!("visual-test: cancelled, and the work goes on");
-                press("main-q", cx);
+                close("main-q", cx).await;
                 pause(cx).await;
                 assert!(asked(cx));
                 press("tab", cx);
                 press("enter", cx);
             } else {
-                press("main-w", cx);
+                close("main-w", cx).await;
             }
             eprintln!("visual-test: closing");
             pause(cx).await;

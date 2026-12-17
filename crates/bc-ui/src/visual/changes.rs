@@ -20,12 +20,12 @@
 use super::edit::{key, panel, path, text, with, write};
 use super::long::{draw, millis};
 use super::*;
-use std::{path::Path, process::Command, time::Instant};
+use std::{path::Path, time::Instant};
 
 const BEFORE: &str = "//! Orders of the shop.\nuse std::collections::HashMap;\n\npub struct Order {\n\tpub id: u64,\n\tpub items: Vec<Item>,\n}\n\nimpl Order {\n\t/// The sum of all items, in grosze.\n\tpub fn total(&self) -> u64 {\n\t\tself.items.iter().map(|item| item.price).sum()\n\t}\n}\n";
 
 fn git(folder: &Path, args: &[&str]) -> bool {
-    let mut git = Command::new("git");
+    let mut git = quiet("git");
     git.current_dir(folder).args([
         "-c",
         "user.name=Test",
@@ -274,7 +274,11 @@ pub(super) fn drive(
                 return;
             }
             if turns {
-                let disk = |name: &str| std::fs::read_to_string(folder.join(name)).ok();
+                // Git for Windows brings files back with its own ends of lines.
+                let disk = |name: &str| {
+                    let text = std::fs::read_to_string(folder.join(name)).ok();
+                    text.map(|text| text.replace("\r\n", "\n"))
+                };
                 let order = disk("src/order.rs");
                 let undo = |cx: &App| panel(&view, cx).read(cx).undo_state();
                 let last = |cx: &App| {
@@ -387,7 +391,7 @@ pub(super) fn drive(
             if publish {
                 assert_eq!(files, ["U src/coupon.rs", "M src/order.rs"]);
                 let says = |args: &[&str]| {
-                    let output = Command::new("git").current_dir(&folder).args(args).output();
+                    let output = quiet("git").current_dir(&folder).args(args).output();
                     let output = output.unwrap_or_else(|e| fail(e));
                     String::from_utf8_lossy(&output.stdout).trim().to_owned()
                 };

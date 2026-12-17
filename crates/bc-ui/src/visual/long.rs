@@ -12,7 +12,18 @@ use std::time::Instant;
 
 pub(super) fn memory() -> f64 {
     let pid = std::process::id().to_string();
-    let output = std::process::Command::new("ps")
+    if cfg!(windows) {
+        // "better-code.exe","1234","Console","1","123,456 K", in the local format.
+        let output = quiet("tasklist")
+            .args(["/FO", "CSV", "/NH", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap_or_else(|e| fail(e));
+        let line = String::from_utf8_lossy(&output.stdout);
+        let size = line.trim().rsplit("\",\"").next().unwrap_or_default();
+        let digits: String = size.chars().filter(char::is_ascii_digit).collect();
+        return digits.parse::<f64>().unwrap_or_else(|e| fail(e)) / 1024.;
+    }
+    let output = quiet("ps")
         .args(["-o", "rss=", "-p", &pid])
         .output()
         .unwrap_or_else(|e| fail(e));

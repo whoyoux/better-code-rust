@@ -4,11 +4,11 @@
 //! files. `after`, with the same data and without `BC_UI_FILES`, opens the
 //! chat: its changes are listed, and an interrupted undo is announced.
 use super::*;
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 fn git(folder: &Path, args: &[&str]) {
     let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-    let mut git = Command::new("git");
+    let mut git = quiet("git");
     git.current_dir(folder).args(who).args(args);
     assert!(git.status().is_ok_and(|status| status.success()));
 }
