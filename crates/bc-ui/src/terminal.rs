@@ -41,7 +41,15 @@ const GRAB: f32 = 10.;
 const PADDING: f32 = 8.;
 
 pub(crate) fn install(cx: &mut App) {
-    let mut keys = Vec::new();
+    cx.bind_keys(bindings());
+}
+
+fn bindings() -> Vec<KeyBinding> {
+    // GPUI Kit moves the focus with these everywhere in the window, and then
+    // the key never gets to `key`, so no shell could complete a word.
+    let mut keys: Vec<_> = ["tab", "shift-tab"]
+        .map(|key| KeyBinding::new(key, NoAction {}, Some(CONTEXT)))
+        .into();
     if cfg!(target_os = "macos") {
         keys.push(KeyBinding::new("cmd-c", Copy, Some(CONTEXT)));
         keys.push(KeyBinding::new("cmd-v", Paste, Some(CONTEXT)));
@@ -52,12 +60,15 @@ pub(crate) fn install(cx: &mut App) {
         if cfg!(windows) {
             keys.push(KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)));
         }
+        // GPUI Kit copies with it everywhere in the window, and then the key
+        // never gets to `key`, which interrupts the program.
+        keys.push(KeyBinding::new("ctrl-c", NoAction {}, Some(CONTEXT)));
         // The programs in the terminal need these more than the window does.
         for key in ["ctrl-n", "ctrl-o", "ctrl-f", "ctrl-k", "ctrl-s"] {
             keys.push(KeyBinding::new(key, NoAction {}, Some(CONTEXT)));
         }
     }
-    cx.bind_keys(keys);
+    keys
 }
 
 /// The terminals of the window, by folder.
@@ -963,5 +974,32 @@ impl EntityInputHandler for TerminalPanel {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONTEXT, Copy, KeyBinding, KeyContext, Keystroke, bindings};
+    use gpui_kit::Keymap;
+
+    #[test]
+    fn the_window_leaves_tab_and_ctrl_c_to_the_programs() {
+        // As GPUI Kit binds them for the root of every window.
+        let mut keymap = Keymap::new(
+            ["tab", "shift-tab", "ctrl-c"]
+                .map(|key| KeyBinding::new(key, Copy, Some("Root")))
+                .into(),
+        );
+        keymap.add_bindings(bindings());
+        let context = ["Root", CONTEXT].map(|name| KeyContext::parse(name).unwrap());
+        let mut left = vec!["tab", "shift-tab"];
+        if !cfg!(target_os = "macos") {
+            left.push("ctrl-c");
+        }
+        for key in left {
+            let typed = [Keystroke::parse(key).unwrap()];
+            assert_eq!(keymap.bindings_for_input(&typed, &context[..1]).0.len(), 1);
+            assert!(keymap.bindings_for_input(&typed, &context).0.is_empty());
+        }
     }
 }

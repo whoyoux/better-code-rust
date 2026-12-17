@@ -141,6 +141,20 @@ pub(super) fn start_watchdog() {
     });
 }
 
+/// A command of a try. On Windows it must not flash a console window, as the
+/// tries look for the windows of the application itself.
+fn quiet(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn fail(reason: impl std::fmt::Display) -> ! {
     eprintln!("visual-test: {reason}");
     std::process::exit(1)

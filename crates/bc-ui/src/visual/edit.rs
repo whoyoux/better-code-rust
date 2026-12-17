@@ -329,13 +329,19 @@ pub(super) fn drive(
             act!(|window, cx| key("main-z", window, cx));
             assert_eq!(act!(|_, cx| text(&view, cx)), plain);
             assert!(!unsaved!());
-            act!(|window, cx| key("main-shift-z", window, cx));
+            let redo = if cfg!(target_os = "macos") {
+                "cmd-shift-z"
+            } else {
+                "ctrl-y"
+            };
+            act!(|window, cx| key(redo, window, cx));
             assert!(unsaved!());
             eprintln!("edit: typing, undo and redo");
 
             // Search finds both uses and gives the keyboard back.
+            act!(|window, cx| key("main-f", window, cx));
             act!(|window, cx| {
-                key("main-f", window, cx);
+                draw(window, cx);
                 write("add(", window, cx);
             });
             wait!("the matches", |_, cx| with(&view, cx, |open| {
