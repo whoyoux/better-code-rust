@@ -130,6 +130,10 @@ const CODEX_CONFIG: &str = r#"{
     }}
 }"#;
 
+/// Kilo introduces references as additional directories.
+const INSTRUCTIONS_INTRO: &str = "This is not an additional directory. These are the instructions \
+    of the current project, from the files named below. Follow them.\n\n";
+
 #[derive(Debug)]
 pub(crate) struct AdapterKey {
     variable: &'static str,
@@ -149,27 +153,28 @@ impl AdapterKey {
         self.variable == "KILO_CONFIG_CONTENT"
     }
 
-    fn apply(&self, command: &mut tokio::process::Command, instructions: Option<&std::path::Path>) {
+    fn apply(&self, command: &mut tokio::process::Command, instructions: Option<&str>) {
         if self.variable == "KILO_CONFIG_CONTENT" {
             // Kilo 7.8.32 strips inline config from shells and local MCP
             // servers, but passes KILO_API_KEY through to both. Pin the
             // endpoint and exclude project-defined providers and plugins.
-            // KILO_DISABLE_PROJECT_CONFIG also hides AGENTS.md. Only point
-            // Kilo at the sanitized snapshot, never at the project file.
-            // Escape braces in both values before Kilo expands {env:...}
-            // and {file:...} in the raw JSON.
-            let key = serde_json::to_string(self.key.expose())
-                .expect("strings serialize to JSON")
-                .replace('{', "\\u007b");
-            let files: Vec<_> = instructions
-                .into_iter()
-                .filter_map(std::path::Path::to_str)
-                .collect();
-            let files = serde_json::to_string(&files)
-                .expect("strings serialize to JSON")
-                .replace('{', "\\u007b");
+            // Kilo expands {env:...} and {file:...} in the raw JSON, so both
+            // values hide their braces from it.
+            let key = crate::instructions::json(self.key.expose());
+            // KILO_DISABLE_PROJECT_CONFIG also hides AGENTS.md. `instructions`
+            // takes only files and addresses, which Kilo reads again on every
+            // step. The description of a reference is the only text of this
+            // configuration that joins the prompt of every agent without
+            // replacing Kilo's own. The path is the project itself, which the
+            // agent may read anyway.
+            let references = instructions.map_or_else(String::new, |text| {
+                let text = crate::instructions::json(&format!("{INSTRUCTIONS_INTRO}{text}"));
+                format!(
+                    r#","references":{{"better-code-instructions":{{"path":".","hidden":true,"description":{text}}}}}"#
+                )
+            });
             let config = format!(
-                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}},"instructions":{files}}}"#
+                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}}{references}}}"#
             );
             command
                 .env_remove("KILO_BIN_PATH")
@@ -213,7 +218,7 @@ pub(crate) async fn adapter_key(profile: Profile) -> Result<Option<AdapterKey>, 
 pub(crate) fn spawn_adapter(
     mut command: CommandWrap,
     key: Option<&AdapterKey>,
-    instructions: Option<&std::path::Path>,
+    instructions: Option<&str>,
 ) -> anyhow::Result<Box<dyn ChildWrapper>> {
     // getKiloUrlFromToken accepts URL-prefixed credentials that override
     // baseURL. Only ordinary keys for the official gateway are supported.

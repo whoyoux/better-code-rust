@@ -79,10 +79,12 @@ fn adapter_child() {
             let options = &config["provider"]["kilo"]["options"];
             assert!(options["apiKey"] == KILO_FAKE);
             assert_eq!(options["baseURL"], "https://api.kilo.ai/api/openrouter");
-            let files = config["instructions"].as_array().unwrap();
-            assert_eq!(files.len(), 1);
-            let text = std::fs::read_to_string(files[0].as_str().unwrap()).unwrap();
-            assert!(text.contains("Rules. { env:KILO_CONFIG_CONTENT}"));
+            // Text only: Kilo reads files named here again and expands them.
+            assert!(config.get("instructions").is_none());
+            let reference = &config["references"]["better-code-instructions"];
+            assert_eq!(reference["path"], ".");
+            let text = reference["description"].as_str().unwrap();
+            assert!(text.ends_with("\nRules. {env:KILO_CONFIG_CONTENT} {file:~/.netrc}\n\n"));
         }
         "codex" => {
             assert!(codex.as_deref() == Some(FAKE) && claude.is_none());
@@ -151,12 +153,10 @@ async fn only_the_selected_adapter_gets_its_key_and_only_via_env() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(
         project.path().join("AGENTS.md"),
-        "Rules. {env:KILO_CONFIG_CONTENT}",
+        "Rules. {env:KILO_CONFIG_CONTENT} {file:~/.netrc}",
     )
     .unwrap();
-    let instructions = crate::instructions::snapshot(project.path())
-        .unwrap()
-        .unwrap();
+    let instructions = crate::instructions::read(project.path()).unwrap().unwrap();
     let kilo = Profile {
         id: "kilo",
         ..CODEX

@@ -2,107 +2,147 @@
 //!
 //! With a key Kilo runs with `KILO_DISABLE_PROJECT_CONFIG`, so that a
 //! repository cannot send the key elsewhere. That also hides the project's
-//! instructions. They come back through `instructions` in the same inline
-//! configuration as the key, and Kilo 7.8.32 trusts files named there: it
-//! expands `{env:...}` and `{file:...}` in them, which would put the key or any
-//! file of the user into the prompt. So Kilo never gets the path of a project
-//! file, which could also change at any time. It gets a private copy in which
-//! those references are plain text.
-use crate::files::{DocumentRead, DocumentService, MAX_DOCUMENT_BYTES};
+//! instructions. Naming a file in the `instructions` of the inline
+//! configuration would bring them back, but Kilo 7.8.32 reads such a file again
+//! on every step and expands `{env:...}` and `{file:...}` in it. Any MCP server
+//! of the project could rewrite the file, also a private copy, and put the key
+//! or any file of the user into the prompt. So Kilo gets no file at all: the
+//! text itself goes into the environment of its process, which nothing can
+//! change after the start.
+use crate::files::{DocumentRead, DocumentService};
 use anyhow::{Context, Result};
-use std::{io::Write, path::Path};
-use tempfile::TempPath;
+use std::path::Path;
 
-/// Kilo reads the file again on every turn. The launcher owns the private
-/// snapshot until the adapter exits. Only its path goes in the environment.
-pub(crate) fn snapshot(directory: &Path) -> Result<Option<TempPath>> {
+/// The room for the encoded text in one environment variable. Windows allows
+/// 32,767 UTF-16 units and Linux 128 KiB, and the key needs some of it.
+const MAX_ENCODED: usize = if cfg!(windows) { 28_000 } else { 100_000 };
+
+/// The project's instructions as Kilo would choose them, read once. `directory`
+/// is the folder that the user trusts.
+pub(crate) fn read(directory: &Path) -> Result<Option<String>> {
+    let disabled = |name| {
+        // The values that Kilo takes for true.
+        std::env::var(name)
+            .is_ok_and(|value| matches!(value.as_str(), "true" | "yes" | "on" | "1" | "y"))
+    };
+    let claude_md =
+        !disabled("KILO_DISABLE_CLAUDE_CODE") && !disabled("KILO_DISABLE_CLAUDE_CODE_PROMPT");
+    collect(directory, claude_md)
+}
+
+fn collect(directory: &Path, claude_md: bool) -> Result<Option<String>> {
     let directory = directory.canonicalize()?;
     let root = directory
         .ancestors()
         .find(|folder| folder.join(".git").exists())
         .unwrap_or(&directory);
-    let folders = directory
-        .ancestors()
-        .take_while(|folder| folder.starts_with(root));
     // Match Kilo's first filename across all ancestors, nearest folder first.
-    let mut names = vec!["AGENTS.md"];
-    if ![
-        "KILO_DISABLE_CLAUDE_CODE",
-        "KILO_DISABLE_CLAUDE_CODE_PROMPT",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
-        names.push("CLAUDE.md");
-    }
-    names.push("CONTEXT.md");
-    for name in names {
-        let mut files = folders
-            .clone()
-            .map(|folder| folder.join(name))
-            .filter(|file| file.is_file())
+    let names = [
+        Some("AGENTS.md"),
+        claude_md.then_some("CLAUDE.md"),
+        Some("CONTEXT.md"),
+    ];
+    for name in names.into_iter().flatten() {
+        let mut folders = directory
+            .ancestors()
+            .take_while(|folder| folder.starts_with(root))
+            .filter(|folder| folder.join(name).is_file())
             .peekable();
-        if files.peek().is_none() {
+        if folders.peek().is_none() {
             continue;
         }
-        let service = DocumentService::open(root)?;
-        let mut copy = tempfile::Builder::new()
-            .prefix("better-code-instructions-")
-            .suffix(".md")
-            .tempfile()?;
-        // Bound the entire snapshot even in a deeply nested project.
-        let mut remaining = MAX_DOCUMENT_BYTES as usize;
-        for file in files {
-            let Ok(text) = read(&service, root, &file) else {
+        let mut found = String::new();
+        let mut remaining = MAX_ENCODED;
+        for folder in folders {
+            let Ok(text) = read_one(&directory, folder, name) else {
                 tracing::warn!(event = "agent.instructions_skipped");
                 continue;
             };
-            let source = file
-                .strip_prefix(root)?
-                .display()
-                .to_string()
-                .replace('\\', "/");
-            let section = inert(&format!(
-                "(Project instructions from `{source}`)\n\n{text}\n\n"
-            ));
-            if section.len() > remaining {
+            let source = folder.strip_prefix(root)?.join(name);
+            let source = source.display().to_string().replace('\\', "/");
+            let heading = format!("Instructions from: {source}\n");
+            let note = format!("\n(Shortened. Read the rest of {source} before you start.)\n\n");
+            let Some(room) = remaining.checked_sub(encoded_len(&heading) + encoded_len(&note))
+            else {
                 tracing::warn!(event = "agent.instructions_limit");
                 break;
-            }
-            copy.write_all(section.as_bytes())?;
-            remaining -= section.len();
+            };
+            let start = prefix(&text, room);
+            let section = if start.len() == text.len() {
+                format!("{heading}{text}\n\n")
+            } else {
+                tracing::warn!(event = "agent.instructions_limit");
+                format!("{heading}{start}{note}")
+            };
+            remaining -= encoded_len(&section);
+            found.push_str(&section);
         }
-        return Ok((remaining < MAX_DOCUMENT_BYTES as usize).then(|| copy.into_temp_path()));
+        return Ok((!found.is_empty()).then_some(found));
     }
     Ok(None)
 }
 
-/// Kilo looks for exactly `{env:` and `{file:`.
-fn inert(text: &str) -> String {
-    text.replace("{env:", "{ env:").replace("{file:", "{ file:")
-}
-
-/// `AGENTS.md` is often a link to another file of the project. The service
-/// opens the target without following links, so it cannot lead outside.
-fn read(service: &DocumentService, root: &Path, file: &Path) -> Result<String> {
-    let target = file.canonicalize()?;
-    let target = target.strip_prefix(root)?;
-    match service.read_document(target)? {
+/// A folder above the trusted one still passes on its own `AGENTS.md`. A link
+/// counts only when it ends in the trusted folder, so that it cannot show
+/// other files of a larger repository or of the user. The service opens both
+/// without following links, so a later change cannot lead elsewhere.
+fn read_one(trusted: &Path, folder: &Path, name: &str) -> Result<String> {
+    let file = folder.join(name);
+    let document = if file.symlink_metadata()?.is_symlink() {
+        let target = file.canonicalize()?;
+        let target = target.strip_prefix(trusted)?;
+        DocumentService::open(trusted)?.read_document(target)?
+    } else {
+        DocumentService::open(folder)?.read_document(Path::new(name))?
+    };
+    match document {
         DocumentRead::Text(document) => Some(document.text),
         DocumentRead::BinaryOrUnsupportedEncoding | DocumentRead::TooLarge => None,
     }
     .context("not a text document")
 }
 
+/// A JSON string in which Kilo finds no `{env:...}` or `{file:...}`: it looks
+/// for them in the raw configuration, before parsing. The parsed text is the
+/// original one, and Kilo does not look into it again.
+pub(crate) fn json(text: &str) -> String {
+    serde_json::to_string(text)
+        .expect("strings serialize to JSON")
+        .replace('{', "\\u007b")
+}
+
+fn encoded_len(text: &str) -> usize {
+    text.chars().map(encoded_char).sum()
+}
+
+/// The length of one character in [`json`], in bytes: never less than in UTF-16.
+fn encoded_char(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '{' | '\0'..'\u{20}' => 6,
+        _ => character.len_utf8(),
+    }
+}
+
+/// As many whole lines, or characters of a single line, as fit in `room`.
+fn prefix(text: &str, room: usize) -> &str {
+    let mut used = 0;
+    let end = text.char_indices().find_map(|(index, character)| {
+        used += encoded_char(character);
+        (used > room).then_some(index)
+    });
+    let Some(end) = end else { return text };
+    let start = &text[..end];
+    start.rfind('\n').map_or(start, |line| &start[..line])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Never `read`: it depends on the environment of the test run.
     fn text(directory: &Path) -> String {
-        snapshot(directory)
-            .unwrap()
-            .map(|path| std::fs::read_to_string(path).unwrap())
-            .unwrap_or_default()
+        collect(directory, true).unwrap().unwrap_or_default()
     }
 
     #[test]
@@ -117,59 +157,93 @@ mod tests {
         assert!(text(&app).is_empty());
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::write(app.join("AGENTS.md"), "\u{feff}app rules").unwrap();
-        let found = text(&app);
-        assert!(found.contains("`crates/app/AGENTS.md`)\n\napp rules"));
-        assert!(found.contains("`AGENTS.md`)\n\nroot rules"));
-        assert!(found.find("app rules") < found.find("root rules"));
-        assert!(!found.contains("outside"));
+        assert_eq!(
+            text(&app),
+            "Instructions from: crates/app/AGENTS.md\napp rules\n\n\
+             Instructions from: AGENTS.md\nroot rules\n\n"
+        );
     }
 
     #[test]
-    fn claude_md_is_read_only_without_agents_md() {
+    fn claude_md_is_read_only_without_agents_md_and_when_kilo_allows_it() {
         let root = tempfile::tempdir().unwrap();
-        assert!(snapshot(root.path()).unwrap().is_none());
+        assert!(collect(root.path(), true).unwrap().is_none());
         std::fs::write(root.path().join("CLAUDE.md"), "claude rules").unwrap();
         assert!(text(root.path()).contains("claude rules"));
+        assert!(collect(root.path(), false).unwrap().is_none());
         std::fs::write(root.path().join("AGENTS.md"), "agents rules").unwrap();
         let found = text(root.path());
         assert!(found.contains("agents rules") && !found.contains("claude rules"));
     }
 
     #[test]
-    fn references_reach_kilo_as_plain_text_in_a_copy_removed_with_the_agent() {
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("AGENTS.md");
-        std::fs::write(
-            &file,
-            "{env:KILO_CONFIG_CONTENT} ${env:HOME} {{file:~/.netrc}",
-        )
-        .unwrap();
-        let copies = snapshot(root.path()).unwrap().unwrap();
-        let path = copies.to_path_buf();
-        assert!(!path.starts_with(root.path()));
-        // Later changes of the project do not reach the running agent.
-        std::fs::write(&file, "{env:LATER}").unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("{ env:KILO_CONFIG_CONTENT} ${ env:HOME} {{ file:~/.netrc}"));
-        drop(copies);
-        assert!(!path.exists());
+    fn references_are_plain_text_in_the_configuration() {
+        let text = "{env:KILO_CONFIG_CONTENT} ${env:HOME} {{file:~/.netrc} \"\\\n\u{1}ż";
+        let encoded = json(text);
+        assert!(!encoded.contains('{'));
+        assert_eq!(serde_json::from_str::<String>(&encoded).unwrap(), text);
+        assert_eq!(encoded_len(text), encoded.len() - 2);
     }
 
     #[cfg(unix)]
     #[test]
-    fn links_are_followed_only_inside_the_project() {
+    fn links_are_followed_only_inside_the_trusted_folder() {
         use std::os::unix::fs::symlink;
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("private.txt"), "private").unwrap();
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("docs")).unwrap();
-        std::fs::write(root.path().join("docs/rules.md"), "shared rules").unwrap();
-        let link = root.path().join("AGENTS.md");
-        symlink("docs/rules.md", &link).unwrap();
-        assert!(text(root.path()).contains("shared rules"));
-        std::fs::remove_file(&link).unwrap();
-        symlink(outside.path().join("private.txt"), &link).unwrap();
-        assert!(text(root.path()).is_empty());
+        let app = root.path().join("app");
+        std::fs::create_dir_all(app.join("docs")).unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        std::fs::create_dir(root.path().join("other")).unwrap();
+        std::fs::write(app.join("docs/rules.md"), "app rules").unwrap();
+        std::fs::write(root.path().join("other/secret.txt"), "sibling").unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), "root rules").unwrap();
+        let link = |target: &Path, link: &Path| {
+            let _ = std::fs::remove_file(link);
+            symlink(target, link).unwrap();
+        };
+        let own = app.join("AGENTS.md");
+        link(Path::new("docs/rules.md"), &own);
+        let found = text(&app);
+        assert!(found.contains("app rules") && found.contains("root rules"));
+        // Neither elsewhere on the disk nor in the same repository, also
+        // through a linked folder. The parent's own file still counts.
+        symlink("../other", app.join("folder")).unwrap();
+        for target in [
+            &outside.path().join("private.txt"),
+            Path::new("../other/secret.txt"),
+            Path::new("folder/secret.txt"),
+        ] {
+            link(target, &own);
+            assert_eq!(text(&app), "Instructions from: AGENTS.md\nroot rules\n\n");
+        }
+        // The same for a link of the parent.
+        std::fs::remove_file(&own).unwrap();
+        let parent = root.path().join("AGENTS.md");
+        link(Path::new("other/secret.txt"), &parent);
+        assert!(text(&app).is_empty());
+        link(Path::new("app/docs/rules.md"), &parent);
+        assert!(text(&app).contains("app rules"));
+    }
+
+    #[test]
+    fn long_instructions_are_shortened_to_what_the_environment_takes() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), "root rules").unwrap();
+        for long in ["{ żółć\n".repeat(50_000), "{".repeat(200_000)] {
+            std::fs::write(app.join("AGENTS.md"), format!("first\n{long}")).unwrap();
+            let found = text(&app);
+            assert!(found.starts_with("Instructions from: app/AGENTS.md\nfirst"));
+            assert!(found.contains("(Shortened. Read the rest of app/AGENTS.md"));
+            assert!(json(&found).len() <= MAX_ENCODED + 2);
+        }
+        std::fs::write(app.join("AGENTS.md"), "short").unwrap();
+        let found = text(&app);
+        assert!(found.contains("root rules") && !found.contains("Shortened"));
     }
 
     #[test]

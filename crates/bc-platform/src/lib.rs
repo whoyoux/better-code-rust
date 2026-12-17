@@ -144,8 +144,8 @@ impl Launcher for LocalLauncher {
                         .is_some_and(secrets::AdapterKey::hides_project_instructions) =>
                 {
                     let path = path.clone();
-                    match tokio::task::spawn_blocking(move || instructions::snapshot(&path)).await {
-                        Ok(Ok(snapshot)) => snapshot,
+                    match tokio::task::spawn_blocking(move || instructions::read(&path)).await {
+                        Ok(Ok(text)) => text,
                         _ => {
                             tracing::warn!(event = "agent.instructions_failed");
                             None
@@ -164,7 +164,7 @@ impl LocalLauncher {
         profile: Profile,
         workdir: &Workdir,
         key: Option<secrets::AdapterKey>,
-        instructions: Option<tempfile::TempPath>,
+        instructions: Option<String>,
     ) -> Result<Process> {
         let directory = working_directory(workdir)?;
         let runtime = providers::runtime(profile)?;
@@ -214,11 +214,7 @@ impl LocalLauncher {
             directory,
             input: Box::new(input),
             output: secrets::protect_output(output, key),
-            exit: Box::pin(async move {
-                let status = child.0.wait().await;
-                drop(instructions);
-                status
-            }),
+            exit: Box::pin(async move { child.0.wait().await }),
         })
     }
 }
