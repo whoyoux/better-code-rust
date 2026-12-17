@@ -348,10 +348,15 @@ impl Workspace {
                     .min_w(px(22.))
                     .h_full()
                     .justify_end()
-                    .when(chat.busy(), |s| {
-                        s.child(div().size(px(6.)).rounded_full().bg(p.accent))
+                    .when(chat.working(), |s| {
+                        let color = if chat.waiting_for_user() {
+                            p.warning
+                        } else {
+                            p.accent
+                        };
+                        s.child(div().size(px(6.)).rounded_full().bg(color))
                     })
-                    .when(!chat.busy(), |s| {
+                    .when(!chat.working(), |s| {
                         s.child(
                             div()
                                 .text_xs()
@@ -412,7 +417,7 @@ impl Workspace {
             p.error
         } else if chat.waiting_for_user() {
             p.warning
-        } else if chat.busy() {
+        } else if chat.working() {
             p.accent
         } else {
             p.success
@@ -1165,7 +1170,7 @@ impl Workspace {
                                     .child(chat.status()),
                             )
                         })
-                        .when_some(turn.notice.map(|text| text()), |s, text| {
+                        .when_some(turn.notice.as_ref().map(TurnNotice::text), |s, text| {
                             s.child(div().text_xs().text_color(p.text_muted).child(text))
                         })
                         .when_some(

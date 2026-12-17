@@ -22,6 +22,9 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "stdio/subagents.rs"]
+mod subagents;
+
 struct LocalPeer(Mutex<Option<DuplexStream>>);
 
 impl Launcher for LocalPeer {
@@ -40,6 +43,7 @@ impl Launcher for LocalPeer {
 }
 
 struct TestChat {
+    profile: Profile,
     engine: EngineHandle,
     store: MemoryStore,
     thread: bc_core::ThreadId,
@@ -81,6 +85,21 @@ impl TestChat {
         picks: Picks,
         workdir: impl FnOnce(&std::path::Path) -> Workdir,
     ) -> Self {
+        Self::open_with(PROFILES[0], store, thread, resume, picks, workdir)
+    }
+
+    fn open_with(
+        profile: Profile,
+        store: MemoryStore,
+        thread: bc_core::ThreadId,
+        resume: Option<&str>,
+        picks: Picks,
+        workdir: impl FnOnce(&std::path::Path) -> Workdir,
+    ) -> Self {
+        let profile = Profile {
+            model_env: "BC_TEST_UNSET_MODEL",
+            ..profile
+        };
         let (client, peer) = tokio::io::duplex(8192);
         let launch = Arc::new(LocalPeer(Mutex::new(Some(client))));
         let files = tempfile::tempdir().unwrap();
@@ -99,10 +118,7 @@ impl TestChat {
         }
         let (session, events) = engine.connect(
             thread,
-            Profile {
-                model_env: "BC_TEST_UNSET_MODEL",
-                ..PROFILES[0]
-            },
+            profile,
             SessionPlan {
                 workdir,
                 resume: resume.map(str::to_owned),
@@ -110,6 +126,7 @@ impl TestChat {
             },
         );
         Self {
+            profile,
             engine,
             store,
             thread,
@@ -169,6 +186,8 @@ impl TestChat {
         assert_eq!(caps["fs"]["writeTextFile"], true);
         assert_eq!(caps["terminal"], true);
         assert_eq!(caps["elicitation"], json!({"form": {}}));
+        let reports = matches!(self.profile.id, "claude" | "codex");
+        assert_eq!(caps.get("subagents"), reports.then_some(&json!({})));
         self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":capabilities}})).await;
         let new = self.read().await;
         assert_eq!(new["method"], "session/new");

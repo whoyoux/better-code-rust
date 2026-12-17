@@ -14,6 +14,7 @@ pub mod repository;
 pub mod search;
 pub mod secrets;
 pub mod store;
+pub mod subagent;
 pub mod terminal;
 mod tools;
 mod trust;
@@ -67,6 +68,7 @@ pub use store::{
     Change, ChoiceName, ColorMode, Draft, MemoryStore, Millis, ModelCatalog, ModelPreference,
     StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, UnsavedFile,
 };
+pub use subagent::{Peer, Subagent, SubagentActivity, SubagentId, SubagentMessage, SubagentState};
 pub use terminal::{Terminal, Terminals};
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 pub use updates::{
@@ -266,10 +268,16 @@ pub struct Prompt {
     pub cancel: oneshot::Receiver<()>,
 }
 
-/// What a session asks of its agent, one at a time, between turns.
+/// What a session asks of its agent, one at a time.
 pub enum Command {
+    /// Only between turns, as is `Set`.
     Prompt(Prompt),
     Set(Setting, String),
+    /// Ends the work of one subagent, at any time. Nothing happens if the
+    /// agent does not allow it; otherwise its next state confirms it.
+    StopSubagent(SubagentId),
+    /// Cancel autonomous work of the parent after this prompt ended.
+    StopBackground(RunId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +314,8 @@ pub struct PermissionRequest {
     /// The tool's input, bounded and ready to show, for a call that has no
     /// content. Only the open card holds it; it is never stored.
     pub arguments: Option<String>,
+    /// Who asks, `None` for the main agent. Such a request can outlast the turn.
+    pub subagent: Option<SubagentId>,
     reply: Arc<Mutex<Option<oneshot::Sender<String>>>>,
 }
 
@@ -322,6 +332,7 @@ impl PermissionRequest {
             options,
             content: Vec::new(),
             arguments: None,
+            subagent: None,
             reply: Arc::new(Mutex::new(Some(reply))),
         };
         (request, answer)
@@ -334,6 +345,11 @@ impl PermissionRequest {
 
     pub fn with_arguments(mut self, arguments: Option<String>) -> Self {
         self.arguments = arguments;
+        self
+    }
+
+    pub fn from_subagent(mut self, subagent: Option<SubagentId>) -> Self {
+        self.subagent = subagent;
         self
     }
 
@@ -395,7 +411,15 @@ pub enum Event {
     QuestionAsked(RunId, question::AgentQuestion),
     /// The agent got this reply, or `None` when the question was cancelled.
     QuestionResolved(RunId, u64, Option<question::Reply>),
+    /// After it, an agent with subagents can still add to this turn until the
+    /// next one begins: text, reasoning, tools and requests.
     Finished(RunId, AgentOutcome),
+    /// A subagent was started or changed, also between turns. Comes before
+    /// anything else about it. A loaded conversation lists its subagents before
+    /// `Ready`. After `Disconnected` no state is confirmed.
+    Subagent(Subagent),
+    /// Part of a subagent's own conversation, also between turns.
+    SubagentActivity(SubagentId, SubagentActivity),
     /// What the turn changed in the project. Follows its end.
     Checkpoint(Checkpoint),
     /// The queue was paused or resumed, or could not go on.
@@ -1106,6 +1130,9 @@ impl EngineHandle {
                 ready: false,
                 closed: false,
                 switching: false,
+                delegates: false,
+                working_children: Default::default(),
+                last_finished: None,
             },
             receiver,
         )
@@ -1139,6 +1166,11 @@ pub struct Session {
     closed: bool,
     /// A mode change sent to the agent and not yet confirmed or refused.
     switching: bool,
+    /// The agent has subagents, so it can also work between turns.
+    delegates: bool,
+    working_children: std::collections::HashSet<SubagentId>,
+    /// The driver can have sent an addition before receiving the next prompt.
+    last_finished: Option<RunId>,
 }
 
 impl Session {
@@ -1151,6 +1183,12 @@ impl Session {
             Some(RunStatus::Running | RunStatus::Cancelling)
         )
     }
+    /// Work that closing the session would interrupt, independent of whether
+    /// the main agent is free to take another prompt.
+    pub fn subagents_working(&self) -> bool {
+        !self.working_children.is_empty()
+    }
+
     pub fn ready(&self) -> bool {
         self.ready
     }
@@ -1217,11 +1255,25 @@ impl Session {
             .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))
     }
 
+    /// Stops one subagent and nothing else, also between turns. See
+    /// [`Subagent::can_stop`].
+    pub fn stop_subagent(&self, id: SubagentId) -> Result<()> {
+        if self.closed {
+            bail!(t::agent_unavailable());
+        }
+        self.control
+            .send(Control::StopSubagent(id))
+            .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))
+    }
+
     /// Asks the agent to stop. Also pauses the queue. The turn ends when the agent confirms it
     /// (or at once, by the engine, if the prompt has not been sent yet).
     pub fn stop(&mut self) {
         let Some(run) = self.run else { return };
         let Some(next) = run.transition(run.id, RunEvent::CancelRequested) else {
+            if self.delegates && matches!(run.status, RunStatus::Finished(_)) && !self.closed {
+                let _ = self.sender.try_send(Command::StopBackground(run.id));
+            }
             return;
         };
         self.run = Some(next);
@@ -1241,17 +1293,31 @@ impl Session {
             // Of any turn, also one before the current one.
             Event::Checkpoint(_) => return true,
             Event::Ready(_) => self.ready = true,
-            Event::Started(id)
-            | Event::Usage(Some(id), _)
-            | Event::Text(id, _)
-            | Event::Thought(id, ..)
-            | Event::Tool(id, _)
-            | Event::PermissionRequested(id, _)
+            Event::Started(id) | Event::Usage(Some(id), _) => {
+                return self.busy() && self.run.is_some_and(|run| run.id == *id);
+            }
+            // Also after the end of the turn, when a subagent reports back.
+            Event::Text(id, _) | Event::Thought(id, ..) | Event::Tool(id, _) => {
+                return self.busy() && self.run.is_some_and(|run| run.id == *id)
+                    || self.delegates && self.last_finished == Some(*id);
+            }
+            // A request of a subagent waits for the user even when the next
+            // turn has begun.
+            Event::PermissionRequested(id, _)
             | Event::PermissionResolved(id, ..)
             | Event::QuestionAsked(id, _)
             | Event::QuestionResolved(id, ..) => {
-                return self.busy() && self.run.is_some_and(|run| run.id == *id);
+                return self.delegates || self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
+            Event::Subagent(child) => {
+                self.delegates = true;
+                if child.state.working() {
+                    self.working_children.insert(child.id.clone());
+                } else {
+                    self.working_children.remove(&child.id);
+                }
+            }
+            Event::SubagentActivity(..) => {}
             Event::Finished(id, outcome) => {
                 let Some(next) = self
                     .run
@@ -1259,6 +1325,7 @@ impl Session {
                 else {
                     return false;
                 };
+                self.last_finished = Some(*id);
                 self.run = Some(next);
                 self.cancel = None;
             }
@@ -1288,6 +1355,7 @@ impl Session {
             Event::Options(_) | Event::ChangeFailed(..) => self.switching = false,
             Event::Disconnected(_) => {
                 self.closed = true;
+                self.working_children.clear();
                 self.ready = false;
                 self.switching = false;
                 self.cancel = None;

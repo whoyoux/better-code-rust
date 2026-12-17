@@ -78,6 +78,37 @@ impl Transcript {
         };
     }
 
+    /// An empty one for another agent in the same folder.
+    pub(crate) fn beside(&self) -> Self {
+        Self {
+            folders: self.folders.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Also shows paths relative to this folder.
+    pub(crate) fn also_in(&mut self, folder: &Path) {
+        if !self.folders.iter().any(|known| known == folder) {
+            self.folders.push(folder.to_path_buf());
+        }
+    }
+
+    /// Something else happened: what is told next starts anew.
+    pub(crate) fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.thinking = None;
+    }
+
+    /// Lets go of what is finished. Numbers of blocks go on, because this is
+    /// still the same conversation.
+    pub(crate) fn forget(&mut self) {
+        self.calls.retain(|_, entry| !entry.call.status.finished());
+        // Enough to know that the next text is not the first.
+        let start = self.said.ceil_char_boundary(1.min(self.said.len()));
+        self.said.truncate(start);
+        self.interrupt();
+    }
+
     /// A tool call of this turn has started and not yet finished.
     pub(crate) fn tool_running(&self) -> bool {
         self.calls
@@ -411,7 +442,7 @@ fn unfenced(text: &str) -> &str {
         .map_or(text, |(_, body)| body.trim_end_matches('\n'))
 }
 
-fn keep_start(text: &str, limit: usize) -> String {
+pub(crate) fn keep_start(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }

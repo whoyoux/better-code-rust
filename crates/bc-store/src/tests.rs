@@ -1678,6 +1678,13 @@ fn words_of_old_and_new_turns_are_found_without_case_or_marks() {
     block(store.commit(vec![end(20), end(20)])).unwrap();
     assert_eq!(search("lodz").len(), 1);
     assert_eq!(search("odpowiedz bar")[0].thread, ThreadId(2));
+    block(store.commit(vec![Change::AppendText {
+        run: RunId(20),
+        text: " Late report.".into(),
+    }]))
+    .unwrap();
+    assert_eq!(search("late report")[0].run, RunId(20));
+    assert_eq!(search("lodz bar").len(), 1);
     block(store.commit(vec![Change::ArchiveThread(ThreadId(2))])).unwrap();
     assert!(search("lodz").is_empty());
 

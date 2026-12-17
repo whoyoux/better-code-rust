@@ -590,6 +590,13 @@ fn prepare(connection: &mut Connection, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Indexing is best effort, both at turn end and after late additions.
+fn index_answer(tx: &Transaction, run: &str) {
+    if search::add(tx, run).is_err() {
+        tracing::warn!(event = "store.index_failed");
+    }
+}
+
 fn apply(tx: &Transaction, change: Change) -> Result<()> {
     match change {
         Change::StartRun {
@@ -702,11 +709,19 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
             }
         }
         Change::AppendText { run, text } => {
-            let changed = tx.execute(
-                "UPDATE runs SET answer = answer || ?2 WHERE id = ?1",
-                params![id_text(run.0), text],
-            )?;
-            ensure!(changed == 1, t::unknown_turn());
+            let run = id_text(run.0);
+            let finished: bool = tx
+                .query_row(
+                    "UPDATE runs SET answer = answer || ?2 WHERE id = ?1
+                 RETURNING status NOT IN ('running', 'cancelling')",
+                    params![run, text],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context(t::unknown_turn())?;
+            if finished {
+                index_answer(tx, &run);
+            }
         }
         Change::Thought { run, id, text } => {
             tx.execute(
@@ -761,10 +776,7 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                  WHERE id = ?1 AND status IN ('running', 'cancelling')",
                 params![run, status_name(status), at],
             )?;
-            // A turn that cannot be found is better than one that never ends.
-            if search::add(tx, &run).is_err() {
-                tracing::warn!(event = "store.index_failed");
-            }
+            index_answer(tx, &run);
         }
         Change::BindSession { thread, session } => {
             tx.execute(
