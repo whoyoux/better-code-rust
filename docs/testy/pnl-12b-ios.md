@@ -4,6 +4,8 @@
 
 **Wniosek: warunek odbioru spełniony na tym Macu.** Obraz ma 60 klatek na sekundę, pomocnik zużywa 3–7% rdzenia, a ukryty panel 0%. Awaria pomocnika kończy się komunikatem i przyciskiem „Połącz ponownie”. Okno sterowano zdarzeniami wewnątrz aplikacji, więc fizycznej myszy i klawiatury jeszcze nie sprawdzono.
 
+**Tego samego dnia poprawiono uwagi niezależnego przeglądu** na scalonym `38cc228` i powtórzono próbę. Wyniki są w [osobnej części](#poprawki-po-przeglądzie). Panel urządzeń T3 dwa razy zawiódł, więc za zgodą właściciela użyto wprost narzędzi Xcode i programu próbnego.
+
 ## Wydajność
 
 Kompilacja wydania, okno 1280 × 820, panel 420 pkt. 100% to jeden rdzeń.
@@ -27,7 +29,7 @@ Kompilacja wydania, okno 1280 × 820, panel 420 pkt. 100% to jeden rdzeń.
 
 | Funkcja | Wynik |
 |---|---|
-| Lista, start, wyłączenie | Działa. Urządzenie uruchomione poza Better Code wymaga potwierdzenia przed wyłączeniem. |
+| Lista, start, wyłączenie | Działa. Każde wyłączenie wymaga potwierdzenia. |
 | Wyłączenie z zewnątrz (`simctl shutdown`) | Panel sam wraca do listy. |
 | Kliknięcie, przeciąganie | Działa pionowo i poziomo. Kwadrat idzie za palcem, klawisze ekranowe trafiają we właściwe litery. |
 | Przesunięcie od dolnej krawędzi | Otwiera ekran główny. |
@@ -49,19 +51,49 @@ Obejrzano zrzuty EN i PL: obraz na żywo, poziomo, ekran główny, lista, pytani
 - Testy `bc-ui` dla tej karty w ogóle się nie kompilowały.
 - Komunikat o nieobsługiwanej wersji odsyłał do programu Simulator, którego w Xcode 27 nie ma.
 
+## Poprawki po przeglądzie
+
+| Uwaga | Co zmieniono | Jak sprawdzono |
+|---|---|---|
+| Zawieszony pomocnik zostawał po zamknięciu sesji | Pilnuje go osobny wątek: 40 s na gotowość, 1,5 s na zakończenie. Nie zależy od zapisu do pełnego potoku. | Test z żywym programem, który nic nie czyta, i z takim, który nigdy nie jest gotowy. Na symulatorze pomocnik zatrzymany przez `SIGSTOP` zniknął po ponownym połączeniu. |
+| Dotyk i klawiatura przełączane razem | Każde ma swój stan. Dotyk przechodzi do `CoreDevice` od razu i już nie wraca. Spóźniona odpowiedź też jest obsłużona. Nieudane wysłanie daje ostrzeżenie, które znika, gdy znów działa, a puszczenie palca lub klawisza jest ponawiane. | Test stanów na atrapach obu kanałów. Na symulatorze z wymuszoną awarią klawiatury dotyk i przeciąganie działały. |
+| Wyłączenie cudzej sesji bez pytania | Pytanie jest zawsze. Pomocnik dostaje od CoreSimulator wiadomość o zmianie stanu także przy ukrytym panelu. | Test okna. Symulator uruchomiony ponownie przez `simctl` przy ukrytym panelu: pomocnik się kończy, panel pokazuje listę. |
+| Minimalizacja przy nieruchomym ekranie | Pomocnika zatrzymuje wiadomość systemu o niewidocznym oknie, a nie następna klatka. | Test okna bez ani jednej klatki. Na symulatorze z nieruchomym ekranem: odczyt zatrzymany, pomocnik 0,0%, po przywróceniu działa. |
+| Utrata kanału obrazu, zła klatka, błędy startu | Sesja kończy się komunikatem. Sprawdzane są wymiary i obie płaszczyzny. Powiadomienie o końcu kanału powstaje przed startem procesu, a każdy błąd sprząta po sobie. | Testy z zamkniętym kanałem i 6 rodzajami złych klatek. Każde z 17 wywołań systemu zawodzi po kolei: bez procesu, pliku i portu. |
+| `simctl` bez pewnego limitu czasu | Wynik trafia do pliku, nie do potoku, więc nie ma na co czekać ani wątków, które mogą zostać. Po czasie ginie cała grupa procesów. Polecenia przyjmują tylko pełny UUID. | Testy z potomkiem, który trzyma wyjście, oraz z `all`, `booted`, nazwą i innymi zapisami. |
+
+**Dodatkowy błąd.** Po uruchomieniu symulatora od nowa przy ukrytym panelu stara sesja pokazywała żywy obraz, ale przez 18 s nie dotarło żadne kliknięcie ani klawisz, bez ostrzeżenia. Usuwa go wiadomość o zmianie stanu.
+
+**Nie potwierdzono** na tym Macu, że otwarcie `CoreDevice` zawsze odbiera dotyk staremu kanałowi. Przy symulowanej awarii klawiatury działały oba. Poprawka nie zależy od tego zachowania.
+
+Powtórzone pomiary, kompilacja wydania:
+
+| | Klatki/s | Okno | Pomocnik |
+|---|---|---|---|
+| Panel widoczny, 4 pomiary | 55,9–60,1 | 11–24% | 4–8% |
+| Panel zamknięty, 2 pomiary | 0 | 0,5–1,2% | **0,0%** |
+| Okno zminimalizowane, 2 pomiary | 0 | 0,0–0,1% | **0,0%** |
+| Nieruchomy ekran, okno zminimalizowane, 2 pomiary | 0 | 0,1–0,2% | **0,0%** |
+
+Najsłabszy wynik (55,9 klatki, 24% i 8%) pochodzi z przebiegu tuż po kompilacji. Przyczyny nie badano.
+
+Obejrzano zrzuty EN i PL: pytanie przed wyłączeniem, ostrzeżenia o dotyku i klawiaturze, awaria, brak Xcode, brak symulatorów, błąd Xcode i obraz na żywo.
+
 ## Ograniczenia
 
 - Jeden Mac, jeden iPhone i Xcode 27.3. Nie sprawdzono Xcode 26, Maca z Intelem, iPada ani dłuższej pracy.
 - Obsługa dotyku i klawiatury przez `CoreDevice` zależy od prywatnych funkcji Apple. Po zmianie w Xcode dotyk wraca do starszego kanału, a panel mówi, co nie działa.
 - Klawiatura wysyła klawisze, nie tekst. Znaki spoza układu amerykańskiego, np. `ö`, są pomijane, a układ wybiera symulator. Polskich znaków nie sprawdzono.
-- Na świeżo uruchomionym symulatorze pierwszy tekst pojawił się po ponad 1,5 s. Nic nie zginęło. Przyczyny nie ustalono.
+- Na świeżo uruchomionym symulatorze pierwsze kliknięcia i klawisze docierają z opóźnieniem kilku sekund. Nic nie zginęło. Przyczyny nie ustalono.
+- Po awarii pomocnika w trakcie otwierania `CoreDevice` następne połączenia do końca działania aplikacji używają starego kanału. Panel ostrzega, że klawiatura nie działa, choć w jednej próbie działała.
+- Awaria wysłania dotyku i spóźniona odpowiedź `CoreDevice` są sprawdzone tylko na atrapach.
 - Bardzo szybkie kółko przewija mniej, niż wynika z ruchu. Przeciąganie myszą z zatrzymaniem przed puszczeniem może nadal dać rozpęd.
 - iPhone nie obsługuje pozycji do góry nogami, więc jedno z czterech kliknięć obrotu nic nie zmienia.
 - Wielu palców nie ma.
 
 ## Sprawdzenie kodu
 
-`cargo fmt --check`, Clippy całego projektu z `-D warnings` i testy `bc-devices`, `bc-platform`, `bc-ui`, `bc-i18n`, `bc-app`: 288 zaliczonych, 1 pominięty. Dla Windows przeszedł tylko Clippy `bc-devices`. Pozostałych pakietów nie da się skompilować na Macu bez narzędzi Microsoftu, więc sprawdzi je CI.
+`cargo fmt --all -- --check`, Clippy całego projektu z `-D warnings` i testy `bc-devices`, `bc-platform`, `bc-ui`, `bc-i18n`, `bc-app`: 305 zaliczonych, 1 pominięty. Testy `bc-devices` budują małe programy z [`tests/native`](../../crates/bc-devices/tests/native) kompilatorem z Xcode i nie potrzebują symulatora. Dla Windows przeszedł tylko Clippy `bc-devices`. Pozostałych pakietów nie da się skompilować na Macu bez narzędzi Microsoftu, więc sprawdzi je CI.
 
 ## Powtórzenie
 
