@@ -621,7 +621,11 @@ async fn an_agent_lost_while_the_store_refuses_text_is_still_interrupted() {
             let new = subagent("a", None, SubagentState::Running);
             events.send(Event::Subagent(new)).await?;
             events.send(say("stored")).await?;
-            while all(&*store).await.iter().all(|a| a.answer.is_empty()) {
+            while store
+                .subagent_history(CHAT, id("a"))
+                .await?
+                .is_none_or(|a| a.answer.is_empty())
+            {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             rusqlite::Connection::open(database)?.execute_batch(
@@ -781,15 +785,21 @@ async fn waits(authors: usize) -> Vec<Duration> {
     let pieces = (0..PIECES).filter(|piece| piece % 10 != 0);
     let pieces: String = pieces.map(|piece| format!("{piece} ")).collect();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let ended = |known: &SubagentHistory| known.subagent.info.state == SubagentState::Interrupted;
-    let known = loop {
-        let known = all(&*store).await;
-        if known.iter().all(ended) {
-            break known;
+    // Close can commit between the list and the individual reads in all().
+    // Compare them only once the interruption has been committed.
+    loop {
+        let rows = store.subagents(CHAT).await.unwrap();
+        if rows.len() == authors
+            && rows
+                .iter()
+                .all(|row| row.info.state == SubagentState::Interrupted)
+        {
+            break;
         }
         assert!(Instant::now() < deadline, "the end was not stored");
         tokio::time::sleep(Duration::from_millis(5)).await;
-    };
+    }
+    let known = all(&*store).await;
     assert_eq!(known.len(), authors);
     for known in known {
         assert!(known.answer == pieces, "lost or repeated text");

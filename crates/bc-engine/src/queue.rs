@@ -125,6 +125,7 @@ pub(crate) enum Control {
     /// The user stopped this turn.
     Stop(RunId),
     StopSubagent(SubagentId),
+    ReadSubagent(SubagentId),
 }
 
 pub(crate) fn new_message(text: String, attachments: Vec<Attachment>) -> QueuedMessage {

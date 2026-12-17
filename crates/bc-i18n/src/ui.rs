@@ -192,6 +192,20 @@ messages! {
     subagent_idle => { en: "Idle", pl: "Bezczynny" }
     subagent_seconds(seconds) => { en: "{seconds} s", pl: "{seconds} s" }
     subagent_duration(minutes, seconds) => { en: "{minutes} min {seconds} s", pl: "{minutes} min {seconds} s" }
+    subagent_parent => { en: "Open parent conversation", pl: "Otwórz rozmowę nadrzędną" }
+    subagent_to_main => { en: "Open in the main view", pl: "Otwórz w głównym widoku" }
+    subagent_from(name) => { en: "From: {name}", pl: "Od: {name}" }
+    subagent_to(name) => { en: "To: {name}", pl: "Do: {name}" }
+    subagent_main_agent => { en: "main agent", pl: "główny agent" }
+    subagent_another => { en: "another agent", pl: "inny agent" }
+    subagent_not_shown => { en: "The agent did not share the text of this message.", pl: "Agent nie udostępnił treści tej wiadomości." }
+    subagent_nothing_yet => { en: "Nothing here yet.", pl: "Na razie nic tu nie ma." }
+    subagent_not_saved => { en: "This conversation was not saved.", pl: "Ta rozmowa nie została zapisana." }
+    subagent_apart => { en: "The agent tells this conversation differently.", pl: "Agent podaje inny przebieg tej rozmowy." }
+    subagent_saved => { en: "Saved here", pl: "Zapis tutaj" }
+    subagent_told => { en: "From the agent", pl: "Według agenta" }
+    subagent_answer_in_chat => { en: "Answer in the main conversation.", pl: "Odpowiedz w głównej rozmowie." }
+    side_files => { en: "Files", pl: "Pliki" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
 
     // project.rs

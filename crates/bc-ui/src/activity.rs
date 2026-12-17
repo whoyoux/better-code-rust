@@ -13,7 +13,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, base::SelectableText, prelude::FluentBuilder as _};
-use std::{cell::OnceCell, sync::Arc};
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 /// Lines of output or diff shown before "Pokaż całość".
 const PREVIEW: usize = 30;
@@ -108,23 +108,34 @@ impl Block {
 pub(crate) struct Used {
     pub(crate) call: ToolCall,
     pub(crate) place: Place,
-    blocks: Vec<Block>,
+    blocks: OnceCell<Vec<Block>>,
     pub(crate) open: bool,
 }
 
 impl Used {
     pub(crate) fn new(call: ToolCall, place: Place) -> Self {
+        let used = Self::later(call, place);
+        used.blocks();
+        used
+    }
+
+    /// Prepares its content when it is first drawn.
+    pub(crate) fn later(call: ToolCall, place: Place) -> Self {
         Self {
-            blocks: Block::all(&call.content),
+            blocks: OnceCell::new(),
             call,
             place,
             open: false,
         }
     }
 
+    fn blocks(&self) -> &[Block] {
+        self.blocks.get_or_init(|| Block::all(&self.call.content))
+    }
+
     pub(crate) fn update(&mut self, call: ToolCall) {
         if call.content != self.call.content {
-            self.blocks = Block::all(&call.content);
+            self.blocks = Block::all(&call.content).into();
         }
         self.call = call;
     }
@@ -163,6 +174,10 @@ impl Thought {
         };
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// The first line without its Markdown marks: agents often start with a
     /// title in bold.
     fn summary(&self) -> &str {
@@ -174,6 +189,40 @@ impl Thought {
 
 /// Where a row or card is: chat key, turn and index in the turn.
 pub(crate) type Spot = (usize, usize, usize);
+
+/// What the user does to a row, with its index.
+#[derive(Clone, Copy)]
+pub(crate) enum Act {
+    /// Opens or folds a tool call.
+    Tool(usize),
+    /// Opens or folds reasoning.
+    Thought(usize),
+    /// Shows a long output or diff in full.
+    Whole(usize),
+}
+
+pub(crate) type Acts = Rc<dyn Fn(Act, &mut App)>;
+
+/// Acts on the rows of one turn.
+pub(crate) fn acts(view: WeakEntity<Workspace>, key: usize, turn: usize) -> Acts {
+    Rc::new(move |act, cx| {
+        change(&view, (key, turn, 0), cx, |turn, cx| match act {
+            Act::Tool(index) => {
+                if let Some(used) = turn.tools.get_mut(index) {
+                    used.open = !used.open;
+                }
+            }
+            Act::Thought(index) => {
+                if let Some(thought) = turn.thoughts.get_mut(index) {
+                    thought.toggle(cx);
+                }
+            }
+            Act::Whole(id) => {
+                turn.shown_whole.insert(id);
+            }
+        })
+    })
+}
 
 fn change(
     view: &WeakEntity<Workspace>,
@@ -298,21 +347,21 @@ fn length(blocks: &[Block]) -> usize {
     blocks.iter().map(|b| b.lines.len()).sum()
 }
 
-/// One tool call. `running`: its turn is still being answered.
+/// One tool call. `id` is its own among the rows of the conversation, and what
+/// [`Act::Whole`] gets. `running`: its turn is still being answered.
 pub(crate) fn tool_row(
     used: &Used,
-    spot: Spot,
+    (id, index): (usize, usize),
     running: bool,
     all: bool,
-    view: WeakEntity<Workspace>,
+    acts: Acts,
     cx: &App,
 ) -> AnyElement {
     let p = palette(cx);
     let mono = cx.theme().mono_font_family.clone();
-    let (key, turn, index) = spot;
-    let id = (key * 1_000 + turn) * 1_000 + index;
     let call = &used.call;
-    let (added, removed) = totals(&used.blocks);
+    let blocks = used.blocks();
+    let (added, removed) = totals(blocks);
     let status = match call.status {
         ToolStatus::Done => None,
         ToolStatus::Failed => Some((Glyph::X, p.error)),
@@ -325,8 +374,8 @@ pub(crate) fn tool_row(
     let first_line = call.title.lines().next().unwrap_or("").to_owned();
     // A command of several lines is shown whole when opened.
     let long = call.title.lines().count() > 1 || call.title.chars().count() > 90;
-    let can_open = long || length(&used.blocks) > 0;
-    let toggle = view.clone();
+    let can_open = long || length(blocks) > 0;
+    let toggle = acts.clone();
     let header = h_flex()
         .id(("tool", id))
         .w_full()
@@ -338,13 +387,7 @@ pub(crate) fn tool_row(
         .when(can_open, |s| {
             s.cursor_pointer()
                 .hover(|s| s.bg(p.row_hover))
-                .on_click(move |_, _, cx| {
-                    change(&toggle, spot, cx, |turn, _| {
-                        if let Some(used) = turn.tools.get_mut(index) {
-                            used.open = !used.open;
-                        }
-                    })
-                })
+                .on_click(move |_, _, cx| toggle(Act::Tool(index), cx))
         })
         .child(Icon::new(glyph(call.kind)).xsmall())
         .child(
@@ -389,7 +432,7 @@ pub(crate) fn tool_row(
         .gap_1p5()
         .child(header)
         .when(used.open, |s| {
-            let total = length(&used.blocks);
+            let total = length(blocks);
             s.when(long, |s| {
                 s.child(
                     div()
@@ -400,14 +443,14 @@ pub(crate) fn tool_row(
                 )
             })
             .children(contents(
-                &used.blocks,
+                blocks,
                 id,
                 if all { MOST } else { PREVIEW },
                 p,
                 cx,
             ))
             .when(!all && total > PREVIEW, |s| {
-                s.child(show_all(id, total, spot, view, cx))
+                s.child(show_all(id, total, acts))
             })
         })
         .into_any_element()
@@ -416,14 +459,12 @@ pub(crate) fn tool_row(
 /// One block of reasoning. `live`: the agent is still telling it.
 pub(crate) fn thought_row(
     thought: &Thought,
-    spot: Spot,
+    (id, index): (usize, usize),
     live: bool,
-    view: WeakEntity<Workspace>,
+    acts: Acts,
     cx: &App,
 ) -> AnyElement {
     let p = palette(cx);
-    let (key, turn, index) = spot;
-    let id = (key * 1_000 + turn) * 1_000 + index;
     let open = thought.view.is_some();
     let header = h_flex()
         .id(("thought", id))
@@ -435,13 +476,7 @@ pub(crate) fn thought_row(
         .text_color(p.text_muted)
         .cursor_pointer()
         .hover(|s| s.bg(p.row_hover))
-        .on_click(move |_, _, cx| {
-            change(&view, spot, cx, |turn, cx| {
-                if let Some(thought) = turn.thoughts.get_mut(index) {
-                    thought.toggle(cx);
-                }
-            })
-        })
+        .on_click(move |_, _, cx| acts(Act::Thought(index), cx))
         .child(Icon::new(Glyph::Brain).xsmall())
         .child(
             div()
@@ -485,23 +520,13 @@ pub(crate) fn thought_row(
         .into_any_element()
 }
 
-fn show_all(
-    id: usize,
-    total: usize,
-    spot: Spot,
-    view: WeakEntity<Workspace>,
-    _: &App,
-) -> impl IntoElement {
+fn show_all(id: usize, total: usize, acts: Acts) -> impl IntoElement {
     h_flex().child(
         Button::new(("show-all", id))
             .ghost()
             .xsmall()
             .label(t::show_whole(total))
-            .on_click(move |_, _, cx| {
-                change(&view, spot, cx, |turn, _| {
-                    turn.shown_whole.insert(id);
-                })
-            }),
+            .on_click(move |_, _, cx| acts(Act::Whole(id), cx)),
     )
 }
 
@@ -641,7 +666,7 @@ pub(crate) fn permission_card(
             cx,
         ))
         .when(!all && total > PREVIEW, |s| {
-            s.child(show_all(id, total, spot, view.clone(), cx))
+            s.child(show_all(id, total, acts(view.clone(), key, turn)))
         })
         .child(h_flex().flex_wrap().gap_2().children(buttons))
         .into_any_element()

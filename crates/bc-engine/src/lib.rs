@@ -434,6 +434,10 @@ pub enum Event {
     /// after naming it. The window gets this, empty, only when the stored
     /// conversation has changed by it and has to be read again.
     SubagentReplayed(SubagentId, Vec<SubagentEntry>),
+    /// The answer to [`Session::read_subagent`]. The conversation has everything
+    /// that was told of the subagent before this event and nothing after it.
+    /// `None` for an unknown subagent; an error is for the user.
+    SubagentRead(SubagentId, Result<Option<Box<SubagentHistory>>, String>),
     /// What the turn changed in the project. Follows its end.
     Checkpoint(Checkpoint),
     /// The queue was paused or resumed, or could not go on.
@@ -1296,6 +1300,19 @@ impl Session {
             .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))
     }
 
+    /// Reads the conversation of one subagent, at any time. The answer is
+    /// [`Event::SubagentRead`]: what the window is told after it goes on
+    /// exactly where that conversation ends. After the session is gone
+    /// [`EngineHandle::subagent_history`] has all of it.
+    pub fn read_subagent(&self, id: SubagentId) -> Result<()> {
+        if self.closed {
+            bail!(t::agent_unavailable());
+        }
+        self.control
+            .send(Control::ReadSubagent(id))
+            .map_err(|_| anyhow::anyhow!(t::agent_unavailable()))
+    }
+
     /// Asks the agent to stop. Also pauses the queue. The turn ends when the agent confirms it
     /// (or at once, by the engine, if the prompt has not been sent yet).
     pub fn stop(&mut self) {
@@ -1351,7 +1368,8 @@ impl Session {
             }
             Event::SubagentActivity(..)
             | Event::SubagentPatched(..)
-            | Event::SubagentReplayed(..) => {}
+            | Event::SubagentReplayed(..)
+            | Event::SubagentRead(..) => {}
             Event::Finished(id, outcome) => {
                 let Some(next) = self
                     .run

@@ -382,7 +382,7 @@ pub fn join(entries: &mut Vec<SubagentEntry>, new: SubagentActivity) {
 
 /// What an update of a stored tool call leaves as it was. The first one after
 /// a load can name the call by its id alone.
-pub(crate) fn update_tool(known: &mut ToolCall, new: ToolCall) {
+pub fn update_tool(known: &mut ToolCall, new: ToolCall) {
     known.status = new.status;
     if new.kind != ToolKind::Other {
         known.kind = new.kind;

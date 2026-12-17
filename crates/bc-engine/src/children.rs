@@ -2,9 +2,9 @@
 //! and written in the background, one subagent at a time, so any number of
 //! them leaves the turn itself at most one small write to wait for.
 use crate::{
-    Change, StateStore, StoredSubagent, Subagent, SubagentActivity, SubagentEntry, SubagentId,
-    SubagentMessage, SubagentPatch, SubagentState, ToolCall, replay::restore, store::now,
-    subagent::join,
+    Change, StateStore, StoredSubagent, Subagent, SubagentActivity, SubagentEntry, SubagentHistory,
+    SubagentId, SubagentMessage, SubagentPatch, SubagentState, ToolCall, replay::restore,
+    store::now, subagent::join,
 };
 use anyhow::Result;
 use bc_core::ThreadId;
@@ -256,6 +256,17 @@ impl Children {
         Ok(self.take(id))
     }
 
+    /// The whole conversation, with what still waits for a flush. The outer
+    /// error is a failed write, the inner one only a failed read.
+    pub async fn read(&mut self, id: &SubagentId) -> Result<Result<Option<Box<SubagentHistory>>>> {
+        self.written_so_far().await?;
+        if let Some(change) = self.take(id) {
+            self.store.commit(vec![change]).await?;
+        }
+        let history = self.store.subagent_history(self.thread, id.clone()).await;
+        Ok(history.map(|history| history.map(Box::new)))
+    }
+
     pub fn waiting(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -347,7 +358,7 @@ impl Drop for Children {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MemoryStore, SubagentHistory, ToolCall, ToolStatus};
+    use crate::{MemoryStore, ToolCall, ToolStatus};
 
     const THREAD: ThreadId = ThreadId(1);
 

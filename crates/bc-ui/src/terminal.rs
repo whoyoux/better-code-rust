@@ -124,7 +124,7 @@ impl Workspace {
                 panel.read(cx).focus.clone().focus(window, cx);
             }
         } else {
-            self.input.update(cx, |s, cx| s.focus(window, cx));
+            self.focus_main(window, cx);
         }
         cx.notify();
     }

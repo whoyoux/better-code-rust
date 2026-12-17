@@ -51,7 +51,10 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         Pencil,
         Pin,
-        ChevronUp
+        ChevronUp,
+        Bot,
+        Maximize2,
+        CornerLeftUp
     ]
 );
 

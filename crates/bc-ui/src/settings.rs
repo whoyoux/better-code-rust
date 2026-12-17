@@ -387,7 +387,7 @@ impl Workspace {
         self.settings.setup = None;
         self.settings.clear_key(window, cx);
         self.settings_open = false;
-        self.input.update(cx, |s, cx| s.focus(window, cx));
+        self.focus_main(window, cx);
         cx.notify();
     }
 
