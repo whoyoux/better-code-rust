@@ -842,6 +842,16 @@ name = "bc-core"
 version = "0.7.0"
 
 [[package]]
+name = "bc-devices"
+version = "0.7.0"
+dependencies = [
+ "cc",
+ "futures",
+ "objc2-core-foundation",
+ "objc2-core-video",
+]
+
+[[package]]
 name = "bc-engine"
 version = "0.7.0"
 dependencies = [
