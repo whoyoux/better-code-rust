@@ -7,6 +7,7 @@ pub mod language;
 pub mod pdf;
 pub mod providers;
 mod pump;
+pub mod question;
 mod queue;
 pub mod repository;
 pub mod search;
@@ -390,6 +391,9 @@ pub enum Event {
     /// The agent got an answer for this request id: the chosen option id, or
     /// `None` when it was cancelled.
     PermissionResolved(RunId, u64, Option<String>),
+    QuestionAsked(RunId, question::AgentQuestion),
+    /// The agent got this reply, or `None` when the question was cancelled.
+    QuestionResolved(RunId, u64, Option<question::Reply>),
     Finished(RunId, AgentOutcome),
     /// What the turn changed in the project. Follows its end.
     Checkpoint(Checkpoint),
@@ -1242,7 +1246,9 @@ impl Session {
             | Event::Thought(id, ..)
             | Event::Tool(id, _)
             | Event::PermissionRequested(id, _)
-            | Event::PermissionResolved(id, ..) => {
+            | Event::PermissionResolved(id, ..)
+            | Event::QuestionAsked(id, _)
+            | Event::QuestionResolved(id, ..) => {
                 return self.busy() && self.run.is_some_and(|run| run.id == *id);
             }
             Event::Finished(id, outcome) => {

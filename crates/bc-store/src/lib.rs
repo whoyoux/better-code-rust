@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Bump with every migration below.
-const SCHEMA: i32 = 22;
+const SCHEMA: i32 = 23;
 
 const MIGRATIONS: [&str; SCHEMA as usize] = [
     r#"
@@ -268,6 +268,8 @@ CREATE TABLE trusted_folders (path TEXT PRIMARY KEY) STRICT;
 INSERT INTO trusted_folders (path)
     SELECT DISTINCT project FROM threads WHERE project IS NOT NULL;
 "#,
+    // AGT-10b: a question of the agent is stored like a permission.
+    "ALTER TABLE permissions ADD COLUMN question INTEGER NOT NULL DEFAULT 0;",
 ];
 
 // Report failures even if shutdown dropped the future waiting for the reply.
@@ -716,15 +718,8 @@ fn apply(tx: &Transaction, change: Change) -> Result<()> {
                 params![id_text(run.0), id, text],
             )?;
         }
-        Change::PermissionAsked { run, id, title } => {
-            tx.execute(
-                &format!(
-                    "INSERT OR IGNORE INTO permissions (run_id, id, title, position, ord)
-                     VALUES (?1, ?2, ?3, {HERE})"
-                ),
-                params![id_text(run.0), id as i64, title],
-            )?;
-        }
+        Change::PermissionAsked { run, id, title } => ask(tx, run, id, title, false)?,
+        Change::QuestionAsked { run, id, message } => ask(tx, run, id, message, true)?,
         Change::Tool { run, call } => store_tool(tx, &id_text(run.0), call)?,
         Change::PermissionAnswered { run, id, choice } => {
             let (label, allowed) = choice.unzip();
@@ -1175,6 +1170,17 @@ const HERE: &str = "(SELECT length(CAST(answer AS BLOB)) FROM runs WHERE id = ?1
     (SELECT COUNT(*) FROM tool_calls WHERE run_id = ?1)
         + (SELECT COUNT(*) FROM permissions WHERE run_id = ?1)
         + (SELECT COUNT(*) FROM thoughts WHERE run_id = ?1)";
+
+fn ask(tx: &Transaction, run: RunId, id: u64, title: String, question: bool) -> Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT OR IGNORE INTO permissions (run_id, id, title, question, position, ord)
+             VALUES (?1, ?2, ?3, ?4, {HERE})"
+        ),
+        params![id_text(run.0), id as i64, title, question],
+    )?;
+    Ok(())
+}
 
 /// An update keeps the place the call got when it first appeared.
 fn store_tool(tx: &Transaction, run: &str, call: ToolCall) -> Result<()> {
@@ -1642,7 +1648,7 @@ impl StateStore for SqliteStore {
                  LIMIT ?2 OFFSET ?3",
             )?;
             let mut permissions = connection.prepare_cached(
-                "SELECT id, title, choice, allowed, position, ord FROM permissions
+                "SELECT id, title, choice, allowed, position, ord, question FROM permissions
                  WHERE run_id = ?1 ORDER BY id",
             )?;
             let rows = runs
@@ -1681,6 +1687,7 @@ impl StateStore for SqliteStore {
                             title: row.get(1)?,
                             choice: choice.zip(allowed),
                             place: place(row.get(4)?, row.get(5)?, row.get(0)?),
+                            question: row.get(6)?,
                         })
                     })?
                     .collect::<rusqlite::Result<_>>()?;

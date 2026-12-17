@@ -517,6 +517,12 @@ pub(crate) fn permission_card(
     let p = palette(cx);
     let mono = cx.theme().mono_font_family.clone();
     let (key, turn, card) = spot;
+    if let Some(form) = asked.form.as_ref().filter(|_| asked.waiting()) {
+        return questions::card(asked, form, spot, view, cx);
+    }
+    if asked.question {
+        return questions::closed(asked, cx);
+    }
     if !asked.waiting() {
         let (icon, color, label) = match &asked.choice {
             Some((label, true)) => (Glyph::CircleCheck, p.success_foreground, label.clone()),

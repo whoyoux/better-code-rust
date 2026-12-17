@@ -108,8 +108,11 @@ pub struct StoredPermission {
     pub title: String,
     /// Label of the chosen option and whether it allowed the tool.
     /// `None`: cancelled, or still open when the application stopped.
+    /// For a question: the answers, and whether there are any.
     pub choice: Option<(String, bool)>,
     pub place: crate::Place,
+    /// The agent asked for an answer, not for permission.
+    pub question: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +250,12 @@ pub enum Change {
         run: RunId,
         id: u64,
         title: String,
+    },
+    /// Stored among the permissions; `PermissionAnswered` ends it.
+    QuestionAsked {
+        run: RunId,
+        id: u64,
+        message: String,
     },
     /// Adds a tool call at the end of the answer so far, or updates it in place.
     Tool {
@@ -560,6 +569,18 @@ impl StateStore for MemoryStore {
                             title,
                             choice: None,
                             place,
+                            question: false,
+                        });
+                    }
+                    Change::QuestionAsked { run, id, message } => {
+                        let run = Self::run_mut(&mut memory, run)?;
+                        let place = Self::here(run);
+                        run.permissions.push(StoredPermission {
+                            id,
+                            title: message,
+                            choice: None,
+                            place,
+                            question: true,
                         });
                     }
                     Change::Tool { run, call } => {

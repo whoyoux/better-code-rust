@@ -15,14 +15,15 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
-            NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, ResourceLink,
-            SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
-            SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelect,
-            SessionConfigSelectOption, SessionConfigSelectOptions, SessionId, SessionModeState,
-            SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-            SetSessionModeRequest, StopReason, TextContent,
+            CancelNotification, ContentBlock, CreateElicitationRequest, ImageContent,
+            InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOptionKind,
+            PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+            RequestPermissionResponse, ResourceLink, SelectedPermissionOutcome, SessionConfigId,
+            SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+            SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOption,
+            SessionConfigSelectOptions, SessionId, SessionModeState, SessionNotification,
+            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
+            TextContent,
         },
     },
 };
@@ -31,6 +32,7 @@ use bc_core::{AgentOutcome, RunId};
 use bc_engine::{
     AgentDriver, Command, Content, Event, Launcher, PermissionKind, PermissionOption,
     PermissionRequest, Picks, Profile, Ready, SessionPlan, Setting, SignInCheck, SignInReply,
+    question::AgentQuestion,
 };
 use futures::future::BoxFuture;
 use tokio::{
@@ -104,6 +106,7 @@ pub mod auth;
 mod keepalive;
 mod options;
 mod patch;
+mod question;
 mod transcript;
 mod usage;
 use options::{Live, Shared};
@@ -179,13 +182,14 @@ fn permission_options(request: &RequestPermissionRequest) -> Vec<PermissionOptio
         .collect()
 }
 
-/// Waits for the user's choice. Stop or the end of the turn answers `Cancelled`,
-/// as ACP requires for every pending request after `session/cancel`.
-async fn decide(
-    answer: oneshot::Receiver<String>,
+/// Waits for the user's answer. `None` after Stop, the end of the turn or when
+/// the agent withdraws the request: ACP wants an answer to each of them too.
+async fn decide<T>(
+    answer: oneshot::Receiver<T>,
     mut turn: watch::Receiver<Option<Turn>>,
     run: RunId,
-) -> RequestPermissionOutcome {
+    withdrawn: acp::RequestCancellation,
+) -> Option<T> {
     let over = turn.wait_for(|turn| {
         !turn
             .as_ref()
@@ -193,11 +197,9 @@ async fn decide(
     });
     tokio::select! {
         biased;
-        _ = over => RequestPermissionOutcome::Cancelled,
-        answer = answer => match answer {
-            Ok(option) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)),
-            Err(_) => RequestPermissionOutcome::Cancelled,
-        },
+        _ = over => None,
+        _ = withdrawn.cancelled() => None,
+        answer = answer => answer.ok(),
     }
 }
 
@@ -246,6 +248,7 @@ impl AgentDriver for AcpDriver {
                 next: Arc::new(AtomicU64::new(1)),
             };
             let waiting = permissions.waiting.clone();
+            let questions = permissions.clone();
             let turns = Turns::new(std::sync::Mutex::new(Transcript::new(&cwd)));
             let heard = turns.clone();
             let asked = turns.clone();
@@ -379,12 +382,13 @@ impl AgentDriver for AcpDriver {
                         // user here, or no further messages (cancel, chunks) get through.
                         let permissions = permissions.clone();
                         cx.spawn(async move {
-                            let outcome = decide(answer, permissions.active.subscribe(), run).await;
-                            let chosen = match &outcome {
-                                RequestPermissionOutcome::Selected(selected) => {
-                                    Some(selected.option_id.0.to_string())
-                                }
-                                _ => None,
+                            let turn = permissions.active.subscribe();
+                            let chosen = decide(answer, turn, run, responder.cancellation()).await;
+                            let outcome = match chosen.clone() {
+                                Some(option) => RequestPermissionOutcome::Selected(
+                                    SelectedPermissionOutcome::new(option),
+                                ),
+                                None => RequestPermissionOutcome::Cancelled,
                             };
                             let _ = permissions
                                 .events
@@ -393,6 +397,45 @@ impl AgentDriver for AcpDriver {
                             drop(waiting);
                             permissions.active.send_modify(|_| {});
                             responder.respond(RequestPermissionResponse::new(outcome))
+                        })
+                    },
+                    acp::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: CreateElicitationRequest, responder, cx| {
+                        let session = question::session(&req);
+                        let live = questions.active.borrow().as_ref().and_then(|turn| {
+                            (Some(&turn.session) == session && !turn.cancelled).then_some(turn.run)
+                        });
+                        let Some(run) = live else {
+                            return responder.respond(question::response(&[], None));
+                        };
+                        let asked = match question::read(req) {
+                            Ok(asked) => asked,
+                            Err(error) => return responder.respond_with_error(error),
+                        };
+                        let id = questions.next.fetch_add(1, Ordering::Relaxed);
+                        let (question, answer) =
+                            AgentQuestion::new(id, asked.message, asked.fields, asked.secret);
+                        let fields = question.fields.clone();
+                        let waiting = Waiting::enter(&questions.waiting);
+                        let _ = questions
+                            .events
+                            .send(Event::QuestionAsked(run, question))
+                            .await;
+                        // As above: the user must not hold up the event loop.
+                        let questions = questions.clone();
+                        cx.spawn(async move {
+                            let turn = questions.active.subscribe();
+                            let reply = decide(answer, turn, run, responder.cancellation()).await;
+                            let response = question::response(&fields, reply.as_ref());
+                            let _ = questions
+                                .events
+                                .send(Event::QuestionResolved(run, id, reply))
+                                .await;
+                            drop(waiting);
+                            questions.active.send_modify(|_| {});
+                            responder.respond(response)
                         })
                     },
                     acp::on_receive_request!(),

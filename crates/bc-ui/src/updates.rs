@@ -178,7 +178,7 @@ impl Workspace {
                 .turns
                 .iter()
                 .flat_map(|turn| &turn.permissions)
-                .filter(|asked| asked.live.is_some() && !asked.done)
+                .filter(|asked| (asked.live.is_some() || asked.form.is_some()) && !asked.done)
                 .count();
         }
         activity

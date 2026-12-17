@@ -58,7 +58,7 @@ impl News {
     /// `busy` is the chat before the event.
     pub(crate) fn of(event: &Event, busy: bool) -> Option<Self> {
         match event {
-            Event::PermissionRequested(..) => Some(Self::Waiting),
+            Event::PermissionRequested(..) | Event::QuestionAsked(..) => Some(Self::Waiting),
             Event::Finished(_, AgentOutcome::Completed) => Some(Self::Finished),
             Event::Finished(_, AgentOutcome::Failed) => Some(Self::Failed),
             Event::Disconnected(_) if busy => Some(Self::Failed),

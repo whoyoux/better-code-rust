@@ -176,6 +176,33 @@ messages! {
     show_whole(total) => { en: "Show all (lines: {total})", pl: "Pokaż całość (linie: {total})" }
     cancelled => { en: "Cancelled", pl: "Anulowano" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
+
+    // questions.rs
+    agent_question => { en: "The agent has a question", pl: "Agent ma pytanie" }
+    send_answer => { en: "Send answer", pl: "Wyślij odpowiedź" }
+    skip_question => { en: "Skip", pl: "Pomiń" }
+    skipped => { en: "Skipped", pl: "Pominięto" }
+    your_answer => { en: "Your answer", pl: "Twoja odpowiedź" }
+    own_answer => { en: "Your own answer or a note", pl: "Własna odpowiedź lub uwaga" }
+    question_no_secrets => {
+        en: "The answer goes to the agent and stays in the chat. Do not enter passwords or keys.",
+        pl: "Odpowiedź trafi do agenta i zostanie w rozmowie. Nie wpisuj haseł ani kluczy.",
+    }
+    question_secret => {
+        en: "The agent asks for a password or a key. Better Code does not pass those in a chat. Skip the question and set it up outside of the chat.",
+        pl: "Agent prosi o hasło lub klucz. Better Code nie przekazuje ich w rozmowie. Pomiń pytanie i ustaw je poza rozmową.",
+    }
+    whole_number => { en: "Enter a whole number", pl: "Wpisz liczbę całkowitą" }
+    number => { en: "Enter a number", pl: "Wpisz liczbę" }
+    number_between(kind, min, max) => { en: "{kind} from {min} to {max}", pl: "{kind} od {min} do {max}" }
+    number_from(kind, min) => { en: "{kind}, at least {min}", pl: "{kind}, co najmniej {min}" }
+    number_to(kind, max) => { en: "{kind}, at most {max}", pl: "{kind}, co najwyżej {max}" }
+    text_from(least) => { en: "Minimum length: {least} characters", pl: "Najmniejsza długość: {least} znaków" }
+    text_between(least, most) => {
+        en: "Allowed length: {least} to {most} characters",
+        pl: "Dozwolona długość: od {least} do {most} znaków",
+    }
+
     thinking => { en: "Thinking…", pl: "Myśli…" }
     arguments => { en: "Arguments", pl: "Argumenty" }
 

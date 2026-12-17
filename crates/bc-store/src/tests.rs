@@ -94,6 +94,16 @@ fn a_turn_round_trips_with_text_and_permissions() {
             id: 2,
             choice: None,
         },
+        Change::QuestionAsked {
+            run: RunId(10),
+            id: 3,
+            message: "Which cache?".into(),
+        },
+        Change::PermissionAnswered {
+            run: RunId(10),
+            id: 3,
+            choice: Some(("Redis".into(), true)),
+        },
         Change::FinishRun {
             run: RunId(10),
             status: RunStatus::Finished(AgentOutcome::Completed),
@@ -122,12 +132,21 @@ fn a_turn_round_trips_with_text_and_permissions() {
                 title: "cargo test".into(),
                 choice: Some(("Allow".into(), true)),
                 place: history[0].permissions[0].place,
+                question: false,
             },
             StoredPermission {
                 id: 2,
                 title: "rm -rf target".into(),
                 choice: None,
                 place: history[0].permissions[1].place,
+                question: false,
+            },
+            StoredPermission {
+                id: 3,
+                title: "Which cache?".into(),
+                choice: Some(("Redis".into(), true)),
+                place: history[0].permissions[2].place,
+                question: true,
             },
         ]
     );

@@ -254,6 +254,7 @@ impl Pump {
         let mut said = Said::default();
         let mut tools = Tools::default();
         let mut asked: HashMap<u64, PermissionRequest> = HashMap::new();
+        let mut questions: HashMap<u64, crate::question::AgentQuestion> = HashMap::new();
         // Thread settings to remember (agent session, mode, model, effort);
         // repeated with every stored prompt because a new thread only exists
         // from then on, and is gone again if its only prompt is withdrawn.
@@ -567,6 +568,26 @@ impl Pump {
                             }])
                             .await?;
                         }
+                        Event::QuestionAsked(run, question) if current(run) => {
+                            let mut changes = said.flush(*run);
+                            changes.push(Change::QuestionAsked {
+                                run: *run,
+                                id: question.id,
+                                message: question.message.clone(),
+                            });
+                            self.commit(changes).await?;
+                            questions.insert(question.id, question.clone());
+                        }
+                        Event::QuestionResolved(run, id, reply) if current(run) => {
+                            let question = questions.remove(id);
+                            let choice = question.zip(reply.as_ref());
+                            self.commit(vec![Change::PermissionAnswered {
+                                run: *run,
+                                id: *id,
+                                choice: choice.map(|(question, reply)| question.summary(reply)),
+                            }])
+                            .await?;
+                        }
                         Event::Finished(run, outcome) if current(run) => {
                             let status = RunStatus::Finished(*outcome);
                             let mut changes =
@@ -584,6 +605,7 @@ impl Pump {
                             active = None;
                             cancel_queued = None;
                             asked.clear();
+                            questions.clear();
                         }
                         Event::Disconnected(_) => {
                             if let Some(run) = active {

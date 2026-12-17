@@ -11,6 +11,7 @@ use bc_engine::{
     Attachment, Change, EngineHandle, Event, Launcher, MemoryStore, PauseReason, PermissionRequest,
     Picks, Place, Process, Profile, Queue, QueueReply, QueuedMessage, Ready, Session, SessionPlan,
     Setting, StateStore, StoredRun, ToolCall, ToolContent, ToolKind, ToolStatus, Workdir,
+    question::{AgentQuestion, Answer, Reply},
     usage::Cost,
 };
 use serde_json::{Value, json};
@@ -167,6 +168,7 @@ impl TestChat {
         assert_eq!(caps["fs"]["readTextFile"], true);
         assert_eq!(caps["fs"]["writeTextFile"], true);
         assert_eq!(caps["terminal"], true);
+        assert_eq!(caps["elicitation"], json!({"form": {}}));
         self.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,"agentCapabilities":capabilities}})).await;
         let new = self.read().await;
         assert_eq!(new["method"], "session/new");
@@ -453,6 +455,218 @@ async fn idle_watchdog_waits_for_the_user() {
     assert!(request.answer("allow"));
     assert_eq!(chat.read().await["id"], 99);
     assert!(matches!(chat.event().await, Event::PermissionResolved(..)));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+/// The form the Claude adapter sends for one question.
+fn one_question() -> Value {
+    json!({"type":"object","properties":{
+        "question_0":{"type":"string","title":"Cache","oneOf":[
+            {"const":"Redis","title":"Redis","description":"A server of its own"},
+            {"const":"Memory","title":"Memory"}]},
+        "question_0_custom":{"type":"string","title":"Other","description":"Type your own answer"}
+    }})
+}
+
+async fn elicit(chat: &mut TestChat, rpc: u64, session: &str, schema: Value) {
+    chat.send(
+        json!({"jsonrpc":"2.0","id":rpc,"method":"elicitation/create","params":{
+            "mode":"form","sessionId":session,"toolCallId":"tool","message":"Which cache?",
+            "requestedSchema":schema
+        }}),
+    )
+    .await;
+}
+
+async fn question(chat: &mut TestChat) -> AgentQuestion {
+    match chat.event().await {
+        Event::QuestionAsked(_, question) => question,
+        other => panic!("expected a question, got {other:?}"),
+    }
+}
+
+fn answers<const N: usize>(list: [(&str, Answer); N]) -> Reply {
+    Reply::Answers(list.map(|(id, a)| (id.to_owned(), a)).into())
+}
+
+#[tokio::test]
+async fn an_answer_reaches_the_agent_and_the_history() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    elicit(&mut chat, 99, "chat", one_question()).await;
+    let asked = question(&mut chat).await;
+    assert_eq!(asked.message, "Which cache?");
+    assert_eq!(
+        asked.fields.len(),
+        1,
+        "the custom answer belongs to the choice"
+    );
+    assert_eq!(asked.fields[0].own.as_deref(), Some("question_0_custom"));
+    let text = |text: &str| Answer::Text(text.into());
+    assert!(!asked.answer(answers([("question_0", text("Disk"))])));
+    assert!(asked.answer(answers([
+        ("question_0", text("Redis")),
+        ("question_0_custom", text("version 8")),
+    ])));
+    let reply = chat.read().await;
+    assert_eq!(reply["id"], 99);
+    assert_eq!(
+        reply["result"],
+        json!({"action":"accept","content":{"question_0":"Redis","question_0_custom":"version 8"}})
+    );
+    assert!(matches!(
+        chat.event().await,
+        Event::QuestionResolved(_, id, Some(Reply::Answers(_))) if id == asked.id
+    ));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let stored = &chat.stored().await[0].permissions[0];
+    assert!(stored.question);
+    assert_eq!(stored.title, "Which cache?");
+    assert_eq!(
+        stored.choice,
+        Some(("Cache: Redis, version 8".into(), true))
+    );
+}
+
+#[tokio::test]
+async fn every_kind_of_field_is_answered_in_the_order_of_the_required_ones() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    // As the Codex adapter sends it: the user's own words need the last option.
+    let schema = json!({"type":"object","required":["z_store","a_port"],"properties":{
+        "a_port":{"type":"integer","minimum":1,"maximum":65535,"default":8080},
+        "b_parts":{"type":"array","items":{"type":"string","enum":["api","web"]},"maxItems":2},
+        "c_ratio":{"type":"number"},
+        "d_tests":{"type":"boolean","title":"Tests"},
+        "e_later":{"type":"something new"},
+        "z_store":{"type":"string","title":"Where to keep it?","oneOf":[
+            {"const":"disk","title":"Disk"},
+            {"const":"None of the above","title":"None of the above"}]},
+        "z_store_note":{"type":"string","title":"Additional answer or note"}
+    }});
+    elicit(&mut chat, 99, "chat", schema).await;
+    let asked = question(&mut chat).await;
+    let ids: Vec<&str> = asked.fields.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["z_store", "a_port", "b_parts", "c_ratio", "d_tests"]);
+    assert!(asked.answer(answers([
+        ("z_store_note", Answer::Text("in memory".into())),
+        ("a_port", Answer::Whole(80)),
+        ("b_parts", Answer::Many(vec!["api".into(), "web".into()])),
+        ("c_ratio", Answer::Number(0.5)),
+        ("d_tests", Answer::Flag(false)),
+    ])));
+    assert_eq!(
+        chat.read().await["result"]["content"],
+        json!({"z_store":"None of the above","z_store_note":"in memory","a_port":80,
+            "b_parts":["api","web"],"c_ratio":0.5,"d_tests":false})
+    );
+    assert!(matches!(chat.event().await, Event::QuestionResolved(..)));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn a_skipped_question_is_declined_and_the_turn_goes_on() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    elicit(&mut chat, 7, "chat", one_question()).await;
+    assert!(question(&mut chat).await.answer(Reply::Skipped));
+    assert_eq!(chat.read().await["result"], json!({"action":"decline"}));
+    assert!(matches!(
+        chat.event().await,
+        Event::QuestionResolved(_, _, Some(Reply::Skipped))
+    ));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+    let stored = &chat.stored().await[0].permissions[0];
+    assert_eq!(stored.choice, Some((String::new(), false)));
+}
+
+#[tokio::test]
+async fn stop_cancels_an_open_question() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    elicit(&mut chat, 99, "chat", one_question()).await;
+    let asked = question(&mut chat).await;
+    chat.session.stop();
+    let messages = [chat.read().await, chat.read().await];
+    assert!(messages.iter().any(|m| m["method"] == "session/cancel"));
+    let reply = messages.iter().find(|m| m["id"] == 99).unwrap();
+    assert_eq!(reply["result"], json!({"action":"cancel"}));
+    assert!(matches!(
+        chat.event().await,
+        Event::QuestionResolved(_, _, None)
+    ));
+    assert!(!asked.answer(Reply::Skipped), "a late click reaches nobody");
+    elicit(&mut chat, 100, "chat", one_question()).await;
+    assert_eq!(chat.read().await["result"]["action"], "cancel");
+    finish_turn(&mut chat, &prompt, "cancelled", AgentOutcome::Cancelled).await;
+    assert_eq!(chat.stored().await[0].permissions[0].choice, None);
+}
+
+#[tokio::test]
+async fn the_agent_can_withdraw_what_it_asked() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let withdraw =
+        |id: u64| json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":id}});
+    elicit(&mut chat, 99, "chat", one_question()).await;
+    question(&mut chat).await;
+    chat.send(withdraw(99)).await;
+    assert_eq!(chat.read().await["result"]["action"], "cancel");
+    assert!(matches!(
+        chat.event().await,
+        Event::QuestionResolved(_, _, None)
+    ));
+    ask_permission(&mut chat, 100, "chat").await;
+    requested(&mut chat).await;
+    chat.send(withdraw(100)).await;
+    let reply = chat.read().await;
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert!(matches!(
+        chat.event().await,
+        Event::PermissionResolved(_, _, None)
+    ));
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn a_question_for_a_secret_shows_no_field_and_takes_no_answer() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let forms = [
+        json!({"db":{"type":"string","title":"Password?","_meta":{"codex":{"isSecret":true}}}}),
+        json!({"user":{"type":"string"},"api_key":{"type":"string"}}),
+    ];
+    for properties in forms {
+        let schema = json!({"type":"object","properties":properties});
+        elicit(&mut chat, 5, "chat", schema).await;
+        let asked = question(&mut chat).await;
+        assert!(asked.secret && asked.fields.is_empty());
+        assert!(!asked.answer(answers([("db", Answer::Text("x".into()))])));
+        assert!(asked.answer(Reply::Skipped));
+        assert_eq!(chat.read().await["result"], json!({"action":"decline"}));
+        assert!(matches!(chat.event().await, Event::QuestionResolved(..)));
+    }
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+}
+
+#[tokio::test]
+async fn questions_the_client_cannot_show_never_reach_the_user() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    elicit(&mut chat, 1, "not-this-chat", one_question()).await;
+    assert_eq!(chat.read().await["result"]["action"], "cancel");
+    chat.send(
+        json!({"jsonrpc":"2.0","id":2,"method":"elicitation/create","params":{
+            "mode":"url","sessionId":"chat","message":"Sign in","elicitationId":"e",
+            "url":"https://example.com"
+        }}),
+    )
+    .await;
+    assert_eq!(chat.read().await["result"]["action"], "cancel");
+    let unknown = json!({"type":"object","required":["a"],"properties":{"a":{"type":"later"}}});
+    elicit(&mut chat, 3, "chat", unknown).await;
+    assert_eq!(chat.read().await["error"]["code"], -32602);
+    assert!(chat.events.try_recv().is_err());
     finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
 }
 

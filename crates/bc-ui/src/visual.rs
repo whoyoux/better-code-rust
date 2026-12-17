@@ -94,6 +94,7 @@
 use super::*;
 use std::time::Duration;
 
+mod ask;
 mod changes;
 mod closing;
 mod code;
@@ -255,7 +256,7 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
                         .map(|(id, label, kind)| PermissionOption { id: id.into(), label: label.into(), kind })
                         .to_vec()
                 };
-                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), place: turn.here(), blocks: Vec::new(), options: Vec::new(), live: None, choice: Some(("Allow".into(), true)), done: true });
+                turn.permissions.push(Asked { id: 1, title: "cargo fmt --check".into(), place: turn.here(), blocks: Vec::new(), options: Vec::new(), live: None, choice: Some(("Allow".into(), true)), done: true, question: false, form: None });
                 let new_test = "#[test]\nfn adds() {\n    assert_eq!(add(2, 3), 5);\n}\n";
                 let proposed = bc_engine::ToolContent::Diff { path: "tests/add.rs".into(), old: None, new: new_test.into() };
                 turn.use_tool(tool("3", bc_engine::ToolKind::Edit, bc_engine::ToolStatus::Pending, "Write tests/add.rs", vec![proposed.clone()]));
@@ -468,6 +469,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_CUT") {
             cut::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_ASK") {
+            ask::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_NOTIFY") {

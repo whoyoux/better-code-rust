@@ -31,7 +31,7 @@ const quota = () => ({ pools: [{ poolId: "mock", meters: [
   { meterId: "short", window: "PT5H", usedPercent: 68, resetsAt: "2030-01-02T18:45:00Z" },
   { meterId: "week", window: "P7D", usedPercent: 34, resetsAt: "2030-01-05T07:30:00Z" },
 ] }] });
-let sessionId, word, pending, asked, turns = 0;
+let sessionId, word, pending, asked, form, turns = 0;
 // "Commands" in a prompt brings the second list, "No commands" an empty one.
 const commands = (list = [
   { name: "review", description: "Review the changes in the project", input: { hint: "branch or file" } },
@@ -49,6 +49,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (!method) return asked?.(result);
   switch (method) {
     case "initialize":
+      form = params.clientCapabilities?.elicitation?.form;
       return reply(id, { protocolVersion: 1, agentCapabilities: {
         loadSession: true, quota: {}, promptCapabilities: { image: !process.env.BC_MOCK_NO_IMAGES },
       } });
@@ -155,6 +156,48 @@ createInterface({ input: process.stdin }).on("line", line => {
             options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
           } });
         }, 10);
+        return;
+      }
+      // "Ask" asks two questions the way the Claude adapter does, "Ask for a
+      // key" wants a secret the way the Codex one does. Without the capability
+      // the agent goes on without an answer.
+      if (prompt.startsWith("Ask")) {
+        say("message", "Before I start, I need to know more.");
+        const done = answer => {
+          asked = undefined;
+          note("answer", JSON.stringify(answer));
+          // Stop: `session/cancel` ends the turn.
+          if (answer.action === "cancel") return;
+          pending = undefined;
+          say("message", answer.action === "accept" ? "Thanks, I will do it that way." : "I will choose myself.");
+          reply(id, { stopReason: "end_turn" });
+        };
+        if (!form) return done({ action: "unsupported" });
+        pending = id;
+        asked = done;
+        const option = (name, description) => ({ const: name, title: name, description });
+        const other = { type: "string", title: "Other", description: "Type your own answer (optional)." };
+        send({ id: "ask", method: "elicitation/create", params: { mode: "form", sessionId, ...(prompt === "Ask for a key" ? {
+          message: "Codex needs your input to continue.",
+          requestedSchema: { type: "object", required: ["key"], properties: {
+            key: { type: "string", title: "What is the API key of the test server?", _meta: { codex: { isSecret: true } } },
+          } },
+        } : {
+          message: "Please answer the following questions.",
+          requestedSchema: { type: "object", properties: {
+            question_0: { type: "string", title: "Cache", description: "Where should the cache live?", oneOf: [
+              option("Redis", "A server of its own. Survives a restart and can be shared."),
+              option("Memory", "The fastest, gone after a restart."),
+              option("SQLite", "A file next to the data."),
+            ] },
+            question_0_custom: other,
+            question_1: { type: "array", title: "Tests", description: "Which tests should I add?", items: { anyOf: [
+              option("Unit tests", "Only the cache itself."),
+              option("Integration tests", "The cache with a running server."),
+            ] } },
+            question_1_custom: other,
+          } },
+        }) } });
         return;
       }
       if (prompt === "Commands") commands([{ name: "deploy", description: "Only in the second list" }]);

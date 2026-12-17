@@ -25,6 +25,7 @@ mod live;
 mod menus;
 mod names;
 mod notices;
+mod questions;
 mod queue;
 mod settings;
 mod suggest;
@@ -346,18 +347,24 @@ struct Asked {
     /// Present while the agent waits; `None` for cards read from history.
     live: Option<PermissionRequest>,
     /// Label of the chosen option and whether it allowed the tool.
+    /// For a question, the answers and whether the user gave any.
     choice: Option<(String, bool)>,
     done: bool,
+    /// The agent asked a question, not for permission.
+    question: bool,
+    /// Present while that question waits.
+    form: Option<questions::Form>,
 }
 
 impl Asked {
     fn waiting(&self) -> bool {
-        self.live.is_some() && !self.done && self.choice.is_none()
+        (self.live.is_some() || self.form.is_some()) && !self.done && self.choice.is_none()
     }
 
     /// The agent has its answer; the tool's arguments go with the request.
     fn close(&mut self) {
         self.live = None;
+        self.form = None;
         self.done = true;
     }
 }
@@ -422,6 +429,8 @@ impl Turn {
                 live: None,
                 choice: p.choice,
                 done: true,
+                question: p.question,
+                form: None,
             })
             .collect();
         let cuts: std::collections::BTreeSet<usize> = std::iter::once(0)
@@ -506,6 +515,8 @@ impl Turn {
             live: Some(request),
             choice: None,
             done: false,
+            question: false,
+            form: None,
         });
     }
 
@@ -945,7 +956,11 @@ impl Chat {
             Event::Thought(_, id, text) => turn.think(id, &text, cx),
             Event::Tool(_, call) => turn.use_tool(call),
             Event::PermissionRequested(_, request) => turn.ask(request),
-            Event::PermissionResolved(_, id, _) => {
+            Event::QuestionAsked(_, question) => {
+                let place = turn.here();
+                turn.permissions.push(Asked::question(question, place));
+            }
+            Event::PermissionResolved(_, id, _) | Event::QuestionResolved(_, id, _) => {
                 if let Some(asked) = turn.permissions.iter_mut().find(|a| a.id == id) {
                     asked.close();
                 }

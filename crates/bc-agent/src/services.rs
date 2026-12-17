@@ -19,6 +19,8 @@ pub(super) fn capabilities() -> ClientCapabilities {
             .read_text_file(true)
             .write_text_file(true))
         .terminal(true)
+        // No `url`: signing in and secrets stay in the agent's own tools.
+        .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()))
 }
 
 /// Files the user attached to a message of this session. The agent may read
