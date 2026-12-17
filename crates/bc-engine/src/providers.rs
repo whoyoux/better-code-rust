@@ -57,10 +57,11 @@ impl Profile {
         matches!(self.id, "claude" | "codex")
     }
 
-    /// Kilo's child-process credential filtering is specific to the reviewed CLI.
+    /// Child-process credential filtering is specific to the reviewed CLIs.
     /// Recheck shell and MCP environments before allowing another version.
     pub fn supports_api_key_version(self, version: Option<&str>) -> bool {
         match self.api_key_env() {
+            Some("ANTHROPIC_API_KEY") => version == Some("0.117.1"),
             Some("KILO_CONFIG_CONTENT") => version == Some("7.8.32"),
             Some(_) => true,
             None => false,

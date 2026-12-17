@@ -130,6 +130,10 @@ const CODEX_CONFIG: &str = r#"{
     }}
 }"#;
 
+/// Kilo introduces references as additional directories.
+const INSTRUCTIONS_INTRO: &str = "This is not an additional directory. These are the instructions \
+    of the current project, from the files named below. Follow them.\n\n";
+
 #[derive(Debug)]
 pub(crate) struct AdapterKey {
     variable: &'static str,
@@ -144,17 +148,33 @@ impl AdapterKey {
         Ok(store.read(profile.id)?.map(|key| Self { variable, key }))
     }
 
-    fn apply(&self, command: &mut tokio::process::Command) {
+    /// The protection of this key also keeps `AGENTS.md` from the agent.
+    pub(crate) fn hides_project_instructions(&self) -> bool {
+        self.variable == "KILO_CONFIG_CONTENT"
+    }
+
+    fn apply(&self, command: &mut tokio::process::Command, instructions: Option<&str>) {
         if self.variable == "KILO_CONFIG_CONTENT" {
             // Kilo 7.8.32 strips inline config from shells and local MCP
             // servers, but passes KILO_API_KEY through to both. Pin the
             // endpoint and exclude project-defined providers and plugins.
-            // Kilo expands {env:...} and {file:...} before parsing JSON.
-            let key = serde_json::to_string(self.key.expose())
-                .expect("strings serialize to JSON")
-                .replace('{', "\\u007b");
+            // Kilo expands {env:...} and {file:...} in the raw JSON, so both
+            // values hide their braces from it.
+            let key = crate::instructions::json(self.key.expose());
+            // KILO_DISABLE_PROJECT_CONFIG also hides AGENTS.md. `instructions`
+            // takes only files and addresses, which Kilo reads again on every
+            // step. The description of a reference is the only text of this
+            // configuration that joins the prompt of every agent without
+            // replacing Kilo's own. The path is the project itself, which the
+            // agent may read anyway.
+            let references = instructions.map_or_else(String::new, |text| {
+                let text = crate::instructions::json(&format!("{INSTRUCTIONS_INTRO}{text}"));
+                format!(
+                    r#","references":{{"better-code-instructions":{{"path":".","hidden":true,"description":{text}}}}}"#
+                )
+            });
             let config = format!(
-                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}}}}"#
+                r#"{{"provider":{{"kilo":{{"options":{{"apiKey":{key},"baseURL":"https://api.kilo.ai/api/openrouter"}}}}}}{references}}}"#
             );
             command
                 .env_remove("KILO_BIN_PATH")
@@ -164,6 +184,15 @@ impl AdapterKey {
                 .env("KILO_DISABLE_PROJECT_CONFIG", "1")
                 .env(self.variable, config);
             return;
+        }
+        if self.variable == "ANTHROPIC_API_KEY" {
+            // Let Claude load project instructions, but keep routing under
+            // host control and credentials out of MCP and tool subprocesses.
+            command
+                .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
+                .env("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1")
+                .env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+                .env_remove("ANTHROPIC_AUTH_TOKEN");
         }
         if self.variable == "CODEX_API_KEY" {
             command
@@ -189,6 +218,7 @@ pub(crate) async fn adapter_key(profile: Profile) -> Result<Option<AdapterKey>, 
 pub(crate) fn spawn_adapter(
     mut command: CommandWrap,
     key: Option<&AdapterKey>,
+    instructions: Option<&str>,
 ) -> anyhow::Result<Box<dyn ChildWrapper>> {
     // getKiloUrlFromToken accepts URL-prefixed credentials that override
     // baseURL. Only ordinary keys for the official gateway are supported.
@@ -201,7 +231,7 @@ pub(crate) fn spawn_adapter(
     command
         .spawn_with(|cmd| {
             if let Some(key) = key {
-                key.apply(cmd);
+                key.apply(cmd, instructions);
             }
             cmd.spawn()
         })
