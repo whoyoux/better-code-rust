@@ -59,7 +59,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let chat = &self.chats[self.active];
-        if self.settings_open || !chat.started() {
+        if self.settings_open || !chat.started() || self.inside().is_some() {
             return;
         }
         let key = chat.key;
@@ -259,7 +259,7 @@ impl Workspace {
         }
     }
 
-    fn clear_find(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_find(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.find.take() else { return };
         if let Some(chat) = self.chats.iter_mut().find(|c| c.key == open.chat) {
             for number in open.turns {
@@ -277,7 +277,7 @@ impl Workspace {
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_find(cx);
-        self.input.update(cx, |s, cx| s.focus(window, cx));
+        self.focus_main(window, cx);
     }
 
     /// Above the conversation, so that it hides nothing in it.

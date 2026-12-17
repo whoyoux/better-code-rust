@@ -371,6 +371,13 @@ impl Pump {
                         }
                     }
                     Control::StopSubagent(id) => stops.push_back(id),
+                    Control::ReadSubagent(id) => {
+                        let read = children.read(&id).await.map_err(unsaved)?;
+                        let read = read.map_err(|error| format!("{error:#}"));
+                        if self.ui.send(Event::SubagentRead(id, read)).await.is_err() {
+                            return Ok(());
+                        }
+                    }
                 },
                 // The driver takes these during a turn too.
                 place = self.to_driver.reserve(), if !stops.is_empty() => {

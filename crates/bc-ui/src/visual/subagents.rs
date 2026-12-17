@@ -1,4 +1,5 @@
-//! `BC_UI_SUBAGENTS` shows the rows of subagents (THR-22a), with
+//! `BC_UI_SUBAGENTS` shows the rows of subagents (THR-22a; their
+//! conversations are in `visual/conversation.rs`), with
 //! `scripts/tests/mock-acp.cjs` as the Claude adapter: `working` while one
 //! works and one waits for permission, `folded` the same group folded with the
 //! keyboard, `done` after the permission was given with the keyboard,
@@ -20,8 +21,19 @@ fn rows(ws: &Workspace, ix: usize) -> Vec<Vec<(String, SubagentState)>> {
     groups.listed()
 }
 
+/// Presses a key and lets it go: buttons act only then.
+pub(super) fn press(name: &'static str, cx: &mut AsyncWindowContext) {
+    cx.update(|window, cx| {
+        key(name, window, cx);
+        let keystroke = Keystroke::parse(name).unwrap_or_else(|e| fail(e));
+        let up = gpui_kit::KeyUpEvent { keystroke };
+        window.dispatch_event(gpui_kit::PlatformInput::KeyUp(up), cx);
+    })
+    .unwrap_or_else(|e| fail(e));
+}
+
 /// Presses Tab until `there`, as a user without a mouse does.
-async fn tab_to(
+pub(super) async fn tab_to(
     what: &str,
     view: &Entity<Workspace>,
     there: impl Fn(&Workspace, &Window, &App) -> bool,
@@ -175,16 +187,6 @@ pub(super) fn drive(
                     chat.subagents.group(turn, 0).first_folded()
                 })
             };
-            let press = |name: &'static str, cx: &mut AsyncWindowContext| {
-                cx.update(|window, cx| {
-                    key(name, window, cx);
-                    // Buttons act when the key is let go.
-                    let keystroke = Keystroke::parse(name).unwrap_or_else(|e| fail(e));
-                    let up = gpui_kit::KeyUpEvent { keystroke };
-                    window.dispatch_event(gpui_kit::PlatformInput::KeyUp(up), cx);
-                })
-                .unwrap_or_else(|e| fail(e));
-            };
             match &*step {
                 "folded" => {
                     tab_to("the group", &view, header, cx).await;
@@ -196,8 +198,18 @@ pub(super) fn drive(
                     assert!(folded(cx));
                 }
                 "done" => {
-                    // The group, then the first button of the card.
+                    // The group, its subagents, then the first button of the card.
                     tab_to("the group", &view, header, cx).await;
+                    for name in ["Find the cause", "Write the tests", "Check the docs"] {
+                        press("tab", cx);
+                        let there = cx.update(|window, cx| {
+                            let ws = view.read(cx);
+                            let subagents = &ws.chats[ws.active].subagents;
+                            let id = subagents.named(name).expect("a subagent");
+                            subagents.row_focused(&id, window)
+                        });
+                        assert!(there.unwrap_or_else(|e| fail(e)), "Tab skips {name}");
+                    }
                     press("tab", cx);
                     press("enter", cx);
                     until(&free, cx).await;

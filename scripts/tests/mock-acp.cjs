@@ -69,9 +69,10 @@ createInterface({ input: process.stdin }).on("line", line => {
       if (!sessions()[sessionId]) throw Error("Unknown session");
       ({ word, turns, children = {} } = sessions()[sessionId]);
       // The saved subagents again, with what they answered.
-      for (const [child, { parent, title, said }] of subagents ? Object.entries(children) : []) {
+      for (const [child, { parent, title, said, retold }] of subagents ? Object.entries(children) : []) {
         childUpdate(parent ?? sessionId, { sessionUpdate: "subagent_update", sessionId: child, title });
-        if (said) childUpdate(child, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } });
+        const text = retold ?? said;
+        if (text) childUpdate(child, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
       }
       reply(id, options());
       return commands();
@@ -231,6 +232,94 @@ createInterface({ input: process.stdin }).on("line", line => {
         };
         send({ id: "ask", method: "session/request_permission", params: {
           sessionId: tests.child, toolCall: { toolCallId: "t1", title: "cargo test", kind: "execute", status: "pending" },
+          options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+        } });
+        return;
+      }
+      // "Inspect" starts one subagent with everything a conversation can have:
+      // a task, reasoning, tools, a change, text, a subagent of its own that
+      // goes on telling, and a permission that ends the work. After a load the
+      // agent tells its answer differently. "Inspect long" has BC_MOCK_STEPS
+      // steps behind it and goes on until it is stopped.
+      if (prompt.startsWith("Inspect") && subagents) {
+        say("message", "I will hand this over.");
+        const start = (parent, title, description, task) => {
+          const child = `child-${Object.keys(children).length + 1}`;
+          const from = parent ?? sessionId;
+          children[child] = { parent, title, said: "" };
+          const tell = (sessionUpdate, rest) => childUpdate(child, { sessionUpdate, ...rest });
+          const say = (kind, text) => {
+            if (kind === "message") children[child].said += text;
+            tell(`agent_${kind}_chunk`, { content: { type: "text", text } });
+          };
+          childUpdate(from, { sessionUpdate: "subagent_update", sessionId: child, title, description,
+            capabilities: { cancel: {} }, state: { state: "running" } });
+          childUpdate(from, { sessionUpdate: "tool_call", toolCallId: `spawn-${child}`, title: "spawn_agent", kind: "other",
+            status: "completed", content: [{ type: "session", sessionId: child }] });
+          tell("config_option_update", { configOptions: options().configOptions });
+          tell("session_message", { messageId: "task", senderSessionId: from, recipientSessionId: child,
+            content: [{ type: "text", text: task }] });
+          return { child, tell, say, end: stopReason => childUpdate(from, { sessionUpdate: "subagent_update", sessionId: child,
+            state: { state: "idle", stopReason } }) };
+        };
+        const total = start(undefined, "Fix the total", "Finds and fixes the wrong sum.",
+          "The order total is wrong when there is a discount.\n\nFind out why, fix it in src/order.rs and run the tests.");
+        const change = (id, name) => total.tell("tool_call", { toolCallId: id, title: `Edit ${name}`, kind: "edit", status: "completed",
+          content: [{ type: "diff", path: join(process.cwd(), name),
+            oldText: "pub fn total(order: &Order) -> u64 {\n    let sum = order.items.iter().map(|item| item.price).sum::<u64>();\n    sum - order.discount - order.discount\n}\n",
+            newText: "pub fn total(order: &Order) -> u64 {\n    let sum = order.items.iter().map(|item| item.price).sum::<u64>();\n    // The discount can be larger than the sum.\n    sum.saturating_sub(order.discount)\n}\n" }] });
+        pending = id;
+        let timer;
+        const close = stopReason => {
+          clearInterval(timer);
+          asked = stopChild = pending = undefined;
+          total.end(stopReason);
+          save();
+        };
+        if (prompt === "Inspect long") {
+          const steps = +(process.env.BC_MOCK_STEPS ?? 3000);
+          for (let step = 1; step <= steps; step++) {
+            total.say("thought", `Step ${step}: the next caller may depend on the old sum, so it has to be checked too.`);
+            if (step % 10) total.tell("tool_call", { toolCallId: `t${step}`, title: `rg -n total src/part_${step}.rs`, kind: "search",
+              status: "completed", content: [{ type: "content", content: { type: "text", text: `src/part_${step}.rs:${step}: total(&order)` } }] });
+            else change(`t${step}`, `src/part_${step}.rs`);
+            total.say("message", `**Step ${step}.** The caller in \`part_${step}.rs\` uses the fixed sum.${" It was right before only without a discount.".repeat(step % 5)}\n\n`);
+          }
+          let part = 0;
+          timer = setInterval(() => total.say("message", `Live paragraph ${++part}.\n\n`), 10);
+          stopChild = () => close("cancelled");
+          return;
+        }
+        total.say("thought", "**Where the sum comes from**\n\n`total` subtracts the discount, and ");
+        total.say("thought", "so does the caller. One of the two is wrong.");
+        total.tell("tool_call", { toolCallId: "t1", title: "rg -n total src", kind: "search", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "src/order.rs:12: pub fn total(order: &Order) -> u64 {\nsrc/cart.rs:40: total(&order)" } }] });
+        total.say("message", "The discount is subtracted **twice**. Before I change it, I will check whether that was on purpose.");
+        const history = start(total.child, "Read the history", "Looks through the commits.",
+          "Was the second subtraction added on purpose? Look through the commits of src/order.rs.");
+        history.say("thought", "The commit messages should say it.");
+        history.tell("tool_call", { toolCallId: "t1", title: "git log --oneline src/order.rs", kind: "execute", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "4f2c1aa Subtract the discount\n91be0d3 Count the total" } }] });
+        let commit = 0;
+        timer = setInterval(() => history.say("message", `Commit ${++commit} has nothing about it.\n\n`), 100);
+        change("t2", "src/order.rs");
+        total.say("message", "Now it is subtracted once:\n\n```rust\nsum.saturating_sub(order.discount)\n```\n\nThe tests come next.");
+        children[total.child].retold = "I subtract the discount once now, and all tests pass.";
+        stopChild = () => { history.end("cancelled"); close("cancelled"); };
+        asked = answer => {
+          if (answer.outcome.outcome === "cancelled") return;
+          clearInterval(timer);
+          history.say("message", "It was a mistake: nobody wanted it twice.");
+          history.end("end_turn");
+          total.tell("tool_call", { toolCallId: "t3", title: "cargo test --package orders", kind: "execute", status: "completed",
+            content: [{ type: "content", content: { type: "text", text: "test result: ok. 12 passed; 0 failed" } }] });
+          total.say("message", "All 12 tests pass. The history says that the second subtraction was a mistake.");
+          close("end_turn");
+          say("message", "The total is right now, also with a discount.");
+          reply(id, { stopReason: "end_turn" });
+        };
+        send({ id: "ask", method: "session/request_permission", params: {
+          sessionId: total.child, toolCall: { toolCallId: "t3", title: "cargo test --package orders", kind: "execute", status: "pending" },
           options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
         } });
         return;

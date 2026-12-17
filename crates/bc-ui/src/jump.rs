@@ -75,7 +75,7 @@ impl Workspace {
 
     fn close_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.jump = None;
-        self.input.update(cx, |s, cx| s.focus(window, cx));
+        self.focus_main(window, cx);
         cx.notify();
     }
 

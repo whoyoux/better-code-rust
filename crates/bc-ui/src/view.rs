@@ -1,7 +1,7 @@
 //! Layout modelled on T3 Code: black canvas, quiet sidebar grouped by project,
 //! right-aligned user bubbles, plain assistant text and a floating composer card.
 use super::*;
-use crate::activity::{permission_card, thought_row, tool_row};
+use crate::activity::{acts, permission_card, thought_row, tool_row};
 use crate::identity::{agent_label, agent_mark, model_mark, project_mark};
 use crate::queue::held_mark;
 use crate::theme::{Palette, palette};
@@ -413,6 +413,8 @@ impl Workspace {
     fn header(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let chat = &self.chats[self.active];
+        // The names of the subagents need the room.
+        let cramped = narrow && self.inside().is_some();
         let dot = if chat.error.is_some() {
             p.error
         } else if chat.waiting_for_user() {
@@ -440,26 +442,41 @@ impl Workspace {
                         (Some(path), Some(name)) => self.project_mark(path, &name, 18., cx),
                         _ => Icon::new(Glyph::MessageSquare).small().into_any_element(),
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(chat.folder_name().unwrap_or_else(|| t::no_project().into())),
-                    ),
+                    .when(!cramped, |s| {
+                        s.child(
+                            div().min_w_0().truncate().child(
+                                chat.folder_name().unwrap_or_else(|| t::no_project().into()),
+                            ),
+                        )
+                    }),
             )
-            .child(div().text_color(p.secondary_label).child("/"))
+            .when(!cramped, |s| {
+                s.child(div().text_color(p.secondary_label).child("/"))
+            })
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
+                    .id("chat-title")
+                    .map(|s| match self.inside() {
+                        None => s.font_weight(FontWeight::MEDIUM).text_color(p.text),
+                        Some(_) => s
+                            .cursor_pointer()
+                            .text_color(p.text_muted)
+                            .hover(|s| s.text_color(p.text))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_subagent(window, cx);
+                            })),
+                    })
                     .child(chat.title()),
             )
+            .children(self.subagent_crumbs(narrow, cx))
             .child(div().flex_1())
             // The composer names the model too.
             .when_some(
-                chat.model().filter(|_| !narrow).map(str::to_owned),
+                chat.model()
+                    .filter(|_| !narrow && self.inside().is_none())
+                    .map(str::to_owned),
                 |s, model| {
                     s.child(
                         h_flex()
@@ -480,7 +497,7 @@ impl Workspace {
                     )
                 },
             )
-            .when(chat.session.is_some(), |s| {
+            .when(chat.session.is_some() && !cramped, |s| {
                 s.child(
                     h_flex()
                         .flex_shrink_0()
@@ -1100,13 +1117,14 @@ impl Workspace {
                     Piece::Tool(i) => {
                         let id = (key * 1_000 + ix) * 1_000 + i;
                         let all = turn.shown_whole.contains(&id);
-                        let spot = (key, ix, i);
-                        tool_row(&turn.tools[i], spot, running, all, view.downgrade(), cx)
+                        let acts = acts(view.downgrade(), key, ix);
+                        tool_row(&turn.tools[i], (id, i), running, all, acts, cx)
                     }
                     Piece::Thought(i) => {
                         let live = running && newest == Some(piece);
-                        let spot = (key, ix, i);
-                        thought_row(&turn.thoughts[i], spot, live, view.downgrade(), cx)
+                        let id = (key * 1_000 + ix) * 1_000 + i;
+                        let acts = acts(view.downgrade(), key, ix);
+                        thought_row(&turn.thoughts[i], (id, i), live, acts, cx)
                     }
                     Piece::Asked(i) => {
                         let id = (key * 1_000 + ix) * 1_000 + 500 + i;
@@ -1365,21 +1383,30 @@ impl Render for Workspace {
         self.find_step(cx);
         self.read_around(cx);
         self.keep_place(cx);
+        self.read_subagents(cx);
         let available: f32 = window.viewport_size().width.into();
         let mut narrow = false;
-        let files = match self.files.clone() {
-            Some(panel) if self.files_open && !self.settings_open => {
-                let width = files::fit(self.files_width, available);
-                narrow = available - SIDEBAR - width < NARROW;
+        let width = files::fit(*self.side_width(), available);
+        let panel = match self.files.clone() {
+            Some(panel) if self.files_open && !self.settings_open && self.card().is_none() => {
                 let at_work = self.folders_at_work();
                 panel.update(cx, |panel, _| {
                     panel.width = width;
                     panel.branches.at_work = at_work;
                 });
-                Some(files::resizable(panel, width, cx))
+                Some(panel.into_any_element())
             }
             _ => None,
         };
+        let side = match self.settings_open {
+            true => None,
+            false => self.side_view(panel, cx),
+        };
+        let side = side.map(|side| {
+            narrow = available - SIDEBAR - width < NARROW;
+            files::resizable(side, width, cx)
+        });
+        let inside = self.inside().cloned();
         let terminal = self.terminal_dock(window, cx);
         let p = palette(cx).clone();
         let drop_color = p.row_hover;
@@ -1436,7 +1463,7 @@ impl Render for Workspace {
                 cx.listener(|this, event: &DragMoveEvent<files::Edge>, window, cx| {
                     let (from, width) = this.files_edge.taken;
                     let wanted = width + from - f32::from(event.event.position.x);
-                    this.files_width = files::fit(wanted, window.viewport_size().width.into());
+                    *this.side_width() = files::fit(wanted, window.viewport_size().width.into());
                     cx.notify();
                 }),
             )
@@ -1482,7 +1509,9 @@ impl Render for Workspace {
                                                 })
                                                 .on_drop(cx.listener(
                                                     |this, paths: &ExternalPaths, _, cx| {
-                                                        this.attach_files(paths.paths(), cx);
+                                                        if this.inside().is_none() {
+                                                            this.attach_files(paths.paths(), cx);
+                                                        }
                                                     },
                                                 ))
                                                 .child(self.header(narrow, cx))
@@ -1494,65 +1523,82 @@ impl Render for Workspace {
                                                     ))
                                                 })
                                                 .children(self.cut_banner(cx))
-                                                .when(empty, |s| {
-                                                    s.child(div().flex_1())
-                                                        .child(
-                                                            div()
-                                                                .mb_1()
-                                                                .text_size(px(26.))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .child(t::welcome()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .mb_6()
-                                                                .px_6()
-                                                                .text_center()
-                                                                .text_sm()
-                                                                .text_color(p.text_muted)
-                                                                .child(intro),
-                                                        )
-                                                        .when(setup, |s| {
-                                                            s.child(self.setup_choices(&p, cx))
+                                                .map(|s| match &inside {
+                                                    Some(id) => s.child(
+                                                        div().flex_1().min_h_0().w_full().child(
+                                                            self.subagent_conversation(
+                                                                id, true, cx,
+                                                            ),
+                                                        ),
+                                                    ),
+                                                    None => s
+                                                        .when(empty, |s| {
+                                                            s.child(div().flex_1())
+                                                                .child(
+                                                                    div()
+                                                                        .mb_1()
+                                                                        .text_size(px(26.))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .child(t::welcome()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .mb_6()
+                                                                        .px_6()
+                                                                        .text_center()
+                                                                        .text_sm()
+                                                                        .text_color(p.text_muted)
+                                                                        .child(intro),
+                                                                )
+                                                                .when(setup, |s| {
+                                                                    s.child(
+                                                                        self.setup_choices(&p, cx),
+                                                                    )
+                                                                })
                                                         })
-                                                })
-                                                .children(self.find_bar(cx))
-                                                .when(!empty, |s| match loading.clone() {
-                                                    Some(text) => s.child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .justify_center()
-                                                            .text_sm()
-                                                            .text_color(p.text_muted)
-                                                            .child(text),
-                                                    ),
-                                                    None => s.child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_h_0()
-                                                            .w_full()
-                                                            .child(self.transcript(cx)),
-                                                    ),
-                                                })
-                                                .when_some(error, |s, error| {
-                                                    s.child(self.banner(
-                                                        error,
-                                                        p.error_foreground,
-                                                        p.error.opacity(0.1),
-                                                    ))
-                                                })
-                                                .when(
-                                                    !self.provider_enabled(chat.profile.name),
-                                                    |s| s.child(self.disabled_notice(cx)),
-                                                )
-                                                .children(self.queue_card(cx))
-                                                .child(self.composer(cx))
-                                                .when(empty, |s| {
-                                                    s.child(div().flex_1()).child(div().flex_1())
+                                                        .children(self.find_bar(cx))
+                                                        .when(!empty, |s| match loading.clone() {
+                                                            Some(text) => s.child(
+                                                                v_flex()
+                                                                    .flex_1()
+                                                                    .justify_center()
+                                                                    .text_sm()
+                                                                    .text_color(p.text_muted)
+                                                                    .child(text),
+                                                            ),
+                                                            None => s.child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_h_0()
+                                                                    .w_full()
+                                                                    .child(self.transcript(cx)),
+                                                            ),
+                                                        })
+                                                        .when_some(error, |s, error| {
+                                                            s.child(self.banner(
+                                                                error,
+                                                                p.error_foreground,
+                                                                p.error.opacity(0.1),
+                                                            ))
+                                                        })
+                                                        .when(
+                                                            !self.provider_enabled(
+                                                                chat.profile.name,
+                                                            ),
+                                                            |s| s.child(self.disabled_notice(cx)),
+                                                        )
+                                                        .children(self.queue_card(cx))
+                                                        .child(self.composer(cx))
+                                                        .when(empty, |s| {
+                                                            s.child(div().flex_1())
+                                                                .child(div().flex_1())
+                                                        }),
                                                 })
                                                 .child(div().h(px(16.)).flex_shrink_0()),
                                         )
-                                        .children(files),
+                                        .children(side),
                                 )
                                 .children(terminal),
                         )

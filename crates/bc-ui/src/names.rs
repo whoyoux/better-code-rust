@@ -54,7 +54,7 @@ impl Workspace {
             }
             this.keep_name(cx);
             if enter {
-                this.input.update(cx, |s, cx| s.focus(window, cx));
+                this.focus_main(window, cx);
             }
         });
         input.update(cx, |s, cx| {
@@ -133,7 +133,7 @@ impl Workspace {
                 .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                     cx.stop_propagation();
                     this.renaming = None;
-                    this.input.update(cx, |s, cx| s.focus(window, cx));
+                    this.focus_main(window, cx);
                     cx.notify();
                 }))
                 // A click in the text does not open the chat.

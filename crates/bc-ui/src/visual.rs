@@ -71,6 +71,9 @@
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
+//! `BC_UI_CONVERSATION` opens conversations of subagents, see
+//! `visual/conversation.rs`.
+//!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
@@ -100,6 +103,7 @@ mod ask;
 mod changes;
 mod closing;
 mod code;
+mod conversation;
 mod cut;
 mod desktop;
 mod drafts;
@@ -501,6 +505,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_SUBAGENTS") {
             subagents::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Ok(step) = std::env::var("BC_UI_CONVERSATION") {
+            conversation::drive(view, step, output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_ASK") {

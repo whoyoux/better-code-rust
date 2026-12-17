@@ -1,7 +1,7 @@
 //! Only a summary of each child belongs in the parent transcript. Keep these
 //! across timeline page eviction, keyed by both the chat and child sessions.
 use super::*;
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
 use bc_engine::{
     Millis, StoredSubagent, Subagent, SubagentActivity, SubagentId, SubagentState, store::now,
     subagent::ANSWER_END,
@@ -15,6 +15,11 @@ use gpui_kit::component::{
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use std::cell::OnceCell;
 
+mod conversation;
+
+use conversation::Conversation;
+pub(super) use conversation::Side;
+
 #[derive(Default)]
 pub(super) struct Rows {
     rows: Vec<Row>,
@@ -23,6 +28,12 @@ pub(super) struct Rows {
     // the end of the saved conversation, not under each new prompt.
     boundary: Option<usize>,
     timer: Option<Task<()>>,
+    /// The conversations that are shown, and those on the way back from them.
+    open: Vec<Conversation>,
+    /// The one in the right panel.
+    card: Option<SubagentId>,
+    /// The one in place of the chat.
+    main: Option<SubagentId>,
 }
 
 struct Row {
@@ -37,6 +48,12 @@ struct Row {
     /// The group that begins with it is folded.
     folded: bool,
     focus: OnceCell<FocusHandle>,
+    /// Of the row itself, which opens its conversation.
+    open: OnceCell<FocusHandle>,
+    /// How much text it has said, if this window saw all of it.
+    said: Option<usize>,
+    /// How much its parent had said when it was started, if known.
+    under: Option<usize>,
 }
 
 enum Detail {
@@ -88,7 +105,14 @@ impl Row {
             place: None,
             folded: false,
             focus: OnceCell::new(),
+            open: OnceCell::new(),
+            said: None,
+            under: None,
         }
+    }
+
+    fn focus_open(&self, cx: &App) -> &FocusHandle {
+        self.open.get_or_init(|| cx.focus_handle().tab_stop(true))
     }
 
     fn name(&self) -> String {
@@ -138,6 +162,123 @@ impl Row {
             t::subagent_duration(seconds / 60, seconds % 60)
         }
     }
+
+    /// The icon, color and name of its state.
+    fn look(&self, chat: &Chat, p: &Palette) -> (Glyph, Hsla, &'static str) {
+        let info = &self.stored.info;
+        if let Some(waiting) = chat.waiting_child(&info.id) {
+            return (Glyph::CircleAlert, p.warning_foreground, waiting);
+        }
+        match info.state {
+            SubagentState::Running => (Glyph::LoaderCircle, p.accent, t::subagent_working()),
+            SubagentState::Waiting => (
+                Glyph::CircleAlert,
+                p.warning_foreground,
+                t::waiting_for_you(),
+            ),
+            SubagentState::Idle(Some(AgentOutcome::Completed)) => {
+                (Glyph::CircleCheck, p.success_foreground, t::subagent_done())
+            }
+            SubagentState::Idle(Some(AgentOutcome::Failed)) => {
+                (Glyph::X, p.error, t::problem_error())
+            }
+            SubagentState::Idle(Some(AgentOutcome::Cancelled)) => {
+                (Glyph::Ban, p.text_muted, t::subagent_stopped())
+            }
+            SubagentState::Idle(None) => (Glyph::Circle, p.text_muted, t::subagent_idle()),
+            SubagentState::Interrupted => (Glyph::Ban, p.text_muted, t::subagent_interrupted()),
+            SubagentState::Unconfirmed => (Glyph::Circle, p.text_muted, t::subagent_unconfirmed()),
+        }
+    }
+
+    /// A click or Enter opens the conversation beside the chat, with Cmd or
+    /// Ctrl in place of it.
+    fn render(
+        &self,
+        chat: &Chat,
+        indent: bool,
+        at: Millis,
+        view: WeakEntity<Workspace>,
+        cx: &App,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let info = &self.stored.info;
+        let (icon, color, status) = self.look(chat, p);
+        let key = chat.key;
+        let open = {
+            let id = info.id.clone();
+            move |main: bool, window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |ws, cx| {
+                    ws.open_subagent(key, id.clone(), main, window, cx);
+                });
+            }
+        };
+        let pressed = open.clone();
+        let failed = info.state == SubagentState::Idle(Some(AgentOutcome::Failed));
+        let shown = [&chat.subagents.card, &chat.subagents.main];
+        let shown = shown.into_iter().flatten().any(|id| *id == info.id);
+        h_flex()
+            .id(("subagent-row", key * 10_000 + self.number))
+            .role(Role::Button)
+            .aria_label(format!("{}, {status}", self.name()))
+            .track_focus(self.focus_open(cx))
+            .w_full()
+            .gap_2()
+            .px_1()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .text_sm()
+            .text_color(p.text)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.row_hover))
+            .when(shown, |s| s.bg(p.row_hover))
+            .focus_visible(|s| s.border_color(p.accent))
+            .when(indent, |s| s.pl_3())
+            .on_click(move |event, window, cx| {
+                open(event.modifiers().secondary(cx), window, cx);
+            })
+            // GPUI takes Enter for a click only without modifiers.
+            .on_key_down(move |event, window, cx| {
+                let stroke = &event.keystroke;
+                if stroke.key == "enter" && stroke.modifiers.secondary(cx) && !event.is_held {
+                    cx.stop_propagation();
+                    pressed(true, window, cx);
+                }
+            })
+            .child(Icon::new(icon).small().text_color(color))
+            .child(
+                div()
+                    .max_w(relative(0.30))
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.name()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if failed { p.error } else { p.text_muted })
+                    .child(self.detail()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(p.secondary_label)
+                    .child(self.duration(at)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(color)
+                    .child(status),
+            )
+            .into_any_element()
+    }
 }
 
 impl Rows {
@@ -162,7 +303,13 @@ impl Rows {
                 let number = self.rows.len() + 1;
                 self.index
                     .insert(row.stored.info.id.clone(), self.rows.len());
-                self.rows.push(Row { number, ..row });
+                let (said, under) = (None, None);
+                self.rows.push(Row {
+                    number,
+                    said,
+                    under,
+                    ..row
+                });
                 continue;
             };
             known.stored.update(row.stored.info, now());
@@ -190,7 +337,10 @@ impl Rows {
             row.stored.update(info, at);
             return false;
         }
-        self.insert(StoredSubagent::new(info, at));
+        let parent = info.parent.as_ref().and_then(|id| self.row(id));
+        let under = parent.and_then(|parent| parent.said);
+        let row = self.insert(StoredSubagent::new(info, at));
+        (row.said, row.under) = (Some(0), under);
         true
     }
 
@@ -203,6 +353,7 @@ impl Rows {
             SubagentActivity::Text(text) => {
                 // A pending replay read must not overwrite live output.
                 row.replayed = false;
+                row.said = row.said.map(|said| said + text.len());
                 let tail = &mut row.stored.answer_end;
                 tail.push_str(&text);
                 if let Some((at, _)) = tail.char_indices().rev().nth(ANSWER_END) {
@@ -217,7 +368,9 @@ impl Rows {
     pub(super) fn replayed(&mut self, id: &SubagentId) {
         if let Some(row) = self.get_mut(id) {
             row.replayed = true;
+            row.said = None;
         }
+        self.read_again(id);
     }
 
     // SubagentReplayed is an invalidation, not another stream of chunks.
@@ -262,6 +415,7 @@ impl Rows {
                 row.stored.ended_at.get_or_insert(at);
             }
         }
+        self.read_all_again();
     }
 
     /// The subagents that the main agent started in turn `ix`. Theirs belong
@@ -301,6 +455,7 @@ impl Chat {
     pub(super) fn announced(&mut self, info: Subagent, cx: &mut App) {
         let (id, run) = (info.id.clone(), info.run);
         let new = self.subagents.update(info, now());
+        self.subagents.show_started(&id, cx);
         let boundary = self.subagents.boundary;
         let Some(row) = self.subagents.get_mut(&id) else {
             return;
@@ -469,6 +624,7 @@ impl Groups<'_> {
         let folded = many && first.folded;
         let at = now();
         let p = palette(cx);
+        let open_view = view.clone();
         v_flex()
             .w_full()
             .gap_1()
@@ -506,84 +662,8 @@ impl Groups<'_> {
                 }))
             })
             .when(!folded, |s| {
-                s.children(rows.iter().map(|row| {
-                    let info = &row.stored.info;
-                    let (icon, color, status) = match chat.waiting_child(&info.id) {
-                        Some(waiting) => (Glyph::CircleAlert, p.warning_foreground, waiting),
-                        None => match info.state {
-                            SubagentState::Running => {
-                                (Glyph::LoaderCircle, p.accent, t::subagent_working())
-                            }
-                            SubagentState::Waiting => (
-                                Glyph::CircleAlert,
-                                p.warning_foreground,
-                                t::waiting_for_you(),
-                            ),
-                            SubagentState::Idle(Some(AgentOutcome::Completed)) => {
-                                (Glyph::CircleCheck, p.success_foreground, t::subagent_done())
-                            }
-                            SubagentState::Idle(Some(AgentOutcome::Failed)) => {
-                                (Glyph::X, p.error, t::problem_error())
-                            }
-                            SubagentState::Idle(Some(AgentOutcome::Cancelled)) => {
-                                (Glyph::Ban, p.text_muted, t::subagent_stopped())
-                            }
-                            SubagentState::Idle(None) => {
-                                (Glyph::Circle, p.text_muted, t::subagent_idle())
-                            }
-                            SubagentState::Interrupted => {
-                                (Glyph::Ban, p.text_muted, t::subagent_interrupted())
-                            }
-                            SubagentState::Unconfirmed => {
-                                (Glyph::Circle, p.text_muted, t::subagent_unconfirmed())
-                            }
-                        },
-                    };
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(p.text)
-                        .when(many, |s| s.pl_3())
-                        .child(Icon::new(icon).small().text_color(color))
-                        .child(
-                            div()
-                                .max_w(relative(0.30))
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(row.name()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(
-                                    if info.state == SubagentState::Idle(Some(AgentOutcome::Failed))
-                                    {
-                                        p.error
-                                    } else {
-                                        p.text_muted
-                                    },
-                                )
-                                .child(row.detail()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(p.secondary_label)
-                                .child(row.duration(at)),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(color)
-                                .child(status),
-                        )
-                }))
+                let view = open_view;
+                s.children((rows.iter()).map(|row| row.render(chat, many, at, view.clone(), cx)))
             })
             .into_any_element()
     }

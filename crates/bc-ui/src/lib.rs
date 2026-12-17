@@ -896,7 +896,11 @@ impl Chat {
         }
         match event {
             Event::Subagent(info) => return self.announced(info, cx),
-            Event::SubagentActivity(id, activity) => return self.subagents.activity(&id, activity),
+            Event::SubagentActivity(id, activity) => {
+                self.subagents.tell(&id, &activity, cx);
+                return self.subagents.activity(&id, activity);
+            }
+            Event::SubagentRead(id, read) => return self.subagents.read(&id, read, cx),
             Event::SubagentReplayed(id, _) => return self.subagents.replayed(&id),
             Event::SubagentPatched(..) => return,
             _ => {}
@@ -1012,14 +1016,25 @@ impl Chat {
             Event::Text(_, text) => turn.push_text(&text, cx),
             Event::Thought(_, id, text) => turn.think(id, &text, cx),
             Event::Tool(_, call) => turn.use_tool(call),
-            Event::PermissionRequested(_, request) => turn.ask(request),
-            Event::QuestionAsked(_, question) => {
+            Event::PermissionRequested(run, request) => {
+                if let Some(of) = &request.subagent {
+                    (self.subagents).asked(of, run, request.id, &request.title, false, cx);
+                }
+                turn.ask(request);
+            }
+            Event::QuestionAsked(run, question) => {
+                if let Some(of) = &question.subagent {
+                    (self.subagents).asked(of, run, question.id, &question.message, true, cx);
+                }
                 let place = turn.here();
                 turn.permissions.push(Asked::question(question, place));
             }
-            Event::PermissionResolved(_, id, _) | Event::QuestionResolved(_, id, _) => {
+            Event::PermissionResolved(run, id, _) | Event::QuestionResolved(run, id, _) => {
                 if let Some(asked) = turn.permissions.iter_mut().find(|a| a.id == id) {
                     asked.close();
+                    if let Some(of) = &asked.subagent {
+                        (self.subagents).answered(of, run, id, asked.choice.clone(), cx);
+                    }
                 }
             }
             Event::Disconnected(reason) => {
@@ -1053,6 +1068,7 @@ impl Chat {
             | Event::SubagentActivity(..)
             | Event::SubagentPatched(..)
             | Event::SubagentReplayed(..)
+            | Event::SubagentRead(..)
             | Event::ChangeFailed(..) => {}
         }
         self.remeasure(at, cx);
@@ -1102,6 +1118,7 @@ struct Workspace {
     /// The width the user chose; a small window shows less.
     files_width: f32,
     files_edge: files::EdgeDrag,
+    side: subagents::Side,
     terminal: terminal::Dock,
     /// The sidebar card, Settings → Updates and installing on quit.
     updates: updates::UpdatesUi,
@@ -1308,6 +1325,7 @@ impl Workspace {
                 .files_width
                 .map_or(files::WIDTH, |width| width as f32),
             files_edge: files::EdgeDrag::default(),
+            side: Default::default(),
             terminal: Default::default(),
             color_mode: startup.color_mode,
             notices: notices::Notices::new(startup.notifications, startup.save_notifications),
@@ -1331,7 +1349,7 @@ impl Workspace {
                             document.is_some_and(|document| document.open().is_some())
                         });
                     if !this.settings_open && !editing {
-                        this.input.update(cx, |s, cx| s.focus(window, cx));
+                        this.focus_main(window, cx);
                     }
                 }),
                 cx.observe_window_activation(window, |this, window, cx| {
@@ -1378,6 +1396,7 @@ impl Workspace {
         self.open_menu = None;
         self.chats[self.active].draft = self.input.read(cx).value().to_string();
         self.active = index;
+        self.chats[index].subagents.leave_main();
         // The open chat is always visible in the sidebar.
         self.collapsed.remove(&self.chats[index].project);
         self.load(index, cx);
@@ -1883,7 +1902,13 @@ impl Workspace {
     }
 
     fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        if self.files_open && self.card().is_some() {
+            // Behind the card: brought to the front first.
+            self.files_in_front();
+            return cx.notify();
+        }
         self.files_open = !self.files_open;
+        self.files_in_front();
         if !self.files_open
             && let Some(panel) = &self.files
         {
@@ -1956,6 +1981,7 @@ impl Workspace {
         let panel = cx.new(|cx| files::FilePanel::new(engine, root, window, cx));
         cx.subscribe(&panel, |this, panel, _: &files::Attention, cx| {
             this.files_open = true;
+            this.files_in_front();
             panel.update(cx, |panel, cx| panel.set_hidden(false, cx));
             this.settings.setup = None;
             this.settings_open = false;
@@ -2017,6 +2043,7 @@ impl Workspace {
         if !self.files_open {
             self.toggle_files(cx);
         }
+        self.files_in_front();
         self.sync_files(cx);
         let folder = self.chat_folder(&self.chats[self.active]);
         if let Some(panel) = &self.files {
@@ -2121,6 +2148,7 @@ impl Workspace {
                 picks: chat.picks.clone(),
             };
             let (session, mut events) = self.engine.connect(chat.thread, chat.profile, plan);
+            chat.subagents.connected();
             chat.session = Some(session);
             let key = chat.key;
             chat.listener = Some(cx.spawn(async move |this, cx| {
