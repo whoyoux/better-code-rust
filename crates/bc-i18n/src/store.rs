@@ -44,6 +44,7 @@ messages! {
         pl: "Nie udało się zrobić kopii bazy przed migracją ({version} → {schema}).",
     }
     unknown_turn => { en: "Unknown turn.", pl: "Nieznana tura." }
+    unknown_subagent => { en: "Unknown subagent.", pl: "Nieznany subagent." }
     final_state_required => {
         en: "The final state of a turn is required.",
         pl: "Stan końcowy tury jest wymagany.",

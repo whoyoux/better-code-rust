@@ -1,7 +1,8 @@
 //! AGT-17a: subagents as sessions of their own.
 use super::*;
 use bc_engine::{
-    Peer, Subagent, SubagentActivity as Activity, SubagentId, SubagentMessage, SubagentState,
+    Peer, Subagent, SubagentActivity as Activity, SubagentHistory, SubagentId, SubagentMessage,
+    SubagentState,
 };
 
 fn id(name: &str) -> SubagentId {
@@ -1348,4 +1349,177 @@ async fn what_is_added_after_the_turn_is_stored_before_it_is_shown() {
     let (store, thread) = (chat.store.clone(), chat.thread);
     drop(chat);
     assert_eq!(store.history(thread).await.unwrap()[0].answer, answer);
+}
+
+impl TestChat {
+    async fn history_of(&self, child: &str) -> SubagentHistory {
+        let history = self.engine.subagent_history(self.thread, id(child));
+        history.await.unwrap().expect("a stored subagent")
+    }
+}
+
+fn thought_by(text: &str) -> Value {
+    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}})
+}
+
+/// AGT-17b: the agent replays everything, and the store has it already.
+#[tokio::test]
+async fn a_loaded_subagent_goes_on_where_it_was_without_duplicates() {
+    let mut chat = TestChat::new();
+    let prompt = start_turn(&mut chat).await;
+    let run = chat.session.current().unwrap().id;
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"tool","title":"Run",
+        "kind":"execute","status":"in_progress"});
+    chat.started("chat", "a").await;
+    chat.started("a", "a1").await;
+    let before = [message("Find the bug"), thought_by("Hm"), call.clone()];
+    for update in &before {
+        chat.update("a", update.clone()).await;
+        chat.activity("a").await;
+    }
+    chat.say("a", "Found.").await;
+    chat.activity("a").await;
+    ask_permission(&mut chat, 5, "a").await;
+    chat.activity("a").await;
+    assert!(requested(&mut chat).await.answer("allow"));
+    chat.outcome(5).await;
+    chat.event().await;
+    elicit(&mut chat, 6, "a", one_question()).await;
+    let reply = answers([("question_0", Answer::Text("Redis".into()))]);
+    assert!(question(&mut chat).await.answer(reply));
+    chat.read().await;
+    chat.event().await;
+    // A secret is asked for, never given and so never stored.
+    let secret = json!({"type":"object","properties":{
+        "api_key":{"type":"string","title":"API key"}}});
+    elicit(&mut chat, 7, "a", secret).await;
+    let asked = question(&mut chat).await;
+    assert!(asked.secret);
+    ask_permission(&mut chat, 8, "a").await;
+    let lost = requested(&mut chat).await;
+    chat.ended("a", "a1", "end_turn").await;
+    let (store, thread) = (chat.store.clone(), chat.thread);
+    drop((chat, prompt));
+
+    let mut chat = TestChat::open(store, thread, Some("chat"), Picks::default());
+    init_with(&mut chat, true).await;
+    let load = chat.read().await;
+    let old = chat.history_of("a").await;
+    assert_eq!(old.subagent.info.state, SubagentState::Interrupted);
+    assert!(!lost.answer("allow"), "nobody waits for it");
+    for (parent, child) in [("chat", "a"), ("a", "a1")] {
+        chat.report(parent, child, json!({"state":{"state":"running"}}))
+            .await;
+    }
+    for update in before {
+        chat.update("a", update).await;
+    }
+    chat.say("a", "Found.").await;
+    chat.send(json!({"jsonrpc":"2.0","id":load["id"],"result":{}}))
+        .await;
+    for _ in 0..2 {
+        assert_eq!(chat.subagent().await.state, SubagentState::Unconfirmed);
+    }
+    assert!(ready(&mut chat).await.resumed);
+    assert_eq!(chat.history_of("a").await, old, "the replay added nothing");
+    assert_eq!(old.answer, "Found.");
+    assert_eq!(old.subagent.info.run, Some(run));
+    assert_eq!(old.messages.len(), 1);
+    assert_eq!((old.thoughts.len(), old.tools.len()), (1, 1));
+    assert_eq!(old.tools[0].call.status, ToolStatus::Failed);
+    let choices = old.requests.iter().map(|r| r.request.choice.clone());
+    assert_eq!(
+        choices.collect::<Vec<_>>(),
+        [
+            Some(("Allow".into(), true)),
+            Some(("Cache: Redis".into(), true)),
+            None,
+            None
+        ]
+    );
+    let known = chat.engine.subagents(thread).await.unwrap();
+    let known: Vec<_> = known.into_iter().map(|known| known.info).collect();
+    assert_eq!(known.len(), 2);
+    assert_eq!(known[1].parent, Some(id("a")));
+    assert_eq!(known[1].state, idle(AgentOutcome::Completed));
+    assert!(known.iter().all(|known| !known.can_stop));
+
+    // New work continues the same conversation.
+    chat.session.send("go on".into()).unwrap();
+    let prompt = chat.prompted("go on").await;
+    chat.started("chat", "a").await;
+    chat.update("a", thought_by("Now")).await;
+    assert_eq!(
+        chat.activity("a").await,
+        Activity::Thought(1, "Now".into()),
+        "a new block"
+    );
+    chat.say("a", "Fixed").await;
+    assert_eq!(
+        chat.activity("a").await,
+        Activity::Text("\n\nFixed".into()),
+        "a new paragraph"
+    );
+    chat.say("a", " it.").await;
+    chat.activity("a").await;
+    // Both name only what changed.
+    let more = json!({"sessionUpdate":"session_message_chunk","messageId":"task",
+        "content":{"type":"text","text":" and fix it"}});
+    chat.update("a", more).await;
+    chat.activity("a").await;
+    let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"tool",
+        "status":"completed"});
+    chat.update("a", done).await;
+    chat.activity("a").await;
+    ask_permission(&mut chat, 5, "a").await;
+    chat.activity("a").await;
+    let again = requested(&mut chat).await;
+    assert_eq!(again.id, old.requests[0].request.id, "numbers begin again");
+    assert!(again.answer("reject"));
+    chat.outcome(5).await;
+    chat.event().await;
+    chat.ended("chat", "a", "end_turn").await;
+    finish_turn(&mut chat, &prompt, "end_turn", AgentOutcome::Completed).await;
+
+    let new = chat.history_of("a").await;
+    assert_eq!(new.answer, "Found.\n\nFixed it.");
+    assert_eq!(new.messages.len(), 1);
+    assert_eq!(new.messages[0].message.text, "Find the bug and fix it");
+    assert_eq!(new.messages[0].message.peer, Some(Peer::Main));
+    assert_eq!(new.messages[0].place, old.messages[0].place);
+    assert_eq!(new.thoughts[0], old.thoughts[0]);
+    assert_eq!(new.thoughts.len(), 2);
+    assert_eq!(new.tools.len(), 1);
+    assert_eq!(new.tools[0].place, old.tools[0].place);
+    assert_eq!(new.tools[0].call.status, ToolStatus::Done);
+    assert_eq!(new.tools[0].call.title, "Run `cargo test`");
+    assert_eq!(new.requests.len(), 5);
+    assert_eq!(new.requests[..4], old.requests[..]);
+    assert_eq!(
+        new.requests[4].request.choice,
+        Some(("Reject".into(), false))
+    );
+    assert_eq!(new.subagent.info.run, Some(run), "where it was started");
+    assert_eq!(new.subagent.info.state, idle(AgentOutcome::Completed));
+}
+
+/// The application goes on, so no restart is there to notice it.
+#[tokio::test]
+async fn a_lost_agent_leaves_its_subagents_interrupted() {
+    let mut chat = TestChat::new();
+    start_turn(&mut chat).await;
+    chat.started("chat", "a").await;
+    chat.started("chat", "b").await;
+    chat.ended("chat", "b", "cancelled").await;
+    chat.say("a", "Half").await;
+    chat.activity("a").await;
+    let (gone, _) = tokio::io::duplex(1);
+    chat.peer = BufReader::new(gone);
+    while !matches!(chat.event().await, Event::Disconnected(_)) {}
+    let a = chat.history_of("a").await;
+    assert_eq!(a.answer, "Half");
+    assert_eq!(a.subagent.info.state, SubagentState::Interrupted);
+    let b = chat.history_of("b").await.subagent;
+    assert_eq!(b.info.state, idle(AgentOutcome::Cancelled));
+    assert!(b.started_at <= b.ended_at && b.ended_at.is_some());
 }

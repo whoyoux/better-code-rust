@@ -1,6 +1,7 @@
 //! Sessions, turns and their persistence. The UI never drives a process or protocol directly.
 pub mod attachments;
 pub mod checkpoints;
+mod children;
 pub mod defaults;
 pub mod error;
 pub mod files;
@@ -68,7 +69,10 @@ pub use store::{
     Change, ChoiceName, ColorMode, Draft, MemoryStore, Millis, ModelCatalog, ModelPreference,
     StateStore, StoredPermission, StoredRun, StoredThought, StoredTool, ThreadInfo, UnsavedFile,
 };
-pub use subagent::{Peer, Subagent, SubagentActivity, SubagentId, SubagentMessage, SubagentState};
+pub use subagent::{
+    Peer, StoredMessage, StoredSubagent, Subagent, SubagentActivity, SubagentEntry,
+    SubagentHistory, SubagentId, SubagentMessage, SubagentRequest, SubagentState,
+};
 pub use terminal::{Terminal, Terminals};
 pub use tools::{Place, ToolCall, ToolContent, ToolKind, ToolStatus};
 pub use updates::{
@@ -729,6 +733,21 @@ impl EngineHandle {
         span: store::Span,
     ) -> BoxFuture<'static, Result<store::HistoryPage>> {
         self.on_runtime(self.store.history_page(thread, span))
+    }
+
+    /// The subagents of a thread, each after the one that started it. While
+    /// they work, what the store has is up to half a second old.
+    pub fn subagents(&self, thread: ThreadId) -> BoxFuture<'static, Result<Vec<StoredSubagent>>> {
+        self.on_runtime(self.store.subagents(thread))
+    }
+
+    /// The conversation of one subagent, `None` if it is unknown.
+    pub fn subagent_history(
+        &self,
+        thread: ThreadId,
+        subagent: SubagentId,
+    ) -> BoxFuture<'static, Result<Option<SubagentHistory>>> {
+        self.on_runtime(self.store.subagent_history(thread, subagent))
     }
 
     /// What the user wrote last in a thread, the newest first.
