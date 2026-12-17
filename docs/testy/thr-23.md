@@ -23,4 +23,4 @@
 
 ## Nie sprawdzono
 
-Prawdziwego banera i kliknięcia na macOS: wymagają paczki z Developer ID i zgody użytkownika w systemie. Windows na urządzeniu.
+Prawdziwego banera i kliknięcia na macOS: wymagają paczki z Developer ID i zgody użytkownika w systemie. Baner i kliknięcie na Windows sprawdziła później [WIN-03](windows-03.md).

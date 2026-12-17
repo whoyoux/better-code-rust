@@ -53,7 +53,7 @@ Próby też wymagały zmian, bo część działała tylko na macOS: `TERMINAL` i
 
 ## Błędy niepoprawione w tej próbie
 
-Oba poprawił później koordynator w `5a489ec`. Na Windows w oknie ich nie powtórzono.
+Oba poprawił później koordynator w `5a489ec`. Na Windows potwierdziła je próba [WIN-03](windows-03.md).
 
 1. **Ctrl+K, Ctrl+N, Ctrl+O, Ctrl+F i Ctrl+S w terminalu działają na okno, a nie na powłokę.**
    - Kroki: otwórz terminal, naciśnij Ctrl+K. Wynik: otwiera się wyszukiwanie rozmów. Oczekiwanie: klawisz trafia do powłoki, jak zakłada lista `NoAction` w `terminal::install`.
