@@ -2,7 +2,7 @@
 
 Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c10`, 16 grudnia 2026 r. (zadanie M1). To przegląd kodu i testów. Próby na urządzeniach opisują raporty w [testy/](testy/).
 
-**Wynik z 16 grudnia.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem. Po aktualizacji tabeli 17 grudnia pozostały cztery częściowe pozycje (AGT-26, CMP-01, CMP-06 i SET-01).
+**Wynik z 16 grudnia.** Z 57 pozycji P0 47 działa w zakresie P0, a 10 działa częściowo. Braki są wolnymi zadaniami w [stanie prac](STAN-PRAC.md#zadania-do-przekazania-równolegle). AGT-10 i TML-12 mają w P0 tylko zgody, więc pytania agenta (AGT-10b) są osobnym zadaniem. Po aktualizacji tabeli 17 grudnia pozostały trzy częściowe pozycje (AGT-26, CMP-06 i SET-01).
 
 | Pozycja | Stan | Kod | Brakuje |
 |---|---|---|---|
@@ -26,7 +26,7 @@ Porównanie [planu](T3-FUNKCJE-I-ARCHITEKTURA-RUST.md) z kodem na rewizji `5953c
 | TML-07, TML-09, TML-10 · narzędzia i różnice | Gotowe | [activity.rs](../crates/bc-ui/src/activity.rs), [transcript.rs](../crates/bc-agent/src/transcript.rs) | |
 | TML-08 · wyjście polecenia na żywo | Gotowe | [transcript.rs](../crates/bc-agent/src/transcript.rs) | Wyjście przysyła agent. Zapisujemy najwyżej 16 KiB z bloku. |
 | TML-12 · karty zgód | Gotowe | [activity.rs](../crates/bc-ui/src/activity.rs) | |
-| CMP-01 · pole wiadomości | Częściowo | [view.rs](../crates/bc-ui/src/view.rs) | Limit 120 tys. znaków: CMP-01b. |
+| CMP-01 · pole wiadomości | Gotowe | [view.rs](../crates/bc-ui/src/view.rs) | Limit 120 tys. znaków `7268ab2`. |
 | CMP-04 · załączniki | Gotowe | [attachments.rs](../crates/bc-ui/src/attachments.rs) | |
 | CMP-06 · pasek pod wiadomością | Częściowo | [view.rs](../crates/bc-ui/src/view.rs) | Gałąź jest tylko w panelu plików: CMP-06b. |
 | CMP-07 · kolejka | Gotowe | [queue.rs](../crates/bc-ui/src/queue.rs) | |
