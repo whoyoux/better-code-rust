@@ -61,6 +61,8 @@
 //! `BC_UI_TRUST` asks about a new folder, see `visual/trust.rs`. Every other
 //! try trusts the folder in `BC_UI_FILES`.
 //!
+//! `BC_UI_LIVE` edits the settings and themes, see `visual/live.rs`.
+//!
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
@@ -98,6 +100,7 @@ mod drafts;
 mod edge;
 mod edit;
 mod hints;
+mod live;
 mod long;
 mod names;
 mod pdf;
@@ -465,6 +468,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if let Ok(step) = std::env::var("BC_UI_TRUST") {
             trust::drive(view, step, output, window, cx);
+            return;
+        }
+        if let Some(config) = std::env::var_os("BC_UI_LIVE") {
+            live::drive(view, config.into(), output, window, cx);
             return;
         }
         if let Ok(step) = std::env::var("BC_UI_CLOSING") {

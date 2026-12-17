@@ -89,10 +89,11 @@ pub(crate) struct Settings {
     pub(crate) desktop: crate::desktop::DesktopUi,
     /// Problems from the last save or reload.
     pub(crate) theme_problems: Vec<String>,
+    pub(crate) live: crate::live::Live,
     /// The theme loaded from VS Code a moment ago.
     pub(crate) theme_loaded: Option<String>,
     /// A running save or reload; clicks on themes wait for it.
-    theme_task: Option<Task<()>>,
+    pub(crate) theme_task: Option<Task<()>>,
 }
 
 impl Settings {
@@ -152,6 +153,7 @@ impl Settings {
             theme_problems: Vec::new(),
             theme_loaded: None,
             theme_task: None,
+            live: Default::default(),
         }
     }
 
@@ -959,35 +961,11 @@ impl Workspace {
                     if let Err(error) = saved {
                         this.settings.theme_problems = vec![t::theme_choice_not_saved(&error)];
                     }
+                    this.settings_freed(cx);
                     cx.notify();
                 });
             }));
         }
-        cx.notify();
-    }
-
-    /// Reads `settings.json` and the theme files again. What is broken is
-    /// listed on the page and keeps its previous colors.
-    pub(crate) fn reload_themes(&mut self, cx: &mut Context<Self>) {
-        let Some(files) = self.settings.themes.clone() else {
-            return;
-        };
-        if self.settings.theme_task.is_some() {
-            return;
-        }
-        let current = theme::store(cx).clone();
-        self.settings.theme_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { files.reload(current) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.settings.theme_task = None;
-                theme::replace(result.themes, cx);
-                this.settings.theme_problems = result.problems;
-                this.settings.theme_loaded = None;
-                cx.notify();
-            });
-        }));
         cx.notify();
     }
 
@@ -1049,6 +1027,7 @@ impl Workspace {
                     }
                     Err(error) => this.settings.theme_problems = vec![error],
                 }
+                this.settings_freed(cx);
                 cx.notify();
             });
         }));
@@ -1101,7 +1080,7 @@ impl Workspace {
                                 .icon(Icon::new(Glyph::RefreshCw))
                                 .label(t::reload())
                                 .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.reload_themes(cx))),
+                                .on_click(cx.listener(|this, _, w, cx| this.read_settings(w, cx))),
                         )
                     }),
             )

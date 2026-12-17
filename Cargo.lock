@@ -830,6 +830,7 @@ dependencies = [
  "bc-ui",
  "embed-resource",
  "futures",
+ "notify",
  "serde_json",
  "tempfile",
  "tokio",

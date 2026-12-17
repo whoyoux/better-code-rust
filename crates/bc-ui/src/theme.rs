@@ -59,8 +59,17 @@ impl Global for Themes {}
 /// The result of reading the theme files again.
 pub struct Reloaded {
     pub themes: ThemeStore,
-    /// Polish messages naming the file and field, shown in Settings.
+    /// Messages naming the file and field, shown in Settings.
     pub problems: Vec<String>,
+    /// The other settings in the file. `None` keeps the one in effect.
+    pub language: Option<bc_i18n::Lang>,
+    pub update_mode: Option<bc_engine::UpdateMode>,
+}
+
+/// Changes of the settings and theme files, for as long as it is kept.
+pub struct Watching {
+    pub changes: futures::channel::mpsc::UnboundedReceiver<()>,
+    pub _guard: Box<dyn std::any::Any + Send>,
 }
 
 /// A theme of VS Code that was saved and chosen.
@@ -76,6 +85,8 @@ pub trait ThemeFiles: Send + Sync {
     /// Reads `settings.json` and the theme files again, starting from
     /// `current`. What is broken is reported and keeps its last good palette.
     fn reload(&self, current: ThemeStore) -> Reloaded;
+    /// Tells when to reload. `None` when the system cannot tell.
+    fn watch(&self) -> Option<Watching>;
     /// Stores the theme chosen for one appearance, keeping other settings.
     fn save(&self, appearance: Appearance, id: &str) -> Result<(), String>;
     /// Reads a VS Code theme, saves it as one of ours and chooses it. On error

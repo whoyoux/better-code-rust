@@ -21,6 +21,7 @@ mod identity;
 mod jump;
 mod language;
 mod languages;
+mod live;
 mod menus;
 mod names;
 mod queue;
@@ -31,7 +32,7 @@ mod theme;
 mod timeline;
 pub use desktop::{DesktopOffer, DesktopShortcut};
 pub use language::SaveLanguage;
-pub use theme::{ImportedTheme, Reloaded, ThemeFiles};
+pub use theme::{ImportedTheme, Reloaded, ThemeFiles, Watching};
 mod trust;
 mod unsaved;
 mod updates;
@@ -104,6 +105,8 @@ pub struct Startup {
     /// Saves the theme choice and reloads theme files; `None` keeps the
     /// choice for this session only.
     pub theme_files: Option<std::sync::Arc<dyn ThemeFiles>>,
+    /// The part of `warning` that a correct settings file takes back.
+    pub settings_problem: Option<String>,
     /// Saves the language; `None` keeps the choice for this session only.
     pub save_language: Option<SaveLanguage>,
     /// The folder Settings → General opens.
@@ -1264,6 +1267,7 @@ impl Workspace {
                 cx.on_release(|this, cx| this.keep_drafts(cx)),
             ],
         };
+        this.follow_settings(startup.settings_problem, window, cx);
         this.recover(unsaved, window, cx);
         this.find_cuts(cx);
         this

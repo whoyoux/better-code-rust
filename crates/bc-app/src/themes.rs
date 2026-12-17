@@ -2,12 +2,14 @@
 //! the choice among them in `settings.json`.
 use crate::settings::{self, MAX_FILE_BYTES, Settings, read_up_to, write};
 use anyhow::{Context, Result, ensure};
+use bc_engine::error;
 use bc_i18n::app as t;
-use bc_theme::{Appearance, Source, ThemeStore, vscode};
-use bc_ui::{ImportedTheme, Reloaded, ThemeFiles};
+use bc_theme::{Appearance, BUILTIN_DARK, BUILTIN_LIGHT, Source, ThemeStore, vscode};
+use bc_ui::{ImportedTheme, Reloaded, ThemeFiles, Watching};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 const MAX_THEMES: usize = 128;
 /// The largest theme of VS Code has about 100 KB.
@@ -152,7 +154,8 @@ fn collect_sources(config: &Path) -> (Vec<Source>, Vec<String>, bool) {
 /// a theme is chosen; otherwise Settings → Appearance reports it on reload.
 pub fn load(config: &Path, settings: &Settings) -> (ThemeStore, Vec<String>) {
     let (themes, mut problems) = apply(config, settings, ThemeStore::new());
-    if settings.dark.is_none() && settings.light.is_none() {
+    let chosen = |id: &Option<String>, builtin| id.as_deref().is_some_and(|id| id != builtin);
+    if !chosen(&settings.dark, BUILTIN_DARK) && !chosen(&settings.light, BUILTIN_LIGHT) {
         problems.clear();
     }
     (themes, problems)
@@ -160,23 +163,19 @@ pub fn load(config: &Path, settings: &Settings) -> (ThemeStore, Vec<String>) {
 
 /// Applies `settings.json` and the theme files to `current`. Whatever is
 /// broken is reported, and the last good palette and selection stay.
-pub fn reload(config: &Path, current: ThemeStore) -> (ThemeStore, Vec<String>) {
-    match settings::read(config) {
-        Ok(settings) => {
-            let (themes, mut problems) = apply(config, &settings, current);
-            problems.extend(settings.problems);
-            (themes, problems)
-        }
-        Err(error) => {
-            // The theme files do not depend on it.
-            let mut themes = current;
-            let (files, mut problems, readable) = collect_sources(config);
-            if readable {
-                problems.extend(themes.reload(files).iter().map(ToString::to_string));
-            }
-            problems.push(format!("{error:#}"));
-            (themes, problems)
-        }
+pub fn reload(config: &Path, current: ThemeStore) -> Reloaded {
+    // The theme files do not depend on a settings file that cannot be read.
+    let settings = settings::read(config).unwrap_or_else(|error| Settings {
+        problems: vec![format!("{error:#}")],
+        ..Settings::default()
+    });
+    let (themes, mut problems) = apply(config, &settings, current);
+    problems.extend(settings.problems);
+    Reloaded {
+        themes,
+        problems,
+        language: settings.language,
+        update_mode: settings.update_mode,
     }
 }
 
@@ -216,8 +215,25 @@ pub struct ConfigThemes(pub PathBuf);
 
 impl ThemeFiles for ConfigThemes {
     fn reload(&self, current: ThemeStore) -> Reloaded {
-        let (themes, problems) = reload(&self.0, current);
-        Reloaded { themes, problems }
+        let reloaded = reload(&self.0, current);
+        if let Err(error) = settings::write_schemas(&self.0, &reloaded.themes) {
+            warn!(event = "settings.no_schema", kind = error::class(&error));
+        }
+        reloaded
+    }
+
+    fn watch(&self) -> Option<Watching> {
+        match crate::watch::watch(&self.0) {
+            Ok((changes, guard)) => Some(Watching {
+                changes,
+                _guard: Box::new(guard),
+            }),
+            Err(_) => {
+                // The button in Settings still works.
+                warn!(event = "settings.not_watched");
+                None
+            }
+        }
     }
 
     fn save(&self, appearance: Appearance, id: &str) -> Result<(), String> {
@@ -351,13 +367,17 @@ mod tests {
     fn reload_picks_up_new_themes_and_selection() -> Result<()> {
         let config = tempfile::tempdir()?;
         let root = config.path();
-        let (themes, problems) = reload(root, ThemeStore::new());
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, ThemeStore::new());
         assert!(problems.is_empty());
         assert!(themes.themes().all(|info| info.source.is_none()));
         fs::create_dir(root.join("themes"))?;
         fs::write(root.join("themes/plum.json"), PLUM)?;
         save_selection(root, Appearance::Dark, "sliwka")?;
-        let (themes, problems) = reload(root, themes);
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, themes);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(themes.selected(Appearance::Dark), "sliwka");
         Ok(())
@@ -370,13 +390,17 @@ mod tests {
         fs::create_dir(root.join("themes"))?;
         fs::write(root.join("themes/plum.json"), PLUM)?;
         save_selection(root, Appearance::Dark, "sliwka")?;
-        let (themes, problems) = reload(root, ThemeStore::new());
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, ThemeStore::new());
         assert!(problems.is_empty(), "{problems:?}");
         let before = themes.palette(Appearance::Dark).clone();
         assert_ne!(before, *ThemeStore::new().palette(Appearance::Dark));
 
         fs::write(root.join("themes/plum.json"), "{broken")?;
-        let (themes, problems) = reload(root, themes);
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, themes);
         assert!(
             problems.iter().any(|p| p.contains("plum.json")),
             "{problems:?}"
@@ -384,7 +408,9 @@ mod tests {
         assert_eq!(*themes.palette(Appearance::Dark), before);
 
         fs::write(root.join("settings.json"), "{broken")?;
-        let (themes, problems) = reload(root, themes);
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, themes);
         assert!(problems.iter().any(|p| p.contains("settings.json")));
         assert_eq!(*themes.palette(Appearance::Dark), before);
         assert_eq!(themes.selected(Appearance::Dark), "sliwka");
@@ -516,7 +542,9 @@ mod tests {
         let config = tempfile::tempdir()?;
         let root = config.path();
         fs::write(root.join("settings.json"), r#"{"theme":{"dark":"nope"}}"#)?;
-        let (themes, problems) = reload(root, ThemeStore::new());
+        let Reloaded {
+            themes, problems, ..
+        } = reload(root, ThemeStore::new());
         assert!(problems.iter().any(|p| p.contains("theme.dark")));
         assert_eq!(
             *themes.palette(Appearance::Dark),

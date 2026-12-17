@@ -270,6 +270,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The mode someone wrote into the settings file.
+    pub(crate) fn follow_update_mode(&mut self, mode: UpdateMode) {
+        if self.updates.state().mode != mode {
+            self.updates.updates.set_mode(mode);
+            self.updates.notice = None;
+        }
+    }
+
+    #[cfg(feature = "visual-test")]
+    pub(crate) fn manual_updates(&self) -> bool {
+        self.updates.state().mode == UpdateMode::Manual
+    }
+
     fn open_update_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.page = settings::Page::Updates;
         self.open_settings(None, cx);

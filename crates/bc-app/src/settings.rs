@@ -5,7 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use bc_engine::UpdateMode;
 use bc_i18n::{Lang, app as t};
-use bc_theme::{Appearance, Json, Overrides, ThemeStore};
+use bc_theme::{Appearance, BUILTIN_DARK, BUILTIN_LIGHT, Json, Overrides, ThemeStore};
 use serde_json::json;
 use std::{
     fs,
@@ -20,13 +20,14 @@ const THEME_SCHEMA_FILE: &str = "theme.schema.json";
 const VERSION: u64 = 1;
 pub(crate) const MAX_FILE_BYTES: u64 = 256 * 1024;
 
+/// A field left out has its default value. A wrong one is `None`: what was in
+/// effect stays.
 #[derive(Debug, Default)]
 pub struct Settings {
     pub language: Option<Lang>,
     /// Ids of the themes for the two appearances; they may not exist.
     pub dark: Option<String>,
     pub light: Option<String>,
-    /// `None` when the field is wrong: the last good ones stay.
     pub overrides: Option<Overrides>,
     pub update_mode: Option<UpdateMode>,
     /// Messages naming the file and the field.
@@ -78,12 +79,15 @@ impl Check {
     }
 
     /// One of the known names.
-    fn one_of<T: Copy>(
+    fn one_of<T: Copy + Default>(
         &mut self,
         (object, key, path): (&Json, &str, &str),
         known: &[T],
         name: fn(T) -> &'static str,
     ) -> Option<T> {
+        if Self::get(object, key).is_none() {
+            return Some(T::default());
+        }
         let text = self.text(object, key, path)?;
         let found = known.iter().copied().find(|one| name(*one) == text);
         if found.is_none() {
@@ -91,6 +95,15 @@ impl Check {
             self.wrong(path, &t::one_of_expected(names.join(", ")));
         }
         found
+    }
+
+    fn theme(&mut self, theme: Option<&Json>, slot: &str, default: &str) -> Option<String> {
+        match theme.filter(|theme| Self::get(theme, slot).is_some()) {
+            Some(theme) => self
+                .text(theme, slot, &format!("theme.{slot}"))
+                .map(Into::into),
+            None => Some(default.into()),
+        }
     }
 }
 
@@ -106,13 +119,13 @@ impl Settings {
             Some(_) => check.wrong("version", &t::version_expected(VERSION)),
         }
         let language = check.one_of((root, "language", "language"), &Lang::ALL, Lang::code);
-        let mut theme = |slot: &str| {
-            let chosen = Check::get(root, "theme").filter(|theme| theme.is_object())?;
-            let id = check.text(chosen, slot, &format!("theme.{slot}"))?;
-            Some(id.to_owned())
+        let (dark, light) = match check.object(root, "theme") {
+            None if Check::get(root, "theme").is_some() => (None, None),
+            theme => (
+                check.theme(theme, "dark", BUILTIN_DARK),
+                check.theme(theme, "light", BUILTIN_LIGHT),
+            ),
         };
-        let (dark, light) = (theme("dark"), theme("light"));
-        check.object(root, "theme");
         let overrides = match Check::get(root, "theme_overrides") {
             None => Some(Overrides::default()),
             Some(value) => match Overrides::from_value(value) {
@@ -124,9 +137,11 @@ impl Settings {
                 }
             },
         };
-        let update_mode = check
-            .object(root, "updates")
-            .and_then(|updates| check.one_of((updates, "mode", "updates.mode"), &MODES, mode_name));
+        let update_mode = match check.object(root, "updates") {
+            None if Check::get(root, "updates").is_some() => None,
+            None => Some(UpdateMode::default()),
+            Some(updates) => check.one_of((updates, "mode", "updates.mode"), &MODES, mode_name),
+        };
         Self {
             language,
             dark,

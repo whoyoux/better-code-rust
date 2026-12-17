@@ -71,7 +71,7 @@ impl Workspace {
         if lang == bc_i18n::lang() {
             return;
         }
-        bc_i18n::set_lang(lang);
+        self.show_language(lang, window, cx);
         self.settings.language.notice = self
             .settings
             .language
@@ -79,6 +79,21 @@ impl Workspace {
             .as_ref()
             .and_then(|save| save(lang).err())
             .map(t::language_not_saved);
+    }
+
+    /// Also the language someone wrote into the settings file.
+    pub(crate) fn show_language(
+        &mut self,
+        lang: Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        bc_i18n::set_lang(lang);
+        let row = Lang::ALL.iter().position(|one| *one == lang);
+        self.settings.language.select.update(cx, |select, cx| {
+            let row = row.map(|row| IndexPath::default().row(row));
+            select.set_selected_index(row, window, cx);
+        });
         self.input.update(cx, |s, cx| {
             s.set_placeholder(t::write_message(), window, cx)
         });

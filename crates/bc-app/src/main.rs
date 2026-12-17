@@ -11,6 +11,7 @@ use tracing::{error, info, warn};
 mod desktop;
 mod settings;
 mod themes;
+mod watch;
 
 fn main() -> anyhow::Result<()> {
     // Velopack's install and uninstall hooks may exit here, before any window
@@ -195,22 +196,25 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
         }) as Box<dyn FnOnce() -> Result<(), bc_ui::StartupFailure>>
     });
     let config = bc_platform::config_dir().ok();
+    let mut settings_problem = None;
     let settings = match config.as_deref().map(settings::read) {
         None => settings::Settings::default(),
         Some(Ok(settings)) => settings,
         Some(Err(error)) => {
             warn!(event = "settings.not_read", kind = class(&error));
-            warning.get_or_insert(t::settings_not_read(&error));
+            let problem = t::settings_not_read(&error);
+            settings_problem = Some(problem.clone());
+            warning.get_or_insert(problem);
             settings::Settings::default()
         }
     };
-    bc_i18n::set_lang(settings.language.unwrap_or_default());
     let (themes, theme_problems) = match &config {
         Some(dir) => themes::load(dir, &settings),
         None => Default::default(),
     };
     if let Some(problem) = settings.problems.iter().chain(&theme_problems).next() {
         warn!(event = "settings.wrong_field");
+        settings_problem = Some(problem.clone());
         warning.get_or_insert_with(|| problem.clone());
     }
     if let Some(dir) = &config
@@ -273,6 +277,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
         bc_ui::Startup {
             themes,
             theme_files,
+            settings_problem,
             save_language,
             log_dir,
             desktop,
