@@ -54,6 +54,31 @@ struct TestChat {
     files: tempfile::TempDir,
 }
 
+async fn read_message(peer: &mut BufReader<DuplexStream>, keepalive: bool) -> Value {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert_ne!(
+            peer.read_line(&mut line).await.unwrap(),
+            0,
+            "ACP peer closed"
+        );
+        // Kilo on Windows receives a blank line while a turn is active.
+        if !keepalive || line != "\n" {
+            return serde_json::from_str(&line).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn kilo_keepalives_between_messages_are_not_json() {
+    let (mut client, stream) = tokio::io::duplex(128);
+    let mut peer = BufReader::new(stream);
+    client.write_all(b"1\n\n\n2\n").await.unwrap();
+    assert_eq!(read_message(&mut peer, true).await, 1);
+    assert_eq!(read_message(&mut peer, true).await, 2);
+}
+
 impl TestChat {
     fn new() -> Self {
         Self::resuming(None)
@@ -138,12 +163,8 @@ impl TestChat {
     }
 
     async fn read(&mut self) -> Value {
-        let mut line = String::new();
-        timeout(Duration::from_secs(30), self.peer.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap();
-        serde_json::from_str(&line).unwrap()
+        let read = read_message(&mut self.peer, self.profile.stdin_keepalive);
+        timeout(Duration::from_secs(30), read).await.unwrap()
     }
 
     async fn send(&mut self, value: Value) {

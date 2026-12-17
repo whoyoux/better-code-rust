@@ -230,7 +230,7 @@ impl DevicePanel {
         // An in-flight notification may arrive just after Hide.
         if live.asked.is_none() {
             if let Some(link) = &live.link {
-                drop(link.frame());
+                let _ = link.frame();
             }
             return;
         }
