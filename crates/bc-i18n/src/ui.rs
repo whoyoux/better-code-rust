@@ -175,6 +175,23 @@ messages! {
     new_file => { en: "new file", pl: "nowy plik" }
     show_whole(total) => { en: "Show all (lines: {total})", pl: "Pokaż całość (linie: {total})" }
     cancelled => { en: "Cancelled", pl: "Anulowano" }
+    subagent_asks(name) => { en: "Subagent {name} asks for permission", pl: "Subagent {name} prosi o zgodę" }
+    subagent_question(name) => { en: "Question from subagent {name}", pl: "Pytanie od subagenta {name}" }
+    subagent_name(number) => { en: "Subagent {number}", pl: "Subagent {number}" }
+    subagents_started(count) => plural {
+        en: ["Started {count} subagent", "Started {count} subagents"],
+        pl: ["Uruchomiono {count} subagenta", "Uruchomiono {count} subagentów", "Uruchomiono {count} subagentów"],
+    }
+    subagent_working => { en: "Working", pl: "Pracuje" }
+    subagent_done => { en: "Done", pl: "Gotowy" }
+    subagent_approval => { en: "Waiting for approval", pl: "Czeka na zgodę" }
+    subagent_reply => { en: "Waiting for an answer", pl: "Czeka na odpowiedź" }
+    subagent_stopped => { en: "Stopped", pl: "Zatrzymany" }
+    subagent_interrupted => { en: "Interrupted", pl: "Przerwany" }
+    subagent_unconfirmed => { en: "Unconfirmed", pl: "Stan nieznany" }
+    subagent_idle => { en: "Idle", pl: "Bezczynny" }
+    subagent_seconds(seconds) => { en: "{seconds} s", pl: "{seconds} s" }
+    subagent_duration(minutes, seconds) => { en: "{minutes} min {seconds} s", pl: "{minutes} min {seconds} s" }
     agent_asks => { en: "The agent asks for permission", pl: "Agent prosi o zgodę" }
 
     // project.rs

@@ -287,18 +287,17 @@ impl Workspace {
         let key = chat.key;
         let request = self.engine.history_page(chat.thread, Span::Latest(PAGE));
         let queue = self.engine.queue(chat.thread);
+        let rows = self.engine.subagents(chat.thread);
         chat.history = History::Loading(cx.spawn(async move |this, cx| {
-            let result = match (request.await, queue.await) {
-                (Ok(page), Ok(queue)) => Ok((page, queue)),
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
+            let result = futures::try_join!(request, queue, rows);
             let _ = this.update(cx, |this, cx| {
                 let Some(chat) = this.chats.iter_mut().find(|c| c.key == key) else {
                     return;
                 };
                 let mut cut = None;
                 match result {
-                    Ok((page, queue)) => {
+                    Ok((page, queue, rows)) => {
+                        chat.subagents.restore(rows, page.first + page.runs.len());
                         chat.queue.update(queue, cx);
                         cut = page.runs.last().and_then(|run| {
                             let open = run.status == RunStatus::Interrupted;

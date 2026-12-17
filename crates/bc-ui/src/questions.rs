@@ -113,10 +113,6 @@ fn collect(field: &Field, picks: &[usize], on: bool, typed: String) -> Result<An
 }
 
 impl Form {
-    pub(crate) fn by_subagent(&self) -> bool {
-        self.question.subagent.is_some()
-    }
-
     pub(crate) fn new(question: AgentQuestion) -> Self {
         Self {
             entries: question.fields.iter().map(Entry::new).collect(),
@@ -167,6 +163,7 @@ impl Form {
 impl Asked {
     pub(crate) fn question(question: AgentQuestion, place: Place) -> Self {
         Self {
+            subagent: question.subagent.clone(),
             id: question.id,
             title: question.message.clone(),
             place,
@@ -343,6 +340,7 @@ pub(crate) fn closed(asked: &Asked, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn card(
+    requester: Option<String>,
     asked: &Asked,
     form: &Form,
     spot: Spot,
@@ -417,7 +415,11 @@ pub(crate) fn card(
                         .text_xs()
                         .text_color(p.text_muted)
                         .child(Icon::new(Glyph::CircleAlert).xsmall())
-                        .child(t::agent_question()),
+                        .child(
+                            requester
+                                .map(t::subagent_question)
+                                .unwrap_or_else(|| t::agent_question().into()),
+                        ),
                 )
                 .child(
                     div()
