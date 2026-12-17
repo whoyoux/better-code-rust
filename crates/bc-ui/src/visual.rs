@@ -71,6 +71,8 @@
 //! `BC_UI_PDF` reads PDF files, see `visual/pdf.rs`.
 //! `BC_UI_TERMINAL` runs commands in the terminal, see `visual/terminal.rs`.
 //!
+//! `BC_UI_DEVICE` shows simulators in the right panel, see `visual/device.rs`.
+//!
 //! `BC_UI_SUGGEST` names a file in a message, see `visual/suggest.rs`.
 //!
 //! `BC_UI_HINTS` checks types, errors and definitions, see `visual/hints.rs`.
@@ -102,6 +104,7 @@ mod closing;
 mod code;
 mod cut;
 mod desktop;
+mod device;
 mod drafts;
 mod edge;
 mod edit;
@@ -537,6 +540,10 @@ pub(super) fn capture(view: &Entity<Workspace>, window: &mut Window, cx: &mut Ap
         }
         if std::env::var_os("BC_UI_KEYS").is_some() {
             keys::drive(view, output, window, cx);
+            return;
+        }
+        if std::env::var_os("BC_UI_DEVICE").is_some() {
+            device::drive(view, output, window, cx);
             return;
         }
         if std::env::var_os("BC_UI_TERMINAL").is_some() {

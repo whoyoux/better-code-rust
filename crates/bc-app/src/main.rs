@@ -15,6 +15,18 @@ mod themes;
 mod watch;
 
 fn main() -> anyhow::Result<()> {
+    // The helper that reads an iOS simulator is this same program. It has
+    // nothing to do with the data, the logs and the updates.
+    #[cfg(target_os = "macos")]
+    {
+        let mut arguments = std::env::args_os().skip(1);
+        if arguments
+            .next()
+            .is_some_and(|one| one == bc_devices::HELPER)
+        {
+            bc_devices::run_helper(arguments);
+        }
+    }
     // Velopack's install and uninstall hooks may exit here, before any window
     // and before the log creates its folder.
     let first_run = bc_platform::updates::run_installer_hooks();
@@ -310,6 +322,7 @@ fn run(log_dir: Option<PathBuf>, logs: Option<Logs>, first_run: bool) -> anyhow:
             choice_names,
             color_mode,
             files_width,
+            devices: bc_platform::devices(),
             updates,
             confirm_startup,
             #[cfg(target_os = "macos")]

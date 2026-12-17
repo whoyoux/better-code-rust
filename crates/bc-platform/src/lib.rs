@@ -7,6 +7,8 @@ use std::process::Stdio;
 
 pub mod attachments;
 pub mod desktop_shortcut;
+#[cfg(target_os = "macos")]
+mod devices;
 pub mod files;
 pub mod git;
 mod instructions;
@@ -19,6 +21,18 @@ pub mod terminal;
 pub mod updates;
 
 pub struct LocalLauncher;
+
+/// The simulated devices of this computer, or `None` where there can be none.
+/// `BETTER_CODE_AGENTS_DIR` and the data directory have no say in this: the
+/// devices belong to Xcode.
+pub fn devices() -> Option<std::sync::Arc<dyn bc_devices::Devices>> {
+    #[cfg(target_os = "macos")]
+    return Some(std::sync::Arc::new(devices::Simulators {
+        program: std::env::current_exe().ok()?,
+    }));
+    #[cfg(not(target_os = "macos"))]
+    None
+}
 
 /// Per-user configuration. Disposable profiles keep their own themes, too.
 pub fn config_dir() -> Result<std::path::PathBuf> {

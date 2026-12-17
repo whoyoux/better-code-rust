@@ -102,6 +102,11 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     let assets = root.join("crates/bc-app/assets");
     fs::create_dir_all(&assets)?;
     fs::write(assets.join("better-code.icns"), b"icon fixture")?;
+    let native = root.join("crates/bc-devices/native");
+    fs::create_dir_all(&native)?;
+    for file in ["LICENSE", "NOTICE"] {
+        fs::write(native.join(file), file)?;
+    }
     let fonts = root.join("crates/bc-ui/fonts");
     fs::create_dir_all(&fonts)?;
     fs::write(fonts.join("OFL.txt"), b"SIL Open Font License fixture")?;
@@ -126,6 +131,10 @@ fn versioned_package_includes_runnable_application_and_instructions() -> Result<
     let folder = unpack(root, "better-code", result)?;
     let exe = if cfg!(target_os = "macos") {
         let app = folder.join("Better Code.app");
+        for file in ["LICENSE", "NOTICE"] {
+            let path = app.join("Contents/Resources/serve-sim").join(file);
+            assert_eq!(fs::read_to_string(path)?, file);
+        }
         assert!(
             Command::new("codesign")
                 .args(["--verify", "--strict"])
