@@ -1,8 +1,8 @@
 # PNL-12a · Android na MacBooku Air M1
 
-17 grudnia 2026 r. Baza `86aa47b`, [program próbny](pnl-12a-android/) `1dc5ce6`. macOS 27.2.1 (26B131), arm64, 16 GB, `kern.hv_support=1`. Osobny projekt Cargo. Bez kont, ACP, zmian aplikacji, CI i PNL-12c.
+18 grudnia 2026 r. Baza `1738b79`, [program próbny](pnl-12a-android/) `1dc5ce6`. macOS 27.2.1 (26B131), arm64, 16 GB, `kern.hv_support=1`. Osobny projekt Cargo. Bez kont, ACP, zmian aplikacji, CI i PNL-12c.
 
-**Pomiar na urządzeniu czeka na decyzje właściciela.** W T3 przed instalacją host `local` zgłosił brak Android SDK. Brak identyfikatora urządzenia, utworzonego AVD i wyników z emulatora. Na Macu nie było zapisu akceptacji [warunków Android SDK](https://developer.android.com/studio/terms). Koordynator zapytał o ich przyjęcie oraz o bezpośredni pomiar w wydzielonym AVD. Sam panel nie udostępnia programu do pomiaru czasu między własnym wywołaniem `sendTouch` a zmianą pikseli w `streamScreenshot`.
+**T3 wykrywa AVD. Brak zgody właściciela na bezpośrednią próbę.** Właściciel przyjął [warunki Android SDK](https://developer.android.com/studio/terms) i zezwolił na instalację. Urządzeniem wolno sterować wyłącznie przez panel T3. Sprawdzono tylko listę urządzeń. Nie otwierano AVD, nie instalowano na nim APK i nie uruchamiano `bench.py`. Panel nie udostępnia pomiaru czasu między własnym wywołaniem `sendTouch` a zmianą pikseli w `streamScreenshot`.
 
 | Metryka na AVD | Rust z MMAP | Expo 0.26.1 |
 |---|---|---|
@@ -10,9 +10,16 @@
 | Dotyk, mediana i p95 | brak pomiaru | brak pomiaru |
 | CPU klienta i emulatora | brak pomiaru | brak pomiaru |
 
-**Zalecenie.** Wstrzymać wybór modułu do sprawdzenia na emulatorze. Najpierw potwierdzić zapis RGB888 do pliku przez emulator, dotyk i odbiór obrazu z urządzenia przez Expo, następnie wykonać pary pomiarów. Na PC sprawdzić w szczególności akceptowany przez emulator format ścieżki MMAP i koszt odczytu przy WHPX. Nawet pomyślna próba nie rozstrzyga kosztu przekazania klatki do GPUI.
+**Następny krok.** W panelu T3 można osobno sprawdzić uruchomienie AVD i działanie aplikacji próbnej. Wybór modułu pozostaje otwarty. Porównanie Rust i Expo wymaga zmiany decyzji właściciela. Na PC pozostają do sprawdzenia format ścieżki MMAP i koszt odczytu przy WHPX. Nawet pomyślna próba nie rozstrzyga kosztu przekazania klatki do GPUI.
 
-## Środowisko i sprawdzenia
+## Instalacja i sprawdzenia lokalne · 18 grudnia
+
+- W nowym katalogu `~/Library/Android/sdk` zainstalowano narzędzia wiersza poleceń 24.0 z przygotowanego archiwum Google. Instalator zapisał akceptację `android-sdk-license`. Zainstalowano Android Emulator 37.3.10, Platform-Tools 37.0.3, Build-Tools 35.0.0, platformę API 35 (rewizja 2) i jeden obraz AOSP `system-images;android-35;default;arm64-v8a` (rewizja 2). Według `df -h` przed instalacją było 36 GiB wolnego miejsca, po sprawdzeniach 32 GiB.
+- Utworzono offline nowy AVD `BC_PNL12A` w `~/.android/avd`. Konfiguracja przewiduje 720 × 1280 px, 320 dpi, 2 rdzenie i 2 GiB RAM. Przy pierwszym odczycie `device_list` panel T3 wykrył AVD, ale zgłosił „Unable to locate a Java Runtime”. Dodano dowiązanie `~/Library/Java/JavaVirtualMachines/bc-pnl12a-temurin-21.jdk` do przygotowanego `~/.local/share/bc-pnl12a/jdk`. To jedyny JDK widoczny dla `java_home` użytkownika. Powtórny odczyt w T3 bez błędu zwrócił `hostId=local`, `deviceId=BC_PNL12A`, stan hosta `ready` i `booted=false`.
+- Przy zablokowanym dostępie do sieci `python3 fixture.py` zbudował `target/probe.apk` z jednorazowym kluczem. `apksigner verify --verbose` potwierdził podpis v3, a `aapt dump badging` wskazał pakiet `local.pnl12a.android`, aktywność `.Probe`, minimalne API 30 i docelowe 35. `javac -Xlint:deprecation` wskazał jedno ostrzeżenie dotyczące `Window.setDecorFitsSystemWindows` w [Probe.java](pnl-12a-android/Probe.java#L17).
+- W [osobnym pakiecie](pnl-12a-android/) z wydzielonymi katalogami `BETTER_CODE_DATA_DIR` i `BETTER_CODE_AGENTS_DIR` przeszły `cargo fmt --check`, `cargo clippy --offline --locked --all-targets -- -D warnings` oraz `cargo test --offline --locked` (2/2). Testy sprawdziły wybór AVD na przykładowych danych i odczyt znacznika z przygotowanej klatki.
+
+## Przygotowanie i próba na atrapie · 17 grudnia, baza `86aa47b`
 
 - W katalogu użytkownika `~/.local/share/bc-pnl12a/` zainstalowano prywatny [Eclipse Temurin](https://adoptium.net/temurin/releases/) 21.0.13.1+2 arm64 (`jdk/Contents/Home`, weryfikacja SHA-256). W `commandline.zip` zapisano archiwum Google `commandlinetools-mac_arm64-17093898_latest.zip` i sprawdzono SHA-1 z [indeksu Google](https://dl.google.com/android/repository/repository2-3.xml). Bez instalowania SDK, obrazu i emulatora. Wolne miejsce według `df -h` przed przygotowaniem 37 GiB, po nim 36 GiB.
 - W tym samym katalogu `data` i `agents` dla `BETTER_CODE_DATA_DIR` i `BETTER_CODE_AGENTS_DIR`, `expo` dla kopii modułu używanego przez T3 i serwera scrcpy 4.0 ze sprawdzoną sumą SHA-256. Istniejące programy to Node 26.15.1, FFmpeg 9.0.2 z libx264 i Rust 1.100.1. Bez sudo, zmian powłoki i modyfikacji kopii T3.
@@ -26,7 +33,9 @@
 - [Expo](pnl-12a-android/expo.mjs) wywołuje `startGrpcSession` z `vendor/serve-emu` paczki 0.26.1. Ustawienia na podstawie `dist/server/index.mjs` i `vendor/serve-emu/dist` tej paczki. Obraz gRPC RGB888 w wiadomości, do 1280 px, 60 kl./s, 8 Mb/s, koder programowy H.264. Dotyk przez kolejkę sesji i scrcpy. Dekoder FFmpeg zwraca RGB24 potokiem do tego samego programu Rust. Pominięto serwer HTTP, WebSocket i przeglądarkę T3. Koszt dekodera i potoku może odbiegać od kosztu w przeglądarce.
 - [Pomiar](pnl-12a-android/src/main.rs) obejmuje 15 s po 3 s rozgrzewki. Liczy zmiany numeru klatki, oddzielnie powtórki. Czas od zlecenia dotyku do zmiany koloru środka w odebranej klatce, bez wyświetlenia. Przerwa co najmniej 750 ms, kolejny dotyk po reakcji na poprzedni. CPU to różnica czasu procesora procesów obecnych na obu końcach pomiaru, 100% oznacza jeden rdzeń. Osobno proces emulatora, osobno program i jego potomkowie do dwóch poziomów (Rust, Node, koder i dekoder). Bez GPU, usług systemowych i krótkich procesów pomocniczych. [Skrypt](pnl-12a-android/bench.py) zmienia kolejność co parę. Podaje mediany przebiegów, zakres oraz medianę i p95 wszystkich dotknięć.
 
-## Powtórzenie na Macu i PC
+## Warunkowa procedura porównania na Macu i PC
+
+**Bez osobnej zgody na bezpośrednią obsługę emulatora nie wykonywać pomiaru z punktu 4.** Na Macu SDK i AVD są już gotowe. Przy obecnej decyzji właściciela wszelkie czynności na urządzeniu wymagają panelu T3.
 
 1. Po przyjęciu warunków SDK przygotować [sdkmanager](https://developer.android.com/tools/sdkmanager), JDK 21, `platform-tools`, `emulator`, `platforms;android-35`, `build-tools;35.0.0` i jeden obraz AOSP `system-images;android-35;default;arm64-v8a` (PC x64 końcówka `x86_64`). Ustawić na czas sesji `ANDROID_HOME`, `JAVA_HOME` oraz `PATH` do JDK, `platform-tools`, Node, Pythona 3 i FFmpeg z libx264. Na PC sprawdzić wirtualizację oraz WHPX.
 2. Utworzyć własny AVD `BC_PNL12A`, pionowo 720 × 1280, 320 dpi, 2 rdzenie i 2 GiB RAM. Nie nadpisywać istniejącego urządzenia. Otworzyć przez T3, sprawdzić nazwę, numer seryjny i PID. AVD wymaga aktywnego lokalnego gRPC. Nie wyłączać uwierzytelniania. Wskazać tylko właściwy plik `pid_N.ini` lub `pid_N_info.ini` z katalogu `avd/running` w katalogu tymczasowym (na Macu także `~/Library/Caches/TemporaryItems`). Nie wypisywać zawartości pliku. Pomiar steruje bezpośrednio, więc wymaga zgody właściciela.
